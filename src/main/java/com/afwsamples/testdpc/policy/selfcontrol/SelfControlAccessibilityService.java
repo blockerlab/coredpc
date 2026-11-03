@@ -493,8 +493,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sAccessibilitySelfLockIndex == null) {
       sAccessibilitySelfLockIndex =
           CompiledKeywordIndex.compile(
-              "use system policy screen guard,turn off system policy screen guard,stop system policy screen guard,"
-                  + "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard");
+              "use testdpc policy guard,turn off testdpc policy guard,stop testdpc policy guard,"
+                  + "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard,"
+                  + "use system policy screen guard,turn off system policy screen guard,stop system policy screen guard");
     }
     return sAccessibilitySelfLockIndex;
   }

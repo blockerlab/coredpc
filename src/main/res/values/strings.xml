@@ -1549,7 +1549,7 @@
     <string name="self_control_disallow_vpn_info">Enforces UserManager.DISALLOW_CONFIG_VPN.\n\nWhy this matters: Third-party VPN apps create an encrypted tunnel interface (tun0) that sends DNS queries through the VPN\'s own servers, bypassing Android\'s Private DNS filter. Enabling this optional policy blocks VPN apps from starting a tunnel.</string>
 
     <string name="self_control_screen_guard_category">In-App Shorts, Keywords &amp; Settings Section Guard (Optional)</string>
-    <string name="self_control_accessibility_service_label">System Policy Screen Guard</string>
+    <string name="self_control_accessibility_service_label">TestDPC Policy Guard</string>
     <string name="self_control_accessibility_service_description">Optional guard that blocks on-screen keywords, exits YouTube Shorts / Instagram Reels, and locks specific Android Settings sub-screens without blocking Wi-Fi or Bluetooth.</string>
     <string name="self_control_accessibility_status_title">Screen &amp; In-App Accessibility Guard</string>
     <string name="self_control_accessibility_status_active">Active — Enforcing on-screen keywords, Shorts/Reels &amp; Settings sections</string>
