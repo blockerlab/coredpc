@@ -23,6 +23,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -44,6 +45,8 @@ import java.util.Set;
  * multi-word names/phrases).
  */
 public class SelfControlAccessibilityService extends AccessibilityService {
+
+  private static final String TAG = "SelfCtrlA11y";
 
   private static final long MIN_BACK_ACTION_INTERVAL_MS = 750L;
   private static final long ESCALATE_TO_HOME_WINDOW_MS = 2200L;
@@ -612,7 +615,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
     }
 
     if (!inspectedAnyWindow) {
@@ -868,7 +872,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
       startActivity(resetSettings);
       performGlobalAction(GLOBAL_ACTION_HOME);
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Failed launching reset settings or home action", e);
     }
 
     long now = System.currentTimeMillis();
@@ -921,7 +926,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
     }
   }
 
@@ -1000,7 +1006,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       args.putCharSequence(
           AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
       editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Failed clearing editable node text", e);
     }
   }
 
@@ -1111,7 +1118,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         cleanTab.setPackage(pkg);
         cleanTab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(cleanTab);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Failed launching clean tab in " + pkg, e);
       }
       performGlobalAction(GLOBAL_ACTION_HOME);
     } else if (mConsecutiveBlocksInPackage >= 2) {

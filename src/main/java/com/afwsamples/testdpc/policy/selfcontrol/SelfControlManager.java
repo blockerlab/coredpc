@@ -498,7 +498,8 @@ public class SelfControlManager {
       if (Util.SDK_INT >= VERSION_CODES.N) {
         try {
           suspended = dpm.isPackageSuspended(admin, info.packageName);
-        } catch (PackageManager.NameNotFoundException | IllegalArgumentException ignored) {
+        } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
+          Log.d(TAG, "isPackageSuspended check skipped for " + info.packageName + ": " + e.getMessage());
         }
       }
       if (!suspended) {
@@ -610,7 +611,8 @@ public class SelfControlManager {
             notifySmartSuspended(context, pkg);
           }
         }
-      } catch (PackageManager.NameNotFoundException | IllegalArgumentException ignored) {
+      } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
+        Log.d(TAG, "isPackageSuspended check failed for " + pkg + ": " + e.getMessage());
       }
     }
   }
@@ -635,7 +637,8 @@ public class SelfControlManager {
           leases.remove(packageName);
           prefs.edit().putString(KEY_ACTIVE_LEASES_JSON, leases.toString()).apply();
         }
-      } catch (JSONException ignored) {
+      } catch (JSONException e) {
+        Log.w(TAG, "Failed reading leases JSON during lease removal for " + packageName, e);
       }
       return;
     }
@@ -807,7 +810,8 @@ public class SelfControlManager {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
           suspendedBySchedule.add(pkg);
         }
-      } catch (PackageManager.NameNotFoundException | IllegalArgumentException ignored) {
+      } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
+        Log.w(TAG, "Failed suspending scheduled pkg: " + pkg, e);
       }
     }
     prefs.edit().putStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, suspendedBySchedule).apply();
@@ -942,7 +946,8 @@ public class SelfControlManager {
       if (!TextUtils.isEmpty(alwaysOn)) {
         return VPN_GUARD_MODE_ALWAYS_ON;
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.d(TAG, "getAlwaysOnVpnPackage call failed: " + e.getMessage());
     }
     Bundle restrictions = dpm.getUserRestrictions(admin);
     if (restrictions.getBoolean(UserManager.DISALLOW_CONFIG_VPN, false)) {
@@ -959,7 +964,8 @@ public class SelfControlManager {
       if (!TextUtils.isEmpty(alwaysOn)) {
         return alwaysOn;
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.d(TAG, "getAlwaysOnVpnPackage query failed: " + e.getMessage());
     }
     return getPrefs(context).getString(KEY_ALWAYS_ON_VPN_PACKAGE, null);
   }
@@ -987,7 +993,8 @@ public class SelfControlManager {
     } else if (VPN_GUARD_MODE_BLOCK_ALL.equals(mode)) {
       try {
         dpm.setAlwaysOnVpnPackage(admin, null, false);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Could not clear always-on VPN package", e);
       }
       try {
         dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN);
@@ -1002,7 +1009,8 @@ public class SelfControlManager {
     } else {
       try {
         dpm.setAlwaysOnVpnPackage(admin, null, false);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Could not clear always-on VPN package", e);
       }
       try {
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN);
@@ -1567,7 +1575,8 @@ public class SelfControlManager {
       if (!packages.contains(pkg)) {
         try {
           dpm.setUninstallBlocked(admin, pkg, false);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed to unblock uninstall for companion: " + pkg, e);
         }
       }
     }
@@ -1596,7 +1605,8 @@ public class SelfControlManager {
               pkg,
               android.Manifest.permission.POST_NOTIFICATIONS,
               DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed granting POST_NOTIFICATIONS to " + pkg, e);
         }
       }
 
@@ -1620,7 +1630,8 @@ public class SelfControlManager {
         if (Util.SDK_INT >= VERSION_CODES.TIRAMISU) {
           setModeMethod.invoke(appOps, 119, uid, pkg, AppOpsManager.MODE_ALLOWED);
         }
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.d(TAG, "AppOps reflection not supported on this OEM build for " + pkg + ": " + e.getMessage());
       }
     } catch (Exception e) {
       Log.w(TAG, "Failed to armor companion package: " + pkg, e);
@@ -1640,7 +1651,8 @@ public class SelfControlManager {
     for (String pkg : protectedApps) {
       try {
         dpm.setUninstallBlocked(admin, pkg, true);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Could not verify uninstall block for " + pkg, e);
       }
     }
     tryAutoReEnableAccessibilityService(context);
@@ -1702,7 +1714,8 @@ public class SelfControlManager {
               }
             }
           }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.d(TAG, "Failed reading companion accessibility services for " + cPkg + ": " + e.getMessage());
         }
       }
     }
@@ -1715,7 +1728,8 @@ public class SelfControlManager {
           updated);
       Settings.Secure.putInt(
           context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
-    } catch (SecurityException ignored) {
+    } catch (SecurityException e) {
+      Log.d(TAG, "Direct Settings.Secure write permission not available: " + e.getMessage());
     }
 
     // Path 2: DevicePolicyManager.setSecureSetting fallback
@@ -1727,7 +1741,8 @@ public class SelfControlManager {
         dpm.setPermittedAccessibilityServices(admin, null);
         dpm.setSecureSetting(admin, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
         dpm.setSecureSetting(admin, Settings.Secure.ACCESSIBILITY_ENABLED, "1");
-      } catch (SecurityException | IllegalArgumentException ignored) {
+      } catch (SecurityException | IllegalArgumentException e) {
+        Log.w(TAG, "dpm.setSecureSetting fallback failed for accessibility guard", e);
       }
     }
 
@@ -1803,7 +1818,8 @@ public class SelfControlManager {
               dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
               suspendedByTamper.add(pkg);
             }
-          } catch (Exception ignored) {
+          } catch (Exception e) {
+            Log.w(TAG, "Failed suspending target pkg during tamper fallback: " + pkg, e);
           }
         }
       }
@@ -1898,7 +1914,8 @@ public class SelfControlManager {
       for (int i = 0; i < arr.length(); i++) {
         list.add(BlockedEvent.fromJson(arr.getJSONObject(i)));
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Failed reading blocked events log JSON", e);
     }
     return list;
   }
@@ -2048,7 +2065,8 @@ public class SelfControlManager {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
         }
         suspendedByUnmanaged.add(pkg);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Failed suspending unmanaged browser: " + pkg, e);
       }
     }
     prefs.edit().putStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, suspendedByUnmanaged).apply();
@@ -2164,7 +2182,8 @@ public class SelfControlManager {
           list.add(NamedSchedule.fromJson(item));
         }
       }
-    } catch (JSONException ignored) {
+    } catch (JSONException e) {
+      Log.w(TAG, "Failed parsing named schedules JSON", e);
     }
     return list;
   }
@@ -2174,7 +2193,8 @@ public class SelfControlManager {
     for (NamedSchedule ns : schedules) {
       try {
         arr.put(ns.toJson());
-      } catch (JSONException ignored) {
+      } catch (JSONException e) {
+        Log.w(TAG, "Failed serializing named schedule: " + ns.name, e);
       }
     }
     return arr.toString();
@@ -2202,7 +2222,8 @@ public class SelfControlManager {
           map.put(pkg, mins);
         }
       }
-    } catch (JSONException ignored) {
+    } catch (JSONException e) {
+      Log.w(TAG, "Failed parsing daily quotas JSON", e);
     }
     return map;
   }
@@ -2213,7 +2234,8 @@ public class SelfControlManager {
       if (e.getValue() != null && e.getValue() > 0) {
         try {
           obj.put(e.getKey(), e.getValue());
-        } catch (JSONException ignored) {
+        } catch (JSONException err) {
+          Log.w(TAG, "Failed serializing daily quota for " + e.getKey(), err);
         }
       }
     }
@@ -2306,7 +2328,8 @@ public class SelfControlManager {
             dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
           }
           suspendedByQuota.add(pkg);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed suspending quota-exceeded package: " + pkg, e);
         }
       }
     }
@@ -2615,7 +2638,8 @@ public class SelfControlManager {
             dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
           }
           suspendedByPanic.add(pkg);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed suspending panic target pkg: " + pkg, e);
         }
       }
       prefs.edit().putStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, suspendedByPanic).apply();
@@ -2774,7 +2798,8 @@ public class SelfControlManager {
           }
         }
         dpm.setApplicationRestrictions(admin, hostPkg, updated);
-      } catch (SecurityException | IllegalArgumentException ignored) {
+      } catch (SecurityException | IllegalArgumentException e) {
+        Log.d(TAG, "Host package restrictions skipped for " + hostPkg + ": " + e.getMessage());
       }
     }
   }
@@ -2790,7 +2815,8 @@ public class SelfControlManager {
     for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
       try {
         dpm.clearPackagePersistentPreferredActivities(admin, pkg);
-      } catch (SecurityException | IllegalArgumentException ignored) {
+      } catch (SecurityException | IllegalArgumentException e) {
+        Log.d(TAG, "Clear persistent preferred skipped for " + pkg + ": " + e.getMessage());
       }
     }
 
@@ -2918,7 +2944,8 @@ public class SelfControlManager {
       // Force network stack to re-evaluate the captive portal
       try {
         cm.reportNetworkConnectivity(activeNetwork, false);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.d(TAG, "reportNetworkConnectivity re-evaluation failed: " + e.getMessage());
       }
 
       // Schedule strict failsafe timer (3 minutes max) in case user abandons the screen
@@ -3075,7 +3102,8 @@ public class SelfControlManager {
       portalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
       try {
         activity.startActivity(portalIntent);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Failed launching captive portal assist activity", e);
       }
       Toast.makeText(
               activity,
@@ -3190,7 +3218,8 @@ public class SelfControlManager {
     if (Util.SDK_INT >= VERSION_CODES.Q) {
       try {
         dpm.setGlobalPrivateDnsModeOpportunistic(admin);
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Failed resetting Private DNS to Opportunistic", e);
       }
     }
 
@@ -3198,7 +3227,8 @@ public class SelfControlManager {
     for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
       try {
         dpm.setApplicationRestrictions(admin, pkg, new Bundle());
-      } catch (Exception ignored) {
+      } catch (Exception e) {
+        Log.w(TAG, "Failed clearing restrictions for " + pkg, e);
       }
     }
 
@@ -3208,7 +3238,8 @@ public class SelfControlManager {
       for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
         dpm.clearPackagePersistentPreferredActivities(admin, pkg);
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Failed clearing persistent preferred activities", e);
     }
 
     // Unsuspend any packages that were suspended by Smart Mode, Tamper Watchdog, or Panic Lock
@@ -3219,7 +3250,8 @@ public class SelfControlManager {
           if (dpm.isPackageSuspended(admin, res.activityInfo.packageName)) {
             dpm.setPackagesSuspended(admin, new String[] {res.activityInfo.packageName}, false);
           }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed unsuspending " + res.activityInfo.packageName, e);
         }
       }
     }
@@ -3246,7 +3278,8 @@ public class SelfControlManager {
           } else {
             dpm.setAutoTimeRequired(admin, true);
           }
-        } catch (SecurityException ignored) {
+        } catch (SecurityException e) {
+          Log.w(TAG, "Failed setting auto time policy for DISALLOW_CONFIG_DATE_TIME", e);
         }
       }
     } else {
@@ -3434,7 +3467,8 @@ public class SelfControlManager {
           int minutes = Integer.parseInt(change.targetValue);
           setDelayMinutesDirect(context, minutes);
           success = true;
-        } catch (NumberFormatException ignored) {
+        } catch (NumberFormatException e) {
+          Log.w(TAG, "Invalid delay minutes targetValue: " + change.targetValue, e);
         }
         break;
 
@@ -3449,7 +3483,8 @@ public class SelfControlManager {
           int mode = Integer.parseInt(change.targetValue);
           setInstallModeDirect(context, mode);
           success = true;
-        } catch (NumberFormatException ignored) {
+        } catch (NumberFormatException e) {
+          Log.w(TAG, "Invalid install mode targetValue: " + change.targetValue, e);
         }
         break;
 
@@ -3463,7 +3498,8 @@ public class SelfControlManager {
             if (!TextUtils.isEmpty(change.targetValue)) {
               try {
                 leaseMinutes = Integer.parseInt(change.targetValue);
-              } catch (NumberFormatException ignored) {
+              } catch (NumberFormatException e) {
+                Log.w(TAG, "Invalid unlock lease targetValue: " + change.targetValue, e);
               }
             }
             recordAppLease(context, change.targetKey, leaseMinutes);
@@ -3490,7 +3526,8 @@ public class SelfControlManager {
           int leaseMin = Integer.parseInt(change.targetValue);
           setUnlockLeaseMinutesDirect(context, leaseMin);
           success = true;
-        } catch (NumberFormatException ignored) {
+        } catch (NumberFormatException e) {
+          Log.w(TAG, "Invalid lease minutes targetValue: " + change.targetValue, e);
         }
         break;
 
@@ -3506,7 +3543,8 @@ public class SelfControlManager {
           int endM = Integer.parseInt(parts[1]);
           setScheduleWindowMinutesDirect(context, startM, endM);
           success = true;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Invalid schedule window hours targetValue: " + change.targetValue, e);
         }
         break;
 
@@ -3657,7 +3695,8 @@ public class SelfControlManager {
                 Boolean.parseBoolean(parts[4]));
             success = true;
           }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Invalid browser hardening targetValue: " + change.targetValue, e);
         }
         break;
 
@@ -3755,7 +3794,8 @@ public class SelfControlManager {
   public static void triggerAutoBackupSync(Context context) {
     try {
       BackupManager.dataChanged(context.getPackageName());
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.d(TAG, "BackupManager notification not supported or failed: " + e.getMessage());
     }
     String uriStr = getLinkedGoogleDriveBackupUri(context);
     if (!TextUtils.isEmpty(uriStr)) {
@@ -3857,14 +3897,16 @@ public class SelfControlManager {
               if (dpm.isPackageSuspended(admin, pkg)) {
                 suspendedArr.put(pkg);
               }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+              Log.d(TAG, "Failed querying package suspension state for " + pkg + ": " + e.getMessage());
             }
           }
           try {
             if (dpm.isApplicationHidden(admin, pkg)) {
               hiddenArr.put(pkg);
             }
-          } catch (Exception ignored) {
+          } catch (Exception e) {
+            Log.d(TAG, "Failed querying package hidden state for " + pkg + ": " + e.getMessage());
           }
         }
       }
@@ -4109,7 +4151,8 @@ public class SelfControlManager {
           earliestWakeupMillis = exp;
         }
       }
-    } catch (JSONException ignored) {
+    } catch (JSONException e) {
+      Log.w(TAG, "Failed parsing leases for reconcile alarm calculation", e);
     }
 
     // 1b. Check Panic Lock expiration

@@ -40,6 +40,7 @@ import android.text.Html;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -91,6 +92,8 @@ import org.json.JSONObject;
  * Deep-Focus Kiosk Sessions, and Break-Glass Emergency Recovery.
  */
 public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment {
+
+  private static final String TAG = "SelfControlFragment";
 
   private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
@@ -656,7 +659,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
           try {
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-          } catch (Exception ignored) {
+          } catch (Exception e) {
+            Log.w(TAG, "Failed opening accessibility settings activity", e);
           }
           return true;
         });
@@ -1066,7 +1070,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           hiddenCount++;
         }
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      Log.w(TAG, "Failed querying package suspended/hidden counts", e);
     }
     if (mManageSuspendedAppsPreference != null) {
       mManageSuspendedAppsPreference.setSummary(
@@ -2061,7 +2066,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
             .show();
         refreshAllUi();
-      } catch (JSONException ignored) {
+      } catch (JSONException e) {
+        Log.w(TAG, "Failed serializing DoH config", e);
       }
     }
   }
@@ -4421,7 +4427,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     try {
       activity.getContentResolver().takePersistableUriPermission(uri, takeFlags);
-    } catch (SecurityException ignored) {
+    } catch (SecurityException e) {
+      Log.w(TAG, "Failed taking persistable URI permission for " + uri, e);
     }
 
     if (requestCode == REQUEST_CODE_LINK_GDRIVE_BACKUP) {
