@@ -993,20 +993,40 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
   }
 
-  private static boolean isBrowserPackage(String pkg) {
+  private boolean isBrowserPackage(String pkg) {
     if (pkg == null) {
       return false;
     }
-    return pkg.contains("chrome")
-        || pkg.contains("browser")
-        || pkg.contains("firefox")
-        || pkg.contains("opera")
-        || pkg.contains("brave")
-        || pkg.contains("edge")
-        || pkg.contains("duckduckgo");
+    // Check known managed browsers and webview providers
+    for (String managed : SelfControlManager.BROWSER_AND_WEBVIEW_PACKAGES) {
+      if (pkg.equalsIgnoreCase(managed)) {
+        return true;
+      }
+    }
+    // Check known unmanaged browsers list
+    for (String unmanaged : SelfControlManager.KNOWN_UNMANAGED_OR_PROXY_BROWSERS) {
+      if (pkg.equalsIgnoreCase(unmanaged)) {
+        return true;
+      }
+    }
+    // Check curated catalog of unmanaged browsers
+    if (SelfControlManager.getAllKnownUnmanagedBrowsers(this).contains(pkg)) {
+      return true;
+    }
+    // Prefix / pattern matches for known browser vendors
+    return pkg.startsWith("com.android.chrome")
+        || pkg.startsWith("com.chrome.")
+        || pkg.startsWith("org.mozilla.")
+        || pkg.startsWith("com.opera.")
+        || pkg.startsWith("com.brave.")
+        || pkg.startsWith("com.microsoft.emmx")
+        || pkg.startsWith("com.duckduckgo.")
+        || pkg.equals("org.cromite.cromite")
+        || pkg.equals("com.sec.android.app.sbrowser")
+        || pkg.equals("com.yandex.browser");
   }
 
-  private static boolean isExcludedFromWebViewBlock(String pkg) {
+  private boolean isExcludedFromWebViewBlock(String pkg) {
     if (pkg == null) {
       return true;
     }
