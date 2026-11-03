@@ -891,8 +891,7 @@ public class SelfControlManager {
   public static final int YOUTUBE_RESTRICT_STRICT = 2;
 
   public static int getYouTubeRestrictedMode(Context context) {
-    int defaultMode = isBrowserSafeSearchForced(context) ? YOUTUBE_RESTRICT_STRICT : YOUTUBE_RESTRICT_OFF;
-    return getPrefs(context).getInt(KEY_YOUTUBE_RESTRICTED_MODE, defaultMode);
+    return getPrefs(context).getInt(KEY_YOUTUBE_RESTRICTED_MODE, YOUTUBE_RESTRICT_OFF);
   }
 
   public static void setYouTubeRestrictedModeDirect(Context context, int mode) {

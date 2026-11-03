@@ -837,10 +837,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
 
     // 5. YouTube Settings Restriction Bypass Protection
-    if (SelfControlManager.isBrowserSafeSearchForced(this)) {
+    if (SelfControlManager.getYouTubeRestrictedMode(this) > SelfControlManager.YOUTUBE_RESTRICT_OFF) {
       Set<String> ytSettings = SelfControlManager.getYoutubeSettingsActivities(this);
       if (ytSettings.contains(fullComponent) || ytSettings.contains(cls)) {
-        triggerSmartExit(pkg, "YouTube settings locked to preserve SafeSearch/Restricted Mode", "youtube_settings");
+        triggerSmartExit(pkg, "YouTube settings locked to preserve Restricted Mode", "youtube_settings");
         return true;
       }
     }
