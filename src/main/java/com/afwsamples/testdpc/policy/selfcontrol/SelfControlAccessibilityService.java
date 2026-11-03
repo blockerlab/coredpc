@@ -1,0 +1,1124 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.afwsamples.testdpc.policy.selfcontrol;
+
+import android.accessibilityservice.AccessibilityService;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Toast;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * High-performance Accessibility Service capable of matching 50,000+ blocked keywords, actor names,
+ * and phrases in O(TextLength) time (~0.05ms per screen) using a pre-compiled in-memory
+ * {@link CompiledKeywordIndex} (O(1) HashSet for single words + O(1) first-word HashMap for
+ * multi-word names/phrases).
+ */
+public class SelfControlAccessibilityService extends AccessibilityService {
+
+  private static final long MIN_BACK_ACTION_INTERVAL_MS = 750L;
+  private static final long ESCALATE_TO_HOME_WINDOW_MS = 2200L;
+  private static final long SCROLL_SCAN_DEBOUNCE_MS = 250L;
+
+  private long mLastBackActionMillis = 0L;
+  private long mLastScrollScanMillis = 0L;
+  private String mLastBlockedPackage = "";
+  private int mConsecutiveBlocksInPackage = 0;
+
+  // Cached compiled indexes so SharedPreferences strings are never re-split on every scroll event
+  private static String sCachedUserKeywordsRaw = null;
+  private static CompiledKeywordIndex sCachedUserKeywordsIndex = null;
+
+  private static String sCachedSettingsSectionsRaw = null;
+  private static CompiledKeywordIndex sCachedSettingsSectionsIndex = null;
+
+  private static String sCachedTelegramWhitelistRaw = null;
+  private static CompiledKeywordIndex sCachedTelegramWhitelistIndex = null;
+
+  private static String sCachedBuiltinPackSig = null;
+  private static CompiledKeywordIndex sBuiltinNsfwIndex = null;
+  private static CompiledKeywordIndex sTelegramGlobalSearchIndex = null;
+  private static CompiledKeywordIndex sAccessibilitySelfLockIndex = null;
+
+  private static final String[] YOUTUBE_SHORTS_VIEW_IDS = {
+    "com.google.android.youtube:id/reel_recycler",
+    "com.google.android.youtube:id/reel_player_page_container",
+    "com.google.android.youtube:id/reel_watch_fragment_root"
+  };
+
+  private static final String[] INSTAGRAM_REELS_VIEW_IDS = {
+    "com.instagram.android:id/clips_viewer_view_pager",
+    "com.instagram.android:id/clips_video_container"
+  };
+
+  private static final Set<String> TELEGRAM_PACKAGES =
+      new HashSet<>(
+          Arrays.asList(
+              "org.telegram.messenger",
+              "org.telegram.messenger.web",
+              "org.telegram.messenger.beta",
+              "org.telegram.plus",
+              "org.thunderdog.challegram",
+              "tw.nekomimi.nekogram",
+              "app.nicegram",
+              "com.iMe.android",
+              "uz.unnarsx.cherrygram"));
+
+  private static final Set<String> DEFAULT_PRODUCTIVITY_SAFE_APPS =
+      new HashSet<>(
+          Arrays.asList(
+              // Messaging & Calling
+              "com.whatsapp",
+              "com.whatsapp.w4b",
+              "org.thoughtcrime.securesms", // Signal
+              "com.google.android.apps.messaging",
+              "com.google.android.dialer",
+              "com.android.dialer",
+              "com.google.android.contacts",
+              "com.android.contacts",
+              "com.google.android.apps.tachyon", // Meet
+              // Notes & Productivity
+              "com.google.android.keep",
+              "com.microsoft.office.onenote",
+              "notion.id",
+              "md.obsidian",
+              "com.evernote",
+              // Documents & Storage
+              "com.google.android.apps.docs",
+              "com.google.android.apps.docs.editors.docs",
+              "com.google.android.apps.docs.editors.sheets",
+              "com.google.android.apps.docs.editors.slides",
+              "com.microsoft.office.officehubrow",
+              "com.microsoft.office.word",
+              "com.microsoft.office.excel",
+              "com.microsoft.office.powerpoint",
+              "com.adobe.reader",
+              // Email
+              "com.google.android.gm",
+              "com.microsoft.office.outlook",
+              "ch.protonmail.android"));
+
+  /**
+   * Base64-encoded built-in adult/NSFW word-boundary tokens for the Telegram Adult Shield.
+   */
+  private static final String BUILTIN_NSFW_TOKENS_B64 =
+      "cG9ybixwb3Jubyx4eHgseG54eCx4dmlkZW9zLHBvcm5odWIsbnNmdyxonlyfansLG9ubHlmYW5zLGZhbnNseSxo"
+          + "ZW50YWksbnVkZSxudWRlcyxudWRpdHksY2FtZ2lybCxjYW1naXJscyxjaGF0dXJiYXRlLHJlZGdpZnMsYnJhen"
+          + "plcnMsZXJvdGljLGFkdWx0dmlkZW8sYWR1bHRjaGFubmVsLDE4KyxleHBsaWNpdCxibG93am9iLGhvb2tlcixl"
+          + "c2NvcnQsc2V4dGluZyxzZXh0YW5kLGRlZXBmYWtlLGxlYWtlZG51ZGVz";
+
+  /**
+   * Pre-compiled O(1) keyword & multi-word actor/phrase index.
+   * Scanning a screen of W words takes O(W) hash lookups regardless of whether the index contains
+   * 10 keywords or 100,000 actor names.
+   */
+  public static final class CompiledKeywordIndex {
+    private static final Set<String> MULTI_PART_TLDS =
+        new HashSet<>(
+            Arrays.asList(
+                "co.uk", "org.uk", "me.uk", "com.au", "com.br", "co.jp", "co.kr", "co.nz",
+                "co.za", "com.mx", "com.tr", "com.tw", "com.hk", "com.sg", "com.ar", "co.in",
+                "co.il"));
+
+    final Set<String> singleWords = new HashSet<>();
+    final Map<String, List<String[]>> phrasesByFirstWord = new HashMap<>();
+    final List<String> prefixWildcards = new ArrayList<>();
+    final List<String> specialSymbols = new ArrayList<>();
+    final Set<String> exactBlockedHosts = new HashSet<>();
+    final Set<String> explicitBlockedRoots = new HashSet<>();
+    final List<String> highYieldSubstrings = new ArrayList<>();
+    boolean isEmpty = true;
+
+    private static final Set<String> BENIGN_EXCLUSIONS =
+        new HashSet<>(
+            Arrays.asList(
+                "facebook", "articles", "article", "signup", "signin", "login", "tools", "users",
+                "user", "profiles", "profile", "projects", "project", "groups", "group", "styles",
+                "style", "previews", "preview", "redirects", "redirect", "recruits", "recruit",
+                "ranks", "rank", "rabbits", "rabbit", "queens", "queen", "lyrics", "lyric",
+                "lives", "life", "exits", "exit", "creatives", "creative", "clicks", "click",
+                "auctions", "auction", "animals", "animal", "shared", "share", "hosted", "host",
+                "stats", "stat", "thumbs", "thumb", "women", "woman", "openx", "badoo", "celeb",
+                "deeper", "avalon", "best10", "skype", "imgur", "comodo", "fantasti", "fantastic",
+                "fastsurf", "fastpic", "fastpics", "faithweb", "list"));
+
+    public void addDomainPack(
+        Set<String> roots, Set<String> exactSubdomains, List<String> substrings) {
+      if (roots != null && !roots.isEmpty()) {
+        explicitBlockedRoots.addAll(roots);
+        exactBlockedHosts.addAll(roots);
+        isEmpty = false;
+      }
+      if (exactSubdomains != null && !exactSubdomains.isEmpty()) {
+        exactBlockedHosts.addAll(exactSubdomains);
+        isEmpty = false;
+      }
+      if (substrings != null && !substrings.isEmpty()) {
+        highYieldSubstrings.addAll(substrings);
+        isEmpty = false;
+      }
+    }
+
+    public static CompiledKeywordIndex compile(String rawInput) {
+      CompiledKeywordIndex idx = new CompiledKeywordIndex();
+      if (TextUtils.isEmpty(rawInput)) {
+        return idx;
+      }
+      int len = rawInput.length();
+      int start = 0;
+      for (int i = 0; i <= len; i++) {
+        char c = i < len ? rawInput.charAt(i) : ',';
+        if (c == ',' || c == '\n' || c == '\r') {
+          if (i > start) {
+            idx.addRule(rawInput.substring(start, i));
+          }
+          start = i + 1;
+        }
+      }
+      return idx;
+    }
+
+    void addRule(String rawRule) {
+      String rule =
+          rawRule
+              .replace("\u200B", "")
+              .replace("\u200C", "")
+              .replace("\u200D", "")
+              .trim()
+              .toLowerCase(Locale.ROOT);
+      if (rule.isEmpty()) {
+        return;
+      }
+      isEmpty = false;
+
+      if (rule.equals("\uD83D\uDD1E") || rule.equals("18+")) {
+        specialSymbols.add(rule);
+        return;
+      }
+
+      if (rule.endsWith("*") && rule.length() > 1) {
+        prefixWildcards.add(rule.substring(0, rule.length() - 1));
+        return;
+      }
+
+      if (rule.indexOf('.') > 0 && rule.indexOf(' ') == -1) {
+        exactBlockedHosts.add(rule);
+      }
+
+      List<String> tokens = tokenizeWords(rule);
+      if (tokens.isEmpty()) {
+        return;
+      }
+      if (tokens.size() == 1) {
+        String word = tokens.get(0);
+        if (BENIGN_EXCLUSIONS.contains(word)) {
+          return;
+        }
+        singleWords.add(word);
+        // Pre-insert simple plural for words >= 4 chars so lookup stays O(1)
+        if (word.length() >= 4 && !word.endsWith("s")) {
+          singleWords.add(word + "s");
+        }
+      } else {
+        String first = tokens.get(0);
+        String[] phraseArr = tokens.toArray(new String[0]);
+        List<String[]> bucket = phrasesByFirstWord.get(first);
+        if (bucket == null) {
+          bucket = new ArrayList<>(2);
+          phrasesByFirstWord.put(first, bucket);
+        }
+        bucket.add(phraseArr);
+      }
+    }
+
+    /**
+     * Matches any single word, multi-word actor name/phrase, or prefix wildcard in O(TextWords)
+     * time.
+     */
+    public String match(String rawText) {
+      if (isEmpty || TextUtils.isEmpty(rawText)) {
+        return null;
+      }
+      String cleaned =
+          rawText
+              .replace("\u200B", "")
+              .replace("\u200C", "")
+              .replace("\u200D", "")
+              .toLowerCase(Locale.ROOT);
+
+      // 1. Check special symbols (e.g. 🔞 or 18+)
+      for (int s = 0; s < specialSymbols.size(); s++) {
+        String sym = specialSymbols.get(s);
+        if ("\uD83D\uDD1E".equals(sym)) {
+          if (cleaned.contains(sym)) {
+            return sym;
+          }
+        } else {
+          int pos = cleaned.indexOf(sym);
+          if (pos != -1 && (pos == 0 || !Character.isLetterOrDigit(cleaned.charAt(pos - 1)))) {
+            return sym;
+          }
+        }
+      }
+
+      // 1b. O(1) Exact Subdomain & Root Domain lookup when text contains a dot (URL bars, links)
+      if ((!exactBlockedHosts.isEmpty() || !explicitBlockedRoots.isEmpty())
+          && cleaned.indexOf('.') != -1) {
+        String matchedHost = matchHostCandidates(cleaned);
+        if (matchedHost != null) {
+          return matchedHost;
+        }
+      }
+
+      // 2. Tokenize text once into word tokens and perform O(1) HashSet / HashMap lookups
+      List<String> words = tokenizeWords(cleaned);
+      int wordCount = words.size();
+      for (int i = 0; i < wordCount; i++) {
+        String w = words.get(i);
+
+        // O(1) single-word lookup
+        if (singleWords.contains(w)) {
+          return w;
+        }
+
+        // O(1) first-word lookup for multi-word actor names & phrases
+        List<String[]> candidatePhrases = phrasesByFirstWord.get(w);
+        if (candidatePhrases != null) {
+          for (int p = 0; p < candidatePhrases.size(); p++) {
+            String[] phrase = candidatePhrases.get(p);
+            if (i + phrase.length <= wordCount) {
+              boolean allMatch = true;
+              for (int k = 1; k < phrase.length; k++) {
+                String screenWord = words.get(i + k);
+                String targetWord = phrase[k];
+                if (!screenWord.equals(targetWord)
+                    && !(targetWord.length() >= 4 && screenWord.equals(targetWord + "s"))) {
+                  allMatch = false;
+                  break;
+                }
+              }
+              if (allMatch) {
+                return TextUtils.join(" ", phrase);
+              }
+            }
+          }
+        }
+
+        // Check explicit prefix* rules if any exist
+        for (int p = 0; p < prefixWildcards.size(); p++) {
+          String prefix = prefixWildcards.get(p);
+          if (w.startsWith(prefix)) {
+            return prefix + "*";
+          }
+        }
+
+        // Check zero-false-positive high-yield substrings inside compound words
+        if (!highYieldSubstrings.isEmpty() && w.length() >= 4) {
+          for (int s = 0; s < highYieldSubstrings.size(); s++) {
+            String sub = highYieldSubstrings.get(s);
+            if (w.contains(sub)) {
+              return sub;
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    private static List<String> tokenizeWords(String lowerText) {
+      List<String> tokens = new ArrayList<>();
+      int len = lowerText.length();
+      int tokenStart = -1;
+      for (int i = 0; i < len; i++) {
+        char c = lowerText.charAt(i);
+        if (Character.isLetterOrDigit(c)) {
+          if (tokenStart == -1) {
+            tokenStart = i;
+          }
+        } else if (tokenStart != -1) {
+          tokens.add(lowerText.substring(tokenStart, i));
+          tokenStart = -1;
+        }
+      }
+      if (tokenStart != -1) {
+        tokens.add(lowerText.substring(tokenStart));
+      }
+      return tokens;
+    }
+
+    private String matchHostCandidates(String lowerText) {
+      int len = lowerText.length();
+      int start = -1;
+      boolean hasDot = false;
+      for (int i = 0; i <= len; i++) {
+        char c = i < len ? lowerText.charAt(i) : ' ';
+        if (Character.isLetterOrDigit(c) || c == '-' || c == '.') {
+          if (start == -1) {
+            start = i;
+            hasDot = false;
+          }
+          if (c == '.') {
+            hasDot = true;
+          }
+        } else if (start != -1) {
+          if (hasDot && (i - start) >= 4) {
+            String hit = checkSingleHostCandidate(lowerText.substring(start, i));
+            if (hit != null) {
+              return hit;
+            }
+          }
+          start = -1;
+          hasDot = false;
+        }
+      }
+      return null;
+    }
+
+    private String checkSingleHostCandidate(String candidate) {
+      int s = 0;
+      int e = candidate.length();
+      while (s < e && (candidate.charAt(s) == '.' || candidate.charAt(s) == '-')) {
+        s++;
+      }
+      while (e > s && (candidate.charAt(e - 1) == '.' || candidate.charAt(e - 1) == '-')) {
+        e--;
+      }
+      if (e - s < 4) {
+        return null;
+      }
+      String host = candidate.substring(s, e);
+      if (host.indexOf('.') == -1) {
+        return null;
+      }
+      // 1. Exact hostname/subdomain match (blocks specific subdomains like xyz.tumblr.com without
+      // blocking tumblr.com!)
+      if (exactBlockedHosts.contains(host)) {
+        return host;
+      }
+      String cleanHost = host.startsWith("www.") ? host.substring(4) : host;
+      if (exactBlockedHosts.contains(cleanHost)) {
+        return cleanHost;
+      }
+      // 2. Explicit adult & proxy root-domain match (blocks any *.blockedroot.com)
+      if (!explicitBlockedRoots.isEmpty()) {
+        String root = extractRootDomain(cleanHost);
+        if (explicitBlockedRoots.contains(root)) {
+          return root;
+        }
+      }
+      // 3. High-yield hostname substring match (blocks any adult or web-proxy hostname)
+      if (!highYieldSubstrings.isEmpty()) {
+        for (int i = 0; i < highYieldSubstrings.size(); i++) {
+          String sub = highYieldSubstrings.get(i);
+          if (cleanHost.contains(sub)) {
+            return sub;
+          }
+        }
+      }
+      return null;
+    }
+
+    private static String extractRootDomain(String host) {
+      int lastDot = host.lastIndexOf('.');
+      if (lastDot <= 0) {
+        return host;
+      }
+      int secondLastDot = host.lastIndexOf('.', lastDot - 1);
+      if (secondLastDot <= 0) {
+        return host;
+      }
+      String lastTwo = host.substring(secondLastDot + 1);
+      if (MULTI_PART_TLDS.contains(lastTwo)) {
+        int thirdLastDot = host.lastIndexOf('.', secondLastDot - 1);
+        return thirdLastDot <= 0 ? host : host.substring(thirdLastDot + 1);
+      }
+      return lastTwo;
+    }
+  }
+
+  private CompiledKeywordIndex getBuiltinNsfwIndex() {
+    String sig = SelfControlManager.getBuiltinPackConfigSignature(this);
+    if (sBuiltinNsfwIndex == null || !TextUtils.equals(sig, sCachedBuiltinPackSig)) {
+      try {
+        String packCsv = SelfControlManager.getBuiltinAdultPackKeywordsCsv(this);
+        String fallbackCsv =
+            new String(
+                Base64.decode(BUILTIN_NSFW_TOKENS_B64, Base64.DEFAULT), StandardCharsets.UTF_8);
+        CompiledKeywordIndex idx =
+            CompiledKeywordIndex.compile(
+                packCsv + "," + fallbackCsv + ",\uD83D\uDD1E,18+,nsfw,onlyfans");
+        idx.addDomainPack(
+            SelfControlManager.getBuiltinAdultPackRootDomains(this),
+            SelfControlManager.getBuiltinAdultPackSubdomains(this),
+            SelfControlManager.getBuiltinAdultPackSubstrings(this));
+        sBuiltinNsfwIndex = idx;
+        sCachedBuiltinPackSig = sig;
+      } catch (Exception e) {
+        sBuiltinNsfwIndex = CompiledKeywordIndex.compile("\uD83D\uDD1E,18+,nsfw");
+      }
+    }
+    return sBuiltinNsfwIndex;
+  }
+
+  private static CompiledKeywordIndex getAccessibilitySelfLockIndex() {
+    if (sAccessibilitySelfLockIndex == null) {
+      sAccessibilitySelfLockIndex =
+          CompiledKeywordIndex.compile(
+              "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard");
+    }
+    return sAccessibilitySelfLockIndex;
+  }
+
+  private static CompiledKeywordIndex getTelegramGlobalSearchIndex() {
+    if (sTelegramGlobalSearchIndex == null) {
+      sTelegramGlobalSearchIndex =
+          CompiledKeywordIndex.compile("global search,global results,channels and bots");
+    }
+    return sTelegramGlobalSearchIndex;
+  }
+
+  private CompiledKeywordIndex getUserKeywordsIndex() {
+    String raw = SelfControlManager.getBlockedKeywordsRaw(this);
+    if (!TextUtils.equals(raw, sCachedUserKeywordsRaw) || sCachedUserKeywordsIndex == null) {
+      sCachedUserKeywordsRaw = raw;
+      sCachedUserKeywordsIndex = CompiledKeywordIndex.compile(raw);
+    }
+    return sCachedUserKeywordsIndex;
+  }
+
+  private CompiledKeywordIndex getSettingsSectionsIndex() {
+    String raw = SelfControlManager.getBlockedSettingsSectionsRaw(this);
+    if (!TextUtils.equals(raw, sCachedSettingsSectionsRaw) || sCachedSettingsSectionsIndex == null) {
+      sCachedSettingsSectionsRaw = raw;
+      sCachedSettingsSectionsIndex = CompiledKeywordIndex.compile(raw);
+    }
+    return sCachedSettingsSectionsIndex;
+  }
+
+  private CompiledKeywordIndex getTelegramWhitelistIndex() {
+    String raw = SelfControlManager.getTelegramWhitelistRaw(this);
+    if (!TextUtils.equals(raw, sCachedTelegramWhitelistRaw)
+        || sCachedTelegramWhitelistIndex == null) {
+      sCachedTelegramWhitelistRaw = raw;
+      sCachedTelegramWhitelistIndex = CompiledKeywordIndex.compile(raw);
+    }
+    return sCachedTelegramWhitelistIndex;
+  }
+
+  @Override
+  public void onAccessibilityEvent(AccessibilityEvent event) {
+    if (event == null) {
+      return;
+    }
+    String eventPkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
+
+    // 0. Instant Activity Bypass Shield (In-App Browsers, OEM Task Killers, Assistant bypasses)
+    if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+      CharSequence clsSeq = event.getClassName();
+      if (clsSeq != null) {
+        String eventCls = clsSeq.toString();
+        AccessibilityNodeInfo src = event.getSource();
+        try {
+          if (checkActivityBypassShield(eventPkg, eventCls, src != null ? src : getRootInActiveWindow())) {
+            return;
+          }
+        } finally {
+          if (src != null) {
+            src.recycle();
+          }
+        }
+      }
+    }
+
+    boolean isSettingsEvent = isSettingsPackage(eventPkg);
+
+    // Debounce high-frequency scroll events ONLY for non-Settings apps so Settings lock has 0ms lag
+    if (!isSettingsEvent && event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+      long now = System.currentTimeMillis();
+      if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
+        return;
+      }
+      mLastScrollScanMillis = now;
+    }
+
+    // Multi-Window / Split-Screen / Samsung Pop-up View Defense:
+    // Inspect ALL visible interactive windows on screen via getWindows(), not just getRootInActiveWindow().
+    // This defeats Split-Screen focus tricks and floating Pop-up View windows.
+    boolean inspectedAnyWindow = false;
+    try {
+      List<AccessibilityWindowInfo> windows = getWindows();
+      if (windows != null && !windows.isEmpty()) {
+        for (int i = 0; i < windows.size(); i++) {
+          AccessibilityWindowInfo win = windows.get(i);
+          if (win == null) {
+            continue;
+          }
+          AccessibilityNodeInfo winRoot = win.getRoot();
+          if (winRoot != null) {
+            inspectedAnyWindow = true;
+            try {
+              String winPkg =
+                  winRoot.getPackageName() != null
+                      ? winRoot.getPackageName().toString()
+                      : eventPkg;
+              if (inspectWindowRoot(winRoot, winPkg)) {
+                return;
+              }
+            } finally {
+              winRoot.recycle();
+            }
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+
+    if (!inspectedAnyWindow) {
+      AccessibilityNodeInfo root = getRootInActiveWindow();
+      if (root != null) {
+        try {
+          String rootPkg =
+              root.getPackageName() != null ? root.getPackageName().toString() : eventPkg;
+          inspectWindowRoot(root, rootPkg);
+        } finally {
+          root.recycle();
+        }
+      }
+    }
+  }
+
+  private boolean isSettingsPackage(String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    return "com.android.settings".equals(pkg)
+        || pkg.endsWith(".settings")
+        || "com.miui.securitycenter".equals(pkg);
+  }
+
+  /**
+   * Inspects a single window's root node and returns {@code true} if a block action was triggered.
+   */
+  private boolean inspectWindowRoot(AccessibilityNodeInfo root, String pkg) {
+    if (root == null || TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+
+    // Never interfere with TestDPC itself, SystemUI/lockscreen, or input method keyboards
+    if (getPackageName().equals(pkg)
+        || "com.android.systemui".equals(pkg)
+        || pkg.contains("inputmethod")
+        || pkg.contains("keyboard")
+        || pkg.contains("launcher")) {
+      return false;
+    }
+
+    // 1. Check Android Settings Section Guard & Accessibility Self-Lock (0ms cooldown, multi-window hardened)
+    if (isSettingsPackage(pkg) || "android".equals(pkg)) {
+      if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
+        String selfHit =
+            findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
+        if (selfHit != null) {
+          triggerHardenedSettingsLockout(root, "Accessibility Guard locked in Settings", selfHit);
+          return true;
+        }
+      }
+      if (isSettingsPackage(pkg)) {
+        CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
+        if (!secIdx.isEmpty) {
+          String matchedSection = findCompiledMatchInTree(root, secIdx, false, 0);
+          if (matchedSection != null) {
+            triggerHardenedSettingsLockout(root, "Settings section locked", matchedSection);
+            return true;
+          }
+        }
+        return false;
+      }
+    }
+
+    // 2. Check In-App YouTube Shorts & Instagram Reels Blocker (Optional, OFF by default)
+    if (SelfControlManager.isShortsAndReelsBlocked(this)) {
+      if ("com.google.android.youtube".equals(pkg) && hasAnyViewId(root, YOUTUBE_SHORTS_VIEW_IDS)) {
+        triggerSmartExit(pkg, "YouTube Shorts restricted", "shorts");
+        return true;
+      }
+      if ("com.instagram.android".equals(pkg) && hasAnyViewId(root, INSTAGRAM_REELS_VIEW_IDS)) {
+        triggerSmartExit(pkg, "Instagram Reels restricted", "reels");
+        return true;
+      }
+    }
+
+    // 3. Check Telegram Adult & NSFW Shield (Optional, OFF by default)
+    boolean isTelegram = isTelegramPackage(pkg);
+    boolean isWhitelistedTelegramChannel = false;
+    if (isTelegram) {
+      CompiledKeywordIndex whitelistIdx = getTelegramWhitelistIndex();
+      isWhitelistedTelegramChannel =
+          !whitelistIdx.isEmpty && findCompiledMatchInTree(root, whitelistIdx, false, 0) != null;
+    }
+
+    if (isTelegram
+        && !isWhitelistedTelegramChannel
+        && SelfControlManager.isTelegramAdultShieldEnabled(this)) {
+      if (SelfControlManager.isTelegramGlobalSearchBlocked(this)) {
+        String gsHit = findCompiledMatchInTree(root, getTelegramGlobalSearchIndex(), true, 0);
+        if (gsHit != null) {
+          triggerSmartExit(pkg, "Telegram Public/Global Channel Search blocked", gsHit);
+          return true;
+        }
+      }
+      String nsfwHit = findCompiledMatchInTree(root, getBuiltinNsfwIndex(), true, 0);
+      if (nsfwHit != null) {
+        triggerSmartExit(pkg, "Telegram Adult & NSFW Shield triggered", nsfwHit);
+        return true;
+      }
+    }
+
+    // Targeted Surface Scanning:
+    // Check if generic runtime WebView blocking is enabled for non-browser apps
+    if (SelfControlManager.isBlockInAppBrowsersEnabled(this) && !isExcludedFromWebViewBlock(pkg)) {
+      // Email/docs apps render message bodies in WebViews; never treat those as in-app browsers.
+      if (!DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+          && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)) {
+        AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
+        if (webNode != null) {
+          if (webNode != root) {
+            webNode.recycle();
+          }
+          triggerSmartExit(pkg, "In-app browser restricted", "in_app_webview");
+          return true;
+        }
+      }
+    }
+
+    // Trusted productivity, note-taking, and communication apps are exempt by default
+    // UNLESS they inflate an embedded in-app browser (WebView / GeckoView).
+    boolean isTrustedApp =
+        DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+            || SelfControlManager.getKeywordExemptPackages(this).contains(pkg);
+    AccessibilityNodeInfo scanRoot = root;
+    if (isTrustedApp) {
+      AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
+      if (webNode == null) {
+        // Native chat, note, or document text: do not scan
+        return false;
+      }
+      scanRoot = webNode;
+    }
+
+    try {
+      // 4. Check Built-in Adult, Proxy & Keyword Pack Device-Wide
+      if (SelfControlManager.isBuiltinAdultPackEnabled(this)
+          && !(isTelegram && isWhitelistedTelegramChannel)) {
+        String builtinHit = findCompiledMatchInTree(scanRoot, getBuiltinNsfwIndex(), true, 0);
+        if (builtinHit != null) {
+          triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit);
+          return true;
+        }
+      }
+
+      // 5. Check User-Configured On-Screen Keyword & Actor Name Blocker (O(1) HashSet/HashMap)
+      CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
+      if (!kwIdx.isEmpty) {
+        String matchedKeyword = findCompiledMatchInTree(scanRoot, kwIdx, true, 0);
+        if (matchedKeyword != null) {
+          triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword);
+          return true;
+        }
+      }
+    } finally {
+      if (scanRoot != root && scanRoot != null) {
+        scanRoot.recycle();
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks incoming window activities against known bypass vectors from the curated bypass catalog
+   * (159 in-app browser activities, 16 OEM task killers, 15 assistant search portals, and YouTube settings).
+   */
+  private boolean checkActivityBypassShield(String pkg, String cls, AccessibilityNodeInfo root) {
+    if (TextUtils.isEmpty(pkg) || TextUtils.isEmpty(cls)) {
+      return false;
+    }
+    // Never block TestDPC itself, SystemUI, or keyboards
+    if (getPackageName().equals(pkg)
+        || "com.android.systemui".equals(pkg)
+        || pkg.contains("inputmethod")
+        || pkg.contains("keyboard")
+        || pkg.contains("launcher")) {
+      return false;
+    }
+
+    String fullComponent = pkg + "/" + cls;
+
+    // 1. OEM Task Killer / Battery Saver Screen Protection (guards Accessibility Guard from being killed)
+    if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
+      Set<String> oemKillers = SelfControlManager.getOemKillerActivities(this);
+      if (oemKillers.contains(fullComponent) || oemKillers.contains(cls)) {
+        triggerHardenedSettingsLockout(root, "OEM Task Killer locked to protect Accessibility Guard", cls);
+        return true;
+      }
+    }
+
+    // 2. In-App Browser & Embedded WebView Interception
+    if (SelfControlManager.isSmartWebViewEnforcementEnabled(this)) {
+      if (!SelfControlManager.getKeywordExemptPackages(this).contains(pkg)) {
+        Set<String> inAppActivities = SelfControlManager.getInAppBrowserActivities(this);
+        if (inAppActivities.contains(fullComponent) || inAppActivities.contains(cls)) {
+          triggerSmartExit(pkg, "In-app browser restricted", "in_app_browser");
+          return true;
+        }
+
+        // 3. AI / Voice Assistant Web Search Bypass
+        Set<String> assistantActivities = SelfControlManager.getAssistantSearchActivities(this);
+        if (assistantActivities.contains(fullComponent) || assistantActivities.contains(cls)) {
+          triggerSmartExit(pkg, "Assistant web search restricted", "assistant_search");
+          return true;
+        }
+
+        // 4. Instant Apps Ephemeral Browser Bypass
+        Set<String> instantActivities = SelfControlManager.getInstantAppActivities(this);
+        if (instantActivities.contains(fullComponent) || instantActivities.contains(cls)) {
+          triggerSmartExit(pkg, "Instant app restricted", "instant_app");
+          return true;
+        }
+      }
+    }
+
+    // 5. YouTube Settings Restriction Bypass Protection
+    if (SelfControlManager.isBrowserSafeSearchForced(this)) {
+      Set<String> ytSettings = SelfControlManager.getYoutubeSettingsActivities(this);
+      if (ytSettings.contains(fullComponent) || ytSettings.contains(cls)) {
+        triggerSmartExit(pkg, "YouTube settings locked to preserve SafeSearch/Restricted Mode", "youtube_settings");
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Hardened zero-cooldown lockout for Android Settings & Accessibility Self-Lock.
+   * Defeats:
+   * 1. Fast fingers / rapid tapping (0ms cooldown + programmatic Cancel button click on confirmation dialogs).
+   * 2. Slowed animations in Developer Options (wipes the Settings task stack via Intent instead of waiting for Back animation).
+   * 3. Split-Screen & Samsung Pop-up View floating windows (replaces the Settings activity inside the floating/split window itself).
+   */
+  private void triggerHardenedSettingsLockout(
+      AccessibilityNodeInfo root, String reasonToast, String matchedRule) {
+    // 1. If a "Stop / Turn off Accessibility?" dialog is open, programmatically click its Cancel button immediately
+    clickCancelButtonIfPresent(root);
+
+    // 2. Fire both BACK and HOME with ZERO cooldown delay
+    performGlobalAction(GLOBAL_ACTION_BACK);
+    performGlobalAction(GLOBAL_ACTION_HOME);
+
+    // 3. Replace the Settings task stack in-place so floating Pop-up View windows and 10x slowed animations
+    // cannot keep the Accessibility toggle on screen
+    try {
+      Intent resetSettings = new Intent(Settings.ACTION_SETTINGS);
+      resetSettings.addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+      startActivity(resetSettings);
+      performGlobalAction(GLOBAL_ACTION_HOME);
+    } catch (Exception ignored) {
+    }
+
+    long now = System.currentTimeMillis();
+    if (now - mLastBackActionMillis >= 800L) {
+      mLastBackActionMillis = now;
+      SelfControlManager.logBlockedEvent(
+          this, "com.android.settings", reasonToast, matchedRule);
+      showBlockToast(reasonToast, matchedRule);
+    }
+  }
+
+  private void clickCancelButtonIfPresent(AccessibilityNodeInfo root) {
+    if (root == null) {
+      return;
+    }
+    try {
+      // Standard Android AlertDialog negative ("Cancel" / "Keep on") button ID
+      List<AccessibilityNodeInfo> cancelBtns =
+          root.findAccessibilityNodeInfosByViewId("android:id/button2");
+      if (cancelBtns != null) {
+        for (AccessibilityNodeInfo btn : cancelBtns) {
+          if (btn != null) {
+            if (btn.isClickable()) {
+              btn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            btn.recycle();
+          }
+        }
+      }
+      // Also look for button text "Cancel" or "Keep on" in case OEM altered button IDs
+      List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText("Keep on");
+      if (byText != null) {
+        for (AccessibilityNodeInfo node : byText) {
+          if (node != null) {
+            if (node.isClickable()) {
+              node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            node.recycle();
+          }
+        }
+      }
+      List<AccessibilityNodeInfo> byCancel = root.findAccessibilityNodeInfosByText("Cancel");
+      if (byCancel != null) {
+        for (AccessibilityNodeInfo node : byCancel) {
+          if (node != null) {
+            if (node.isClickable()) {
+              node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            node.recycle();
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private boolean isTelegramPackage(String pkg) {
+    if (TELEGRAM_PACKAGES.contains(pkg)) {
+      return true;
+    }
+    String lower = pkg.toLowerCase(Locale.ROOT);
+    return lower.contains("telegram")
+        || lower.contains("challegram")
+        || lower.contains("nekogram")
+        || lower.contains("nicegram");
+  }
+
+  private boolean hasAnyViewId(AccessibilityNodeInfo root, String[] viewIds) {
+    for (String id : viewIds) {
+      List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+      if (nodes != null && !nodes.isEmpty()) {
+        for (AccessibilityNodeInfo n : nodes) {
+          boolean visible = n.isVisibleToUser();
+          n.recycle();
+          if (visible) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth) {
+    if (node == null || depth > 20) {
+      return null;
+    }
+    if (node.isVisibleToUser()) {
+      CharSequence text = node.getText();
+      if (!TextUtils.isEmpty(text)) {
+        String matched = index.match(text.toString());
+        if (matched != null) {
+          if (clearEditableOnMatch && node.isEditable()) {
+            clearEditableNodeText(node);
+          }
+          return matched;
+        }
+      }
+      CharSequence desc = node.getContentDescription();
+      if (!TextUtils.isEmpty(desc)) {
+        String matched = index.match(desc.toString());
+        if (matched != null) {
+          return matched;
+        }
+      }
+    }
+
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        String found = findCompiledMatchInTree(child, index, clearEditableOnMatch, depth + 1);
+        child.recycle();
+        if (found != null) {
+          return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  private void clearEditableNodeText(AccessibilityNodeInfo editableNode) {
+    try {
+      Bundle args = new Bundle();
+      args.putCharSequence(
+          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+      editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private static boolean isBrowserPackage(String pkg) {
+    if (pkg == null) {
+      return false;
+    }
+    return pkg.contains("chrome")
+        || pkg.contains("browser")
+        || pkg.contains("firefox")
+        || pkg.contains("opera")
+        || pkg.contains("brave")
+        || pkg.contains("edge")
+        || pkg.contains("duckduckgo");
+  }
+
+  private static boolean isExcludedFromWebViewBlock(String pkg) {
+    if (pkg == null) {
+      return true;
+    }
+    // Always exclude browsers and web engines (Edge, Chrome, Brave, etc.)
+    if (isBrowserPackage(pkg)) {
+      return true;
+    }
+    // Exclude system UI, keyboards, dialers, SMS, and setup
+    if ("com.android.systemui".equals(pkg)
+        || "android".equals(pkg)
+        || "com.android.settings".equals(pkg)
+        || pkg.endsWith(".settings")
+        || pkg.contains("inputmethod")
+        || pkg.contains("keyboard")
+        || pkg.contains("launcher")
+        || pkg.contains("dialer")
+        || pkg.contains("captiveportallogin")
+        || "com.google.android.gms".equals(pkg)
+        || "com.android.vending".equals(pkg)
+        || "com.afwsamples.testdpc".equals(pkg)) {
+      return true;
+    }
+    return false;
+  }
+
+  private AccessibilityNodeInfo findEmbeddedWebViewNode(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 10) {
+      return null;
+    }
+    CharSequence cls = node.getClassName();
+    if (cls != null) {
+      String cStr = cls.toString();
+      if (cStr.contains("WebView") || cStr.contains("GeckoView")) {
+        return node;
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        AccessibilityNodeInfo found = findEmbeddedWebViewNode(child, depth + 1);
+        if (found != null) {
+          if (found != child) {
+            child.recycle();
+          }
+          return found;
+        }
+        child.recycle();
+      }
+    }
+    return null;
+  }
+
+  private void triggerSmartExit(String pkg, String reasonToast, String matchedRule) {
+    long now = System.currentTimeMillis();
+    if (now - mLastBackActionMillis < MIN_BACK_ACTION_INTERVAL_MS) {
+      return;
+    }
+    if (pkg.equals(mLastBlockedPackage) && (now - mLastBackActionMillis) < ESCALATE_TO_HOME_WINDOW_MS) {
+      mConsecutiveBlocksInPackage++;
+    } else {
+      mLastBlockedPackage = pkg;
+      mConsecutiveBlocksInPackage = 1;
+    }
+    mLastBackActionMillis = now;
+
+    if (isBrowserPackage(pkg)) {
+      // Browser Tab Sanitation: replace dirty URL with about:blank to break infinite restore loops
+      try {
+        Intent cleanTab = new Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"));
+        cleanTab.setPackage(pkg);
+        cleanTab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        startActivity(cleanTab);
+      } catch (Exception ignored) {
+      }
+      performGlobalAction(GLOBAL_ACTION_HOME);
+    } else if (mConsecutiveBlocksInPackage >= 2) {
+      performGlobalAction(GLOBAL_ACTION_BACK);
+      performGlobalAction(GLOBAL_ACTION_HOME);
+      mConsecutiveBlocksInPackage = 0;
+    } else {
+      performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
+    SelfControlManager.logBlockedEvent(this, pkg, reasonToast, matchedRule);
+    showBlockToast(reasonToast, matchedRule);
+  }
+
+  private void showBlockToast(String reasonToast, String matchedRule) {
+    int toastMode = SelfControlManager.getScreenBlockToastMode(this);
+    if (toastMode == SelfControlManager.TOAST_MODE_SILENT) {
+      return;
+    } else if (toastMode == SelfControlManager.TOAST_MODE_CHECK_LOGS) {
+      Toast.makeText(getApplicationContext(), "Check Logs in TestDPC", Toast.LENGTH_SHORT).show();
+    } else if (toastMode == SelfControlManager.TOAST_MODE_CUSTOM) {
+      String custom = SelfControlManager.getCustomToastMessage(this);
+      String msg = TextUtils.isEmpty(custom) ? "Check Logs in TestDPC" : custom;
+      Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+    } else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) {
+      Toast.makeText(getApplicationContext(), "Restricted by Device Policy", Toast.LENGTH_SHORT).show();
+    } else {
+      String masked = maskRule(matchedRule);
+      String msg = TextUtils.isEmpty(masked) ? reasonToast : (reasonToast + " [" + masked + "]");
+      Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+    }
+  }
+
+  private static String maskRule(String rule) {
+    if (TextUtils.isEmpty(rule)) {
+      return "";
+    }
+    if (rule.length() <= 2) {
+      return rule;
+    }
+    return rule.substring(0, 2) + "***";
+  }
+
+  @Override
+  public void onInterrupt() {}
+}

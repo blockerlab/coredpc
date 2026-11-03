@@ -25,12 +25,25 @@ import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.comp.BindDeviceAdminServiceHelper;
 import com.afwsamples.testdpc.comp.DeviceOwnerService;
 import com.afwsamples.testdpc.comp.IDeviceOwnerService;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 
 public class BootReceiver extends BroadcastReceiver {
 
   @Override
   public void onReceive(Context context, Intent intent) {
     final String action = intent.getAction();
+    if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+        || Intent.ACTION_BOOT_COMPLETED.equals(action)
+        || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+        || "android.intent.action.QUICKBOOT_POWERON".equals(action)
+        || SelfControlManager.ACTION_ALARM_RECONCILE.equals(action)) {
+      SelfControlManager.reconcileSmartInstallPackages(context);
+      SelfControlManager.scheduleNextExactReconcileAlarm(context);
+      SelfControlManager.applyBrowserAndWebViewPolicies(context);
+      if (SelfControlManager.isCaptivePortalAssistActive(context)) {
+        SelfControlManager.finishCaptivePortalAssist(context, "System reboot");
+      }
+    }
     if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
       if (!Util.isProfileOwner(context)
           || Util.getBindDeviceAdminTargetUsers(context).size() == 0) {

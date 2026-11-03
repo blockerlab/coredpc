@@ -16,7 +16,8 @@
 
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
 
-    <string name="app_name">Test DPC</string>
+    <string name="app_name">TestDPC Self Control</string>
+    <string name="notification_app_name">TestDPC</string>
     <string name="setup_app_name">Set up Test DPC</string>
     <string name="cancel">Cancel</string>
     <string name="set_up_managed_profile">Set up managed profile</string>
@@ -1320,5 +1321,351 @@
     <string name="credential_manager_clear_policy">Clear policy</string>
     <string name="credential_manager_policy_applied_toast">Policy has been applied</string>
     <string name="credential_manager_policy_title">Enter package name of Credential Provider</string>
+
+    <!-- Strings for Self Control policies -->
+    <string name="self_control_title">Self Control</string>
+    <string name="self_control_management_title">Self Control &amp; Delay Policies</string>
+    <string name="self_control_management_summary">Configure cooldown delays, Smart Installation Mode, app suspension, and tamper protection</string>
+
+    <string name="self_control_pending_category">Pending Changes (Apply / Cancel)</string>
+    <string name="self_control_no_pending_title">No pending changes</string>
+    <string name="self_control_no_pending_summary">Relaxing a policy or unsuspending an app will appear here until the cooldown finishes</string>
+    <string name="self_control_pending_ready_summary">Ready to apply — Tap to Apply or Cancel</string>
+    <string name="self_control_pending_waiting_summary">Cooldown remaining: %1$s — Tap to Cancel</string>
+    <string name="self_control_dialog_ready_message">The cooldown period has finished. Tap Apply Now to enact this change, or Cancel Request to keep your current protection.</string>
+    <string name="self_control_dialog_waiting_message">This change is locked by your self-control cooldown. Remaining time: %1$s.\n\nOnce the timer finishes, return here and tap Apply Now.</string>
+    <string name="self_control_apply_now_button">Apply Now</string>
+    <string name="self_control_cancel_request_button">Cancel Request</string>
+    <string name="self_control_applied_toast">Applied: %1$s</string>
+    <string name="self_control_apply_failed_toast">Could not apply change</string>
+    <string name="self_control_request_cancelled_toast">Pending change cancelled</string>
+    <string name="self_control_change_queued_toast">Change queued! Wait for the cooldown timer to finish, then tap Apply Now.</string>
+
+    <string name="self_control_delay_category">Delay &amp; Tightening Rules</string>
+    <string name="self_control_delay_title">Cooldown Delay Duration</string>
+    <string name="self_control_delay_info">Sets the mandatory waiting period before any policy relaxation or app unsuspend/unhide request can be applied.\n\nIncreasing this delay can take effect immediately (when Instant Tightening is on), while reducing it requires waiting out your current delay and tapping Apply Now.</string>
+    <string name="self_control_delay_zero">0 minutes (Immediate / Testing)</string>
+    <string name="self_control_delay_custom_option">Custom duration (minutes)…</string>
+    <string name="self_control_delay_custom_hint">Enter delay in minutes</string>
+    <string name="self_control_delay_updated_toast">Cooldown delay set to %1$s</string>
+    <string name="self_control_instant_tightening_title">Allow Instant Tightening</string>
+    <string name="self_control_instant_tightening_summary">Allow increasing delays, enabling restrictions, and suspending apps immediately without waiting</string>
+    <string name="self_control_instant_tightening_info">When enabled (recommended), tightening changes—such as increasing the cooldown delay, enabling protections, or suspending apps—take effect immediately.\n\nRelaxing or disabling policies always requires waiting out the cooldown delay and tapping Apply Now.</string>
+
+    <string name="self_control_install_category">Installation Control</string>
+    <string name="self_control_install_mode_title">New App Installation Policy</string>
+    <string name="self_control_install_mode_info">Controls how the device handles newly installed applications:\n\n• Off: Apps can be installed and used normally.\n• Smart Mode: Newly installed apps are automatically suspended on install. To use a new app, request an unsuspend and wait out your cooldown delay.\n• Hard Mode: Blocks installing any new apps at the OS level.</string>
+    <string name="self_control_install_mode_off">Off (Allow All Installations)</string>
+    <string name="self_control_install_mode_smart">Smart Mode (Auto-Suspend New Apps)</string>
+    <string name="self_control_install_mode_hard">Hard Mode (Block All New App Installs)</string>
+    <string name="self_control_install_mode_updated_toast">Installation policy set to: %1$s</string>
+    <string name="self_control_smart_suspended_title">Smart Mode: New App Suspended</string>
+    <string name="self_control_smart_suspended_body">%1$s (%2$s) was automatically suspended. Request an unsuspend in TestDPC to use it after your cooldown.</string>
+
+    <string name="self_control_apps_category">App Suspension &amp; Hiding</string>
+    <string name="self_control_manage_suspended_title">Manage Suspended Applications</string>
+    <string name="self_control_manage_suspended_summary">%1$d application(s) currently suspended (Tap to suspend or unsuspend)</string>
+    <string name="self_control_manage_suspended_info">Suspends apps at the OS level. Suspended apps remain visible in the launcher (grayed out) with their data intact, but cannot be launched until unsuspended after your cooldown delay.\n\n• Suspending an app is instant.\n• Unsuspending an app requires waiting out your cooldown delay.</string>
+    <string name="self_control_manage_hidden_title">Manage Hidden Applications</string>
+    <string name="self_control_manage_hidden_summary">%1$d application(s) currently hidden (Tap to hide or unhide)</string>
+    <string name="self_control_manage_hidden_info">Completely removes an application from the launcher and app drawer without deleting its data.\n\n• Hiding an app is instant.\n• Unhiding an app requires waiting out your cooldown delay.\n\n⚠️ CAUTION: Hiding critical system packages (Phone, Launcher, Settings, Google Play Services) can cause system instability.</string>
+    <string name="self_control_suspend_app_title">Suspend App</string>
+    <string name="self_control_suspend_app_summary">Gray out an app and block launching it immediately</string>
+    <string name="self_control_suspend_app_info">Suspends a chosen app at the OS level. Its icon stays visible in the launcher (grayed out) and its data is preserved, but it cannot be opened until unsuspended after your cooldown delay.</string>
+    <string name="self_control_unsuspend_app_title">Request Unsuspend App (Delayed)</string>
+    <string name="self_control_unsuspend_app_summary">Queue a suspended app to be unlocked after your cooldown delay</string>
+    <string name="self_control_unsuspend_app_info">Queues a request to unlock a suspended app. Once your cooldown timer expires, return to Pending Changes at the top of this screen and tap Apply Now.</string>
+    <string name="self_control_hide_app_title">Hide App</string>
+    <string name="self_control_hide_app_summary">Completely hide an app from the launcher immediately</string>
+    <string name="self_control_hide_app_info">Hides a chosen app completely from the launcher and app drawer without deleting its data. Restoring it requires waiting out your cooldown delay.</string>
+    <string name="self_control_unhide_app_title">Request Unhide App (Delayed)</string>
+    <string name="self_control_unhide_app_summary">Queue a hidden app to be restored after your cooldown delay</string>
+    <string name="self_control_unhide_app_info">Queues a request to restore a hidden app. Once your cooldown timer expires, return to Pending Changes at the top of this screen and tap Apply Now.</string>
+
+    <string name="self_control_tamper_category">Integrity &amp; Bypass Prevention</string>
+    <string name="self_control_disallow_set_time_title">Lock System Clock</string>
+    <string name="self_control_disallow_set_time_summary">🛡️ Integrity Protection — Recommended ON</string>
+    <string name="self_control_disallow_set_time_info">🛡️ Integrity &amp; Bypass Protection\n\nLocks manual date and time adjustments in Settings.\n\n⚠️ Leaving this disabled can weaken policy enforcement. Specific bypass mechanics are omitted intentionally.</string>
+    <string name="self_control_disallow_safe_boot_title">Block Safe Mode</string>
+    <string name="self_control_disallow_safe_boot_summary">🛡️ Integrity Protection — Recommended ON</string>
+    <string name="self_control_disallow_safe_boot_info">🛡️ Integrity &amp; Bypass Protection\n\nPrevents booting the device into diagnostic Safe Mode.\n\n⚠️ Leaving this disabled can weaken policy enforcement. Specific bypass mechanics are omitted intentionally.</string>
+    <string name="self_control_disallow_unknown_sources_title">Block External App Installers</string>
+    <string name="self_control_disallow_unknown_sources_summary">Disallow sideloading and external APK package installations</string>
+    <string name="self_control_disallow_unknown_sources_info">🛡️ Integrity &amp; Bypass Protection\n\nBlocks installing packages from unknown or sideloaded sources.\n\n⚠️ Leaving this disabled can weaken policy enforcement. Specific bypass mechanics are omitted intentionally.</string>
+    <string name="self_control_disallow_apps_control_title">Disable App Control (Clear Storage &amp; Force Stop)</string>
+    <string name="self_control_disallow_apps_control_summary">Optional — Disables \'Clear storage\', \'Clear cache\', and \'Force stop\' for all apps (Off by default)</string>
+    <string name="self_control_disallow_apps_control_info">Enforces Android\'s enterprise DISALLOW_APPS_CONTROL policy.\n\nWhen enabled, Android Settings disables:\n• \"Clear storage\" / \"Clear data\"\n• \"Clear cache\"\n• \"Force stop\"\n• Modifying permissions or notifications from Settings\n\nWhy this helps: Prevents resetting apps to erase browser history or bypass usage limits.\n\nWhy it is OFF by default: Because this applies device-wide to all apps, you will not be able to clear cache or storage on any app without waiting out your cooldown delay.</string>
+
+    <string name="self_control_danger_category">High-Risk Lockout &amp; Anti-Reset Policies</string>
+    <string name="self_control_disallow_debugging_title">Block USB Debugging / ADB</string>
+    <string name="self_control_disallow_debugging_summary">⚠️ High Lockout Risk — Tap ⓘ before enabling</string>
+    <string name="self_control_disallow_debugging_info">⚠️ High Lockout Risk &amp; Integrity Protection\n\nDisables developer debugging (ADB) at the OS level.\n\nDANGER: While enabled, you CANNOT use a computer with ADB to troubleshoot, update, or remove this Device Owner if a bug occurs. Only enable this after you have thoroughly tested your setup and cooldown delay.</string>
+    <string name="self_control_disallow_factory_reset_title">Block Factory Reset in Settings</string>
+    <string name="self_control_disallow_factory_reset_summary">⚠️ High Lockout Risk — Disables reset from Android Settings</string>
+    <string name="self_control_disallow_factory_reset_info">⚠️ High Lockout Risk\n\nDisables the \"Erase all data (factory reset)\" option inside Android Settings.\n\nNote: This blocks resetting from within the OS Settings app, whereas hardware recovery-mode resets are governed by Enterprise Factory Reset Protection (FRP) below.\n\nDANGER: Do not combine this with ADB blocking unless you are certain you will not need an emergency device reset.</string>
+    <string name="self_control_frp_policy_title">Enterprise Factory Reset Protection (FRP)</string>
+    <string name="self_control_frp_policy_summary">⚠️ Extreme Lockout Risk — Hardware recovery reset protection (Android 11+)</string>
+    <string name="self_control_frp_policy_info">⚠️ Extreme Lockout / Brick Risk\n\nConfigures Enterprise Factory Reset Protection (FRP) with specific 21-digit Google Account IDs.\n\nEven if the device is wiped via hardware bootloader/recovery keys, the phone will refuse to complete Setup Wizard unless one of the specified Google Account IDs signs in.\n\nCRITICAL WARNING: If you enter an invalid or inaccessible 21-digit Google Account ID and the phone is wiped in recovery mode, the device will be permanently locked at Setup Wizard!</string>
+
+    <string name="self_control_danger_confirm_title">⚠️ High Lockout Risk Warning</string>
+    <string name="self_control_danger_confirm_enable_button">I Understand, Enable</string>
+    <string name="self_control_info_dialog_close">Got It</string>
+
+    <string name="self_control_pending_set_delay_title">Reduce Cooldown Delay to %1$s</string>
+    <string name="self_control_pending_disable_instant_tightening">Disable Instant Tightening</string>
+    <string name="self_control_pending_install_mode_title">Change Installation Policy to: %1$s</string>
+    <string name="self_control_pending_unsuspend_title">Unsuspend App: %1$s</string>
+    <string name="self_control_pending_unhide_title">Unhide App: %1$s</string>
+    <string name="self_control_pending_enable_restriction">Enable %1$s</string>
+    <string name="self_control_pending_disable_restriction">Disable %1$s</string>
+
+    <!-- Temporary Leases & Scheduled Focus / Bedtime Windows -->
+    <string name="self_control_lease_schedule_category">Scheduled Routines &amp; Daily Quotas</string>
+    <string name="self_control_lease_title">Temporary Unsuspend Lease (Auto-Relock)</string>
+    <string name="self_control_lease_unlimited">Unlimited (Stay unlocked until manually suspended)</string>
+    <string name="self_control_lease_minutes_format">Auto-relock %1$d minutes after unsuspending</string>
+    <string name="self_control_lease_info">When set to a time limit (e.g. 15 or 30 minutes), any app you unsuspend after waiting out your cooldown will only stay unlocked for that duration, then automatically re-suspend itself.\n\nShortening the lease takes effect immediately; lengthening it or setting it to Unlimited requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_lease_title">Change Unsuspend Lease to: %1$s</string>
+
+    <string name="self_control_schedule_enable_title">Enable Scheduled Focus / Bedtime Window</string>
+    <string name="self_control_schedule_enable_summary">Automatically suspend selected apps during your daily focus/bedtime hours</string>
+    <string name="self_control_schedule_enable_info">Automatically suspends your Scheduled Blocklist apps during the configured daily time window, and unsuspends them when the window ends.\n\nDisabling the schedule requires waiting out your cooldown delay.</string>
+    <string name="self_control_schedule_hours_title">Set Schedule Window Hours</string>
+    <string name="self_control_schedule_hours_info">Sets the daily start and end time (24-hour format, e.g. 22:00 to 07:00) when scheduled apps are automatically suspended.</string>
+    <string name="self_control_schedule_apps_title">Add Apps to Scheduled Window</string>
+    <string name="self_control_schedule_apps_info">Select apps that should be automatically suspended whenever the Scheduled Focus / Bedtime Window is active.</string>
+    <string name="self_control_pending_disable_schedule">Disable Scheduled Focus / Bedtime Window</string>
+
+    <!-- Browser & Android System WebView Hardening -->
+    <string name="self_control_browser_category">Browser &amp; Android WebView Hardening</string>
+    <string name="self_control_browser_incognito_title">Disable Incognito / Private Mode</string>
+    <string name="self_control_browser_incognito_summary">Enforces IncognitoModeAvailability = Disabled across browsers &amp; WebView</string>
+    <string name="self_control_browser_incognito_info">Uses Android Enterprise managed configurations to disable Incognito/Private tabs in Chrome, Brave, Edge, Cromite, and Chromium WebViews.\n\nTurning this off requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_safesearch_title">Force Google SafeSearch</string>
+    <string name="self_control_browser_safesearch_summary">Enforces ForceGoogleSafeSearch = true across Chromium browsers &amp; WebView</string>
+    <string name="self_control_browser_safesearch_info">Enforces Google SafeSearch across supported Chromium browsers (Chrome, Edge, Brave, Cromite) and Android System WebViews.\n\nTurning this off requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_youtube_restrict_title">YouTube Restricted Mode</string>
+    <string name="self_control_browser_youtube_restrict_summary">Enforces Moderate or Strict YouTube Restricted Mode</string>
+    <string name="self_control_browser_youtube_restrict_info">Configures enterprise YouTube Restricted Mode across browsers, WebViews, and native apps:\n\n• Off: Standard unrestricted YouTube.\n• Moderate: Filters out mature content and flagged videos.\n• Strict: Strictest enterprise filtering mode.\n\nNote: In Chromium and WebViews, this applies via ForceYouTubeRestrict. When combined with Locked Private DNS (CleanBrowsing Family or Cloudflare Family), it also forces Restricted Mode inside the native YouTube app via DNS CNAME redirection.\n\nRelaxing or turning off requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_youtube_restrict">Change YouTube Restricted Mode to: %1$s</string>
+    <string name="self_control_vpn_guard_title">VPN Security &amp; Lockdown Guard</string>
+    <string name="self_control_vpn_guard_summary">Configure Always-On VPN lockdown or block third-party VPN apps</string>
+    <string name="self_control_vpn_guard_info">Controls VPN routing and prevents apps from bypassing your Locked Private DNS:\n\n• Block All Third-Party VPNs: Enforces DISALLOW_CONFIG_VPN to prevent installing or enabling third-party VPN apps.\n• Enforce Always-On VPN with Lockdown: Locks the device to a specific installed VPN app (e.g. WireGuard, Tailscale, NextDNS). If the VPN disconnects, all device network traffic is blocked until reconnected.\n• Unlocked (Off): Allows standard VPN usage.\n\nRelaxing VPN restrictions requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_vpn_guard">Modify VPN Security / Always-On Configuration</string>
+    <string name="self_control_browser_history_title">Prevent Deleting Browser History</string>
+    <string name="self_control_browser_history_summary">Enforces AllowDeletingBrowserHistory = false</string>
+    <string name="self_control_browser_history_info">Prevents clearing browsing history in supported Chromium browsers.\n\nTurning this off requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_blocklist_title">Website URL Blocklist</string>
+    <string name="self_control_browser_blocklist_empty">No websites blocked — Tap to add domains</string>
+    <string name="self_control_browser_blocklist_info">Pushes an enterprise URLBlocklist directly into Chromium browsers and Android WebView (e.g. reddit.com, twitter.com).\n\nAdding new blocked domains takes effect immediately; removing domains requires waiting out your cooldown delay and tapping Apply Now.</string>
+    <string name="self_control_pending_url_blocklist">Update Website URL Blocklist</string>
+    <string name="self_control_smart_webview_title">Smart WebView Policy Injection</string>
+    <string name="self_control_smart_webview_summary">🛡️ Enforce URLBlocklist &amp; SafeSearch inside all apps\' embedded WebViews without breaking apps</string>
+    <string name="self_control_smart_webview_info">🛡️ How Smart WebView Enforcement Works\n\nWhen an app opens an embedded Android System WebView, the WebView engine (Chromium AwPolicyProvider) runs inside the host app\'s process and reads managed configurations prefixed with \"com.android.browser:\" on that host app.\n\nEnabling this injects your URLBlocklist, SafeSearch, and Strict YouTube policies into all installed apps\' WebView configurations—so embedded WebViews and HTMLViewer obey your blocklist while normal app logins and UI keep working 100% normally!</string>
+    <string name="self_control_block_in_app_browsers_title">Block In-App WebViews Runtime Shield</string>
+    <string name="self_control_block_in_app_browsers_summary">🛡️ Intercepts embedded WebViews in unmanaged apps and returns to previous screen</string>
+    <string name="self_control_block_in_app_browsers_info">🛡️ In-App WebView Runtime Interception\n\nDetects unmanaged embedded WebViews at runtime and automatically exits back to the app, keeping web browsing inside your policy-hardened standalone browser.\n\n• Primary browsers and system tools are safely excluded.\n• Chrome &amp; Edge Custom Tabs are preserved for secure sign-in flows.</string>
+    <string name="self_control_lock_browser_title">Lock Web Links to Hardened Browser</string>
+    <string name="self_control_lock_browser_summary">🛡️ Force all http/https links system-wide into your policy-hardened browser</string>
+    <string name="self_control_lock_browser_info">🛡️ Persistent Default Browser Lock\n\nUses DevicePolicyManager.addPersistentPreferredActivity() to lock all http:// and https:// intents to your primary policy-hardened Chromium browser.\n\nThis prevents secondary or unhardened viewers from opening web links.</string>
+    <string name="self_control_edge_plucky_title">Enforce Plucky Lite on Microsoft Edge</string>
+    <string name="self_control_edge_plucky_summary">Silently installs and locks the Plucky Lite extension in Edge (com.microsoft.emmx)</string>
+    <string name="self_control_edge_plucky_info">Unlike Google Chrome for Android (which does not support browser extensions), Microsoft Edge on Android supports Chromium extensions.\n\nWhen enabled, TestDPC uses enterprise ExtensionInstallForcelist to silently install and lock Plucky Lite (mbiehjpzjnckjbpegnahbjgeddpmeigj) inside Microsoft Edge (com.microsoft.emmx).\n\nThe extension runs persistently and cannot be disabled or uninstalled by the user inside the browser.</string>
+    <string name="self_control_browser_doh_title">Chromium DNS-over-HTTPS (DoH)</string>
+    <string name="self_control_browser_doh_info">Configures strict DNS-over-HTTPS (DoH) inside Chromium browsers (Chrome, Edge, Brave, Cromite) and Android WebViews.\n\nWhen set to \'Secure\', all DNS lookups inside the browser are encrypted via HTTPS (e.g. Cloudflare 1.1.1.3 Family Filter or CleanBrowsing), preventing unencrypted fallback or ISP DNS tampering.\n\nDisabling or relaxing requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_extensions_title">Enforce Edge Extensions</string>
+    <string name="self_control_browser_extensions_info">Unlike Google Chrome for Android (which does not support extensions), Microsoft Edge on Android supports Chromium extensions.\n\nTestDPC uses enterprise ExtensionInstallForcelist to silently install and lock extensions into Edge (e.g. Plucky Lite) so they run permanently and cannot be removed.\n\nRemoving extensions requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_guide_title">Supported Browsers &amp; Hardening Guide</string>
+    <string name="self_control_browser_guide_summary">Tap to view supported browsers, extension compatibility, and protection layers</string>
+
+    <!-- Network & Locked Private DNS -->
+    <string name="self_control_dns_category">Locked Private DNS (System &amp; WebView Filter)</string>
+    <string name="self_control_dns_title">Enforced Private DNS Provider</string>
+    <string name="self_control_dns_unlocked">Unlocked / Automatic</string>
+    <string name="self_control_dns_info">Locks Android\'s Private DNS (DNS-over-TLS) at the OS level and enables DISALLOW_CONFIG_PRIVATE_DNS so it cannot be changed in Settings.\n\nBecause Private DNS operates at the OS network layer, it filters domains across ALL apps, browsers, and embedded Android WebViews simultaneously.\n\nUnlocking or changing to a different DNS provider requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_dns_title">Change Locked Private DNS to: %1$s</string>
+
+    <!-- Timed Deep-Focus Kiosk Session -->
+    <string name="self_control_kiosk_category">Timed Deep-Focus Kiosk Session</string>
+    <string name="self_control_kiosk_apps_title">Select Allowed Deep-Focus Apps</string>
+    <string name="self_control_kiosk_apps_summary">Choose essential apps permitted during a Deep-Focus session</string>
+    <string name="self_control_kiosk_apps_info">Select the allowlist of essential apps (such as Phone, Messages, Notes, or Maps) that can be used while a Timed Deep-Focus Kiosk session is active.</string>
+    <string name="self_control_kiosk_start_title">Start Timed Deep-Focus Session</string>
+    <string name="self_control_kiosk_start_summary">Lock phone to allowed focus apps until the session timer expires</string>
+    <string name="self_control_kiosk_start_info">Starts an OS-enforced Lock Task (Kiosk) session for your chosen duration. Switching to non-allowlisted apps is blocked until the session countdown expires.</string>
+    <string name="self_control_kiosk_stop_title">End Deep-Focus Session</string>
+
+    <!-- Break-Glass Emergency Recovery & Partner Passcode -->
+    <string name="self_control_break_glass_category">Break-Glass Recovery &amp; Partner Passcode</string>
+    <string name="self_control_passcode_title">Accountability Partner Passcode</string>
+    <string name="self_control_passcode_not_set">Not set — Tap to let a trusted partner set a recovery passcode</string>
+    <string name="self_control_passcode_set">Passcode active (SHA-256) — Can override cooldowns or clear via delay</string>
+    <string name="self_control_passcode_info">Allows a trusted friend or accountability partner to set a secret passcode (stored only as a salted SHA-256 hash).\n\nWith this passcode, any pending change can be applied immediately without waiting for the timer. Removing the passcode without knowing it requires waiting out the cooldown delay.</string>
+    <string name="self_control_passcode_override_button">Use Partner Passcode Now</string>
+    <string name="self_control_pending_clear_passcode">Clear Accountability Partner Passcode</string>
+    <string name="self_control_emergency_reset_title">Break-Glass Emergency Reset (48h Fail-Safe)</string>
+    <string name="self_control_emergency_reset_summary">Queues a 48-hour fail-safe to restore ADB, Settings reset, and exit Kiosk mode</string>
+    <string name="self_control_emergency_reset_info">Safety net against accidental lockouts.\n\nQueues an Emergency Reset that becomes ready after 48 hours (or immediately with your Partner Passcode). When applied, it clears ADB blocking, Settings factory-reset blocking, installation locks, and active Kiosk sessions.</string>
+    <string name="self_control_pending_emergency_reset">Break-Glass Emergency Reset (Restore ADB &amp; Recovery)</string>
+
+    <string name="self_control_remove_do_title">Request Remove Device Owner (Delayed)</string>
+    <string name="self_control_remove_do_summary">⚠️ Queue releasing Device Owner status after your cooldown delay</string>
+    <string name="self_control_remove_do_info">Queues a request to clear Device Owner status and restore normal device settings after your cooldown delay expires.\n\nDirect removal from the main enterprise screen is blocked while a cooldown delay is active.</string>
+    <string name="self_control_pending_remove_do">Remove Device Owner Status</string>
+
+    <string name="self_control_pending_ready_expiring_summary">Ready to apply (Expires in %1$s) — Tap to Apply or Cancel</string>
+    <string name="self_control_pending_schedule_hours">Change Scheduled Window Hours to %1$s</string>
+    <string name="self_control_pending_schedule_packages">Update Scheduled Blocklist Apps</string>
+    <string name="self_control_raw_bypass_blocked_toast">Protected by Self Control cooldown! Use the Self Control screen to request this change.</string>
+
+    <!-- Google Drive Auto-Sync & Configuration Backup / Restore -->
+    <string name="self_control_backup_category">Google Drive Auto-Sync &amp; Backup</string>
+    <string name="self_control_gdrive_link_title">Link Google Drive for Auto-Sync Backup</string>
+    <string name="self_control_gdrive_not_linked">Not linked — Tap to create/select self_control_backup.json in Google Drive</string>
+    <string name="self_control_gdrive_linked">Auto-Sync Active — Changes automatically sync to your Google Drive</string>
+    <string name="self_control_gdrive_link_info">Links a backup file (self_control_backup.json) inside your Google Account\'s Google Drive using persistent OS permissions.\n\nOnce linked, every policy change you make automatically syncs to your Google Drive in the background—and Android\'s built-in Google Account Backup service is also kept up to date.</string>
+    <string name="self_control_restore_title">Restore Configuration from Google Drive</string>
+    <string name="self_control_restore_summary">Import a backup from Google Drive (Instant if delay is 0, delayed if delay &gt; 0)</string>
+    <string name="self_control_restore_info">Restores your Self Control configuration from Google Drive.\n\n• Fresh Setup (Delay = 0 min): Applies your entire backup immediately in one tap.\n• Active Cooldown (Delay &gt; 0 min): Queues the configuration replacement behind your current cooldown delay so a backup file can never be used to bypass your timer.\n• Anti-Lockout Safety: High-risk ADB and Factory Reset locks are never auto-enabled by a backup file.</string>
+    <string name="self_control_pending_restore_backup">Restore Configuration from Google Drive Backup</string>
+    <string name="self_control_battery_shield_title">Unrestricted Battery &amp; Ultra Power Saver Shield</string>
+    <string name="self_control_battery_shield_active">Protected — Exempt from Doze &amp; OEM Battery Savers</string>
+    <string name="self_control_battery_shield_inactive">Tap to grant Unrestricted Battery exemption (Recommended for Smart Mode &amp; Leases)</string>
+    <string name="self_control_battery_shield_info">Exempts TestDPC from Android Doze and aggressive OEM Ultra Power Saving restrictions.\n\nCombined with Direct Binder LauncherApps callbacks, Screen-On/Unlock triggers, Exact Allow-While-Idle Alarms, and a silent Foreground Service shield, this guarantees that Smart Installation Mode, App Leases, and Focus Schedules fire on time without ever increasing or altering your cooldown delay timers.</string>
+
+    <!-- Modifiable One-Tap Protection Preset, VPN Lock & Optional Screen/In-App Guard -->
+    <string name="self_control_preset_title">Modifiable One-Tap Protection Preset</string>
+    <string name="self_control_preset_summary">Customize and apply CleanBrowsing Family DNS, SafeSearch, WebView &amp; VPN locks in one tap</string>
+    <string name="self_control_preset_info">Opens a customizable checklist where you can select which protection layers to enable together (with CleanBrowsing Family Filter DNS selected first).\n\nEvery individual policy remains modifiable afterward in its own section.</string>
+
+    <string name="self_control_disallow_vpn_title">Block VPN Bypass (Optional)</string>
+    <string name="self_control_disallow_vpn_summary">Prevent third-party VPN apps from routing around your Locked Private DNS</string>
+    <string name="self_control_disallow_vpn_info">Enforces UserManager.DISALLOW_CONFIG_VPN.\n\nWhy this matters: Third-party VPN apps create an encrypted tunnel interface (tun0) that sends DNS queries through the VPN\'s own servers, bypassing Android\'s Private DNS filter. Enabling this optional policy blocks VPN apps from starting a tunnel.</string>
+
+    <string name="self_control_screen_guard_category">In-App Shorts, Keywords &amp; Settings Section Guard (Optional)</string>
+    <string name="self_control_accessibility_service_label">TestDPC Screen Guard</string>
+    <string name="self_control_accessibility_service_description">Optional guard that blocks on-screen keywords, exits YouTube Shorts / Instagram Reels, and locks specific Android Settings sub-screens without blocking Wi-Fi or Bluetooth.</string>
+    <string name="self_control_accessibility_status_title">Screen &amp; In-App Accessibility Guard</string>
+    <string name="self_control_accessibility_status_active">Active — Enforcing on-screen keywords, Shorts/Reels &amp; Settings sections</string>
+    <string name="self_control_accessibility_status_inactive">Off (Optional) — Tap to enable in Android Accessibility Settings</string>
+    <string name="self_control_accessibility_status_info">Powers three optional features that require inspecting the active screen:\n1. Exiting YouTube Shorts &amp; Instagram Reels inside their native apps while keeping normal videos and DMs usable.\n2. Detecting blocked keywords viewed or typed on screen across any app.\n3. Blocking specific sub-screens inside the Android Settings app (such as Device Admin or Developer Options) without blocking Wi-Fi, Bluetooth, or normal Settings.</string>
+
+    <string name="self_control_shorts_reels_title">Block YouTube Shorts &amp; Instagram Reels (Optional)</string>
+    <string name="self_control_shorts_reels_summary">Off by default — Blocks /shorts/ &amp; /reels/ URLs and exits native Shorts/Reels feeds</string>
+    <string name="self_control_shorts_reels_info">Off by default.\n\n• In Browsers &amp; WebViews: Blocks youtube.com/shorts* and instagram.com/reels* via managed URLBlocklist.\n• In Native YouTube &amp; Instagram Apps: When the Screen Accessibility Guard is enabled, detects the Shorts/Reels player view and automatically navigates back so normal YouTube videos and Instagram DMs still work.</string>
+    <string name="self_control_pending_disable_shorts_reels">Disable YouTube Shorts &amp; Reels Blocker</string>
+
+    <string name="self_control_keywords_title">On-Screen Blocked Keywords &amp; Phrases</string>
+    <string name="self_control_keywords_empty">No blocked keywords configured (Tap to add)</string>
+    <string name="self_control_keywords_info">Separate from URL filtering: inspects visible text and search bars on screen using Smart Word-Boundary Matching (when the Screen Accessibility Guard is enabled).\n\n• Zero False Positives (No Scunthorpe Problem): Words are matched on strict word boundaries (so blocking a short word will never falsely trigger inside normal words like \"class\", \"title\", \"document\", or \"analysis\").\n• Prefix Wildcards &amp; Phrases: Add a trailing * (e.g. word*) to match any word starting with that prefix, or enter multi-word phrases.\n• Active Search Bar Clearing: If a blocked word is typed into a search bar, the text box is automatically wiped before navigating back.</string>
+    <string name="self_control_pending_keywords">Update Blocked Keywords List</string>
+
+    <string name="self_control_telegram_shield_title">Telegram Adult &amp; NSFW Shield (Optional)</string>
+    <string name="self_control_telegram_shield_summary">Off by default — Blocks NSFW channels, 🔞/18+ media &amp; t.me invite links while keeping normal chats</string>
+    <string name="self_control_telegram_shield_info">Because Telegram uses its own encrypted MTProto protocol over direct IPs, DNS and browser filters cannot see inside Telegram.\n\nWhen enabled (along with the Screen Accessibility Guard), this shield:\n1. Blocks t.me/joinchat* and t.me/+* invite links in browsers &amp; WebViews.\n2. Immediately wipes Telegram\'s search bar and backs out if NSFW queries or 🔞 / 18+ markers are searched.\n3. Automatically exits any Telegram channel, group, bot, or video player whose title, bio, or caption contains 🔞, 18+, or word-bounded adult/NSFW terms (across official Telegram and forks like Telegram X, Plus, Nekogram, and Nicegram) while leaving your personal chats and work/study groups untouched.</string>
+    <string name="self_control_pending_disable_telegram_shield">Disable Telegram Adult &amp; NSFW Shield</string>
+
+    <string name="self_control_telegram_search_title">Block Telegram Public Channel Search (Optional)</string>
+    <string name="self_control_telegram_search_summary">Off by default — Blocks Telegram\'s \"Global Search\" channel discovery while keeping existing chats</string>
+    <string name="self_control_telegram_search_info">Most adult content on Telegram is discovered via Telegram\'s Global Search for public channels and bots.\n\nWhen enabled, if Telegram displays \"Global search\" / \"Channels\" results, the Screen Guard immediately exits search—allowing you to message your contacts and existing groups normally without being able to search for new public channels.</string>
+    <string name="self_control_pending_disable_telegram_search">Disable Telegram Public Channel Search Block</string>
+
+    <string name="self_control_telegram_whitelist_title">Allowed Telegram Channels &amp; Chats (Whitelist)</string>
+    <string name="self_control_telegram_whitelist_empty">No custom whitelisted channels (Normal non-NSFW chats already work)</string>
+    <string name="self_control_telegram_whitelist_info">Lets you explicitly allow specific Telegram channel names or @usernames (e.g. \"CS101 Announcements, @androiddev\") so they can be searched for and opened even when Telegram Public Channel Search Block or Adult Shield is active.\n\n• Removing a channel from the whitelist is a tightening change (instant when Instant Tightening is on).\n• Adding a new channel to the whitelist when a cooldown delay is active requires waiting out the cooldown timer (or using your Partner Passcode) so the whitelist cannot be used impulsively to bypass the shield.</string>
+    <string name="self_control_pending_telegram_whitelist">Update Allowed Telegram Channels Whitelist</string>
+
+    <string name="self_control_settings_sections_title">Block Specific Android Settings Sections</string>
+    <string name="self_control_settings_sections_empty">No Settings sections blocked (Wi-Fi, Bluetooth &amp; all Settings accessible)</string>
+    <string name="self_control_settings_sections_info">Instead of locking the entire Android Settings app (which would block Wi-Fi, Bluetooth, and Sound), this lets you block only specific sub-screens inside Settings (e.g. \"Device admin apps\", \"Developer options\", \"Reset options\") when the Screen Accessibility Guard is active.\n\nRemoving a blocked Settings section requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_settings_sections">Update Blocked Android Settings Sections</string>
+
+    <string name="self_control_builtin_pack_title">Built-in Adult, Web Proxy &amp; Keyword Pack (22,300+ Rules Compressed)</string>
+    <string name="self_control_builtin_pack_summary">Blocks adult sites, web proxies, subdomains, performer names &amp; high-yield roots in O(1) time</string>
+    <string name="self_control_builtin_pack_info">Enforces the unified pack of 22,300+ adult domains, web-proxy/VPN bypass sites, specific subdomains, performer names, and high-yield substrings in ~0.1ms per screen:\n\n1. High-Yield Substring Compression (139 Zero-False-Positive Roots): Automatically catches any old or brand-new adult or web-proxy domain/word containing unambiguous roots.\n2. Dead-TLD &amp; Rotating-Subdomain Pruning: Collapses 4,410 auto-generated 4-letter proxy subdomains into their 200 root domains and removes 720+ defunct Freenom domains.\n3. Exact Subdomain Preservation &amp; Disguised Roots: Blocks specific adult/proxy subdomains on shared platforms (*.tumblr.com, *.blogspot.*, *.herokuapp.com) without blocking the parent platform.\n4. Performer Names, Studio Brands &amp; Proxy Search Phrases: Blocks performer names and proxy search terms across browsers, Telegram, and search bars.</string>
+    <string name="self_control_pending_disable_builtin_pack">Disable Built-in Adult Domain &amp; Keyword Pack</string>
+
+    <string name="self_control_pack_customize_title">Customize Built-in Pack Sub-Categories</string>
+    <string name="self_control_pack_customize_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Proxies &amp; Cloud Browsers (now.gg, croxyproxy, etc.)\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers (sotwe, imginn, urlebird, etc.)\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
+    <string name="self_control_pending_pack_categories">Disable Built-in Pack Sub-Categories</string>
+
+    <string name="self_control_pack_exceptions_title">Allowed Exceptions (Override Built-in Pack)</string>
+    <string name="self_control_pack_exceptions_info">If a single domain or word in the 22,300+ Built-in Pack ever causes a false positive on a site or article you need, add it here to exempt it without turning off the rest of the pack.\n\n• Removing an exception is instant.\n• Adding a new exception when a cooldown delay is active requires waiting out the cooldown timer (or Partner Passcode).</string>
+    <string name="self_control_pending_pack_exceptions">Add Allowed Exception to Built-in Pack</string>
+
+    <string name="self_control_lock_accessibility_title">Lock &amp; Auto-Re-Enable Accessibility Guard</string>
+    <string name="self_control_lock_accessibility_summary">Blocks disabling in Settings + auto-re-enables or suspends apps if turned off</string>
+    <string name="self_control_lock_accessibility_info">Protects the Screen Accessibility Guard with 3 hardware &amp; OS layers:\n\n1. Silent Auto-Re-Enable (&lt; 5ms): When setting up via ADB, run this single chained one-liner:\nadb shell \"dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver &amp;&amp; pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS &amp;&amp; appops set com.afwsamples.testdpc GET_USAGE_STATS allow\"\nWith this granted, TestDPC\'s ContentObserver literally flips the Accessibility Service right back ON automatically in &lt; 5ms if it is ever turned off!\n\n2. Multi-Window / Pop-up View / 0ms Settings Lockout: Scans all windows simultaneously, clicks Cancel on Stop dialogs, and resets the Settings task stack.\n\n3. Device Owner App-Suspend Fallback: Even if Accessibility were ever disabled, TestDPC immediately suspends all browsers and target apps via DevicePolicyManager until it is back ON.</string>
+    <string name="self_control_pending_unlock_accessibility">Unlock Accessibility Guard in Android Settings</string>
+
+    <string name="self_control_keyword_exempt_title">Exempt Trusted Apps from Keyword Scanner</string>
+    <string name="self_control_keyword_exempt_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword scanner.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_keyword_exempt">Add Trusted App to Keyword Scanner Exemptions</string>
+
+    <string name="self_control_toast_mode_title">Screen-Block Notification Style</string>
+    <string name="self_control_toast_mode_info">Choose what appears when the Screen Accessibility Guard exits a blocked screen:\n• Check Logs (Default): Shows \"Check Logs in TestDPC\" so you know an action was intercepted.\n• Custom Message: Set your own personal mindful reminder or prompt (e.g. \"Breathe &amp; Refocus\").\n• Diagnostic Masked: Shows which rule triggered with masked characters (e.g. \"Blocked [fa***]\").\n• Discreet: Shows \"Restricted by Device Policy\".\n• Silent Mode: Navigates back silently with no popup.</string>
+    <string name="self_control_toast_mode_custom_prompt">Enter Custom Popup Message</string>
+    <string name="self_control_toast_mode_custom_hint">e.g. Breathe &amp; Refocus</string>
+
+    <string name="self_control_admin_settings_title">Administrative &amp; Security Settings</string>
+    <string name="self_control_admin_settings_summary">Cooldown delay, cloud backup, transfer ownership &amp; emergency recovery</string>
+    <string name="self_control_admin_settings_info">Centralized administrative and security controls:\n\n• Cooldown Delay &amp; Instant Tightening rules\n• Google Drive Cloud Auto-Sync &amp; Backups\n• Battery Optimization &amp; Background Shield\n• Transfer Device Ownership to another app\n• Revoke Device Owner privileges\n• Break-Glass Emergency Reset\n• High-Risk Enterprise Policies (ADB &amp; Factory Reset locks)</string>
+
+    <string name="self_control_transfer_ownership_title">Transfer Device Ownership</string>
+    <string name="self_control_transfer_ownership_summary">Transfer Device Owner authority to another management or companion app</string>
+    <string name="self_control_transfer_ownership_info">Uses Android 9+ DevicePolicyManager.transferOwnership() to transfer Device Owner authority to another installed management or companion app on the device.\n\nThe target application must declare a DeviceAdminReceiver in its manifest.</string>
+
+    <string name="self_control_blocked_logs_title">Blocked Activity Logs</string>
+    <string name="self_control_blocked_logs_summary">View timestamps, apps, and rules of recently blocked events (%1$d recorded)</string>
+    <string name="self_control_blocked_logs_empty">No blocked activities recorded yet.</string>
+    <string name="self_control_blocked_logs_info">Maintains a persistent on-device audit log of screens, keywords, websites, and apps intercepted by the Screen Accessibility Guard.\n\nTap to review the exact application package, timestamp, and rule that was triggered to audit your focus sessions or troubleshoot false positives.</string>
+
+    <string name="self_control_block_unmanaged_browsers_title">Auto-Block Unmanaged &amp; Proxy Browsers</string>
+    <string name="self_control_block_unmanaged_browsers_summary">Suspends browsers that ignore Chromium URLBlocklist or have built-in VPN/Tor proxies (Firefox, Tor, Opera Mini, DuckDuckGo, etc.)</string>
+    <string name="self_control_block_unmanaged_browsers_info">Non-Chromium browsers (such as Firefox, Tor Browser, DuckDuckGo) and proxy browsers (Opera Mini, Aloha, Puffin, UC Browser) ignore Android\'s managed URLBlocklist and ForceGoogleSafeSearch policies.\n\nWhen enabled, TestDPC automatically suspends all unmanaged browsers on the device—while still allowing you to explicitly enable any specific browser later in \"Allowed Unmanaged Browsers (Exceptions)\".</string>
+    <string name="self_control_pending_disable_unmanaged_browsers">Disable Unmanaged &amp; Proxy Browser Blocker</string>
+
+    <string name="self_control_allowed_browsers_title">Allowed Unmanaged Browsers (Exceptions)</string>
+    <string name="self_control_allowed_browsers_info">Want to allow a specific non-Chromium browser (such as Firefox or DuckDuckGo) even while Auto-Block Unmanaged Browsers is on? Select it here.\n\n• Unchecking a browser (re-blocking it) is instant.\n• Checking a browser to allow it requires waiting out your cooldown delay (if delay &gt; 0).</string>
+    <string name="self_control_pending_allowed_browsers">Allow Unmanaged Browser Exception</string>
+
+    <string name="self_control_named_schedules_title">Scheduled Routines (Bedtime, Work, Study)</string>
+    <string name="self_control_named_schedules_info">Create multiple independent schedules with Day-of-Week selection (e.g. \"🌙 Nightly Bedtime Routine 22:00–07:00\" or \"💼 Work Focus 09:00–17:00 Mon-Fri\"), each with its own list of apps to suspend.\n\nAdding a schedule is instant; deleting or disabling an existing schedule requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_named_schedules">Modify / Remove Named Focus Schedule</string>
+
+    <string name="self_control_daily_quotas_title">Daily Screen-Time Quotas (Max Minutes/Day)</string>
+    <string name="self_control_daily_quotas_info">Set a daily usage budget in minutes (e.g. 15m, 30m, 60m, 120m) for any app (such as YouTube, Instagram, or Reddit).\n\nOnce you reach your daily limit, TestDPC automatically suspends the app for the rest of the day and unsuspends it at midnight.\n\n• Adding or lowering a daily quota is instant.\n• Raising or removing a daily quota requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_daily_quotas">Increase or Remove Daily Screen-Time Quota</string>
+
+    <string name="self_control_captive_portal_title">Assist Public Wi-Fi / Captive Portal Sign-in</string>
+    <string name="self_control_captive_portal_info">When connecting to hotel, airport, or cafe Wi-Fi that requires a login/terms splash screen, Android\'s strict Private DNS mode may prevent the local portal page from loading.\n\nCaptive Portal Assist temporarily allows local portal resolution strictly for this Wi-Fi network. As soon as your internet connection validates (or after 3 minutes max), Private DNS instantly snaps back to your locked filter host.</string>
+    <string name="self_control_unsuspend_custom_duration">Custom Duration…</string>
+
+    <string name="self_control_panic_lock_title">Immediate Device Lockdown Session</string>
+    <string name="self_control_panic_lock_summary">Immediately suspend designated distraction apps &amp; browsers for 15m – 24h or custom duration</string>
+    <string name="self_control_panic_lock_info">Provides an immediate discipline lockout: instantly suspends configured target applications (browsers, social media, games, video apps) for your chosen preset or custom duration.\n\nOnce started, the lockdown session cannot be cancelled early without waiting out the timer or entering your Accountability Partner Passcode.</string>
+    <string name="self_control_panic_apps_title">Configure Lockdown Target Apps</string>
+    <string name="self_control_panic_apps_summary">Choose which apps &amp; browsers are locked during immediate lockdown</string>
+    <string name="self_control_panic_apps_info">Choose which apps and browsers get immediately suspended when you trigger an Immediate Device Lockdown session.</string>
+
+    <string name="self_control_companion_guardian_title">Protected Companion Blockers (Guardian Mode)</string>
+    <string name="self_control_companion_guardian_summary">Armors third-party blockers (AppBlock, StayFree, NextDNS, etc.) against uninstallation, force-stops, and permission revocation</string>
+    <string name="self_control_companion_guardian_info">Uses Device Owner authority to provide root-level armor for other blocker apps installed on your device:\n\n• Uninstallation Armor: Blocks package uninstallation OS-wide.\n• Force-Stop &amp; Storage Shield: Prevents tapping Force Stop or Clear Storage in Android Settings.\n• Permission Enforcement: Automatically grants and locks Usage Stats, Overlay (Display over other apps), Exact Alarms, and Foreground Notifications.\n• Accessibility Watchdog: Automatically detects declared accessibility services and silently restores them if disabled.\n\n• Adding an app to Guardian protection is instant.\n• Removing an app requires waiting out your configured cooldown delay.</string>
+    <string name="self_control_pending_companion_guardian">Remove Companion App from Guardian Protection</string>
+
+    <string name="self_control_named_schedules_summary">Manage recurring focus windows with day-of-week &amp; auto-detection</string>
+    <string name="self_control_daily_quotas_summary">Auto-suspend distracting apps after X minutes of usage per day</string>
+    <string name="self_control_allowed_browsers_summary">None explicitly allowed (Tap to allow specific browsers)</string>
+    <string name="self_control_pending_unmanaged_browsers">%1$s Auto-Block Unmanaged &amp; Proxy Browsers</string>
+    <string name="self_control_customize_pack_title">Customize Built-in Pack Sub-Categories</string>
+    <string name="self_control_customize_pack_summary">Toggle Adult Sites, Performers, Web Proxies, AI-NSFW, or Social Viewers</string>
+    <string name="self_control_customize_pack_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Proxies &amp; Cloud Browsers (now.gg, croxyproxy, etc.)\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers (sotwe, imginn, urlebird, etc.)\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
+    <string name="self_control_pending_pack_sub">%1$s</string>
+    <string name="self_control_pack_exceptions_summary">No custom exceptions (Tap to whitelist a false-positive domain or word)</string>
+    <string name="self_control_pending_lock_accessibility">%1$s Lock Accessibility Guard in Settings</string>
+    <string name="self_control_keyword_exempt_apps_title">Exempt Trusted Apps from Keyword Scanner</string>
+    <string name="self_control_keyword_exempt_apps_summary">No exempt apps (Tap to exempt trusted study/work/PDF apps)</string>
+    <string name="self_control_keyword_exempt_apps_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword scanner.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
+    <string name="self_control_toast_mode_summary">Choose Diagnostic Masked, Discreet, or Silent mode</string>
 
 </resources>

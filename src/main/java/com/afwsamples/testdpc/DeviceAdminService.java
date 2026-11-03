@@ -15,40 +15,212 @@
  */
 package com.afwsamples.testdpc;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.LauncherApps;
+import android.database.ContentObserver;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.UserHandle;
+import android.provider.Settings;
 import androidx.annotation.RequiresApi;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 
 /**
- * To allow DPC process to be persistent and foreground.
+ * Persistent Device Owner service hardened against OEM battery optimizations and Ultra Power Saving
+ * modes using:
+ * 1. Direct Binder IPC {@link LauncherApps.Callback} (bypasses delayed broadcast queues).
+ * 2. Event-driven triggers on {@code ACTION_SCREEN_ON}, {@code ACTION_USER_PRESENT},
+ *    {@code ACTION_TIME_TICK}, and {@code ACTION_POWER_SAVE_MODE_CHANGED}.
+ * 3. Exact {@code AlarmManager.setExactAndAllowWhileIdle} wakeups for leases and schedules.
+ * 4. Low-priority Foreground Service shield when active background policies are enabled.
  *
  * @see {@link android.app.admin.DeviceAdminService}
  */
 @RequiresApi(api = VERSION_CODES.O)
 public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
+  private static final long RECONCILE_INTERVAL_MS = 60_000L;
+  private static final String GUARD_CHANNEL_ID = "self_control_guard_channel";
+  private static final int GUARD_NOTIFICATION_ID = 9941;
+
   private BroadcastReceiver mPackageChangedReceiver;
+  private BroadcastReceiver mSystemEventReceiver;
+  private LauncherApps mLauncherApps;
+  private LauncherApps.Callback mLauncherAppsCallback;
+  private ContentObserver mAccessibilitySettingObserver;
+  private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
+
+  private final Handler mHeartbeatHandler = new Handler(Looper.getMainLooper());
+  private final Runnable mReconcileRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          Context appContext = getApplicationContext();
+          SelfControlManager.reconcileSmartInstallPackages(appContext);
+          SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+          updateForegroundGuardState();
+          mHeartbeatHandler.postDelayed(this, RECONCILE_INTERVAL_MS);
+        }
+      };
 
   @Override
   public void onCreate() {
     super.onCreate();
+    updateForegroundGuardState();
     registerPackageChangesReceiver();
+    registerDirectBinderLauncherCallback();
+    registerSystemEventReceiver();
+    registerAccessibilitySettingObserver();
+    registerWifiNetworkCallback();
+    SelfControlManager.applyBrowserAndWebViewPolicies(this);
+    if (SelfControlManager.isCaptivePortalAssistActive(this)) {
+      SelfControlManager.finishCaptivePortalAssist(this, "Service start");
+    }
+    mHeartbeatHandler.post(mReconcileRunnable);
   }
 
   @Override
   public void onDestroy() {
     super.onDestroy();
+    mHeartbeatHandler.removeCallbacks(mReconcileRunnable);
     unregisterPackageChangesReceiver();
+    unregisterDirectBinderLauncherCallback();
+    unregisterSystemEventReceiver();
+    unregisterAccessibilitySettingObserver();
+    unregisterWifiNetworkCallback();
+  }
+
+  private void registerAccessibilitySettingObserver() {
+    try {
+      mAccessibilitySettingObserver =
+          new ContentObserver(mHeartbeatHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+              SelfControlManager.reconcileAccessibilityTamperGuard(getApplicationContext());
+            }
+          };
+      getContentResolver()
+          .registerContentObserver(
+              Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+              false,
+              mAccessibilitySettingObserver);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private void unregisterAccessibilitySettingObserver() {
+    if (mAccessibilitySettingObserver != null) {
+      try {
+        getContentResolver().unregisterContentObserver(mAccessibilitySettingObserver);
+      } catch (Exception ignored) {
+      }
+      mAccessibilitySettingObserver = null;
+    }
+  }
+
+  private void updateForegroundGuardState() {
+    try {
+      Context context = getApplicationContext();
+      if (!SelfControlManager.needsActiveBackgroundGuard(context)) {
+        stopForeground(true);
+        return;
+      }
+      NotificationManager nm =
+          (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+      if (nm != null && nm.getNotificationChannel(GUARD_CHANNEL_ID) == null) {
+        NotificationChannel channel =
+            new NotificationChannel(
+                GUARD_CHANNEL_ID,
+                "Protection Service",
+                NotificationManager.IMPORTANCE_MIN);
+        channel.setShowBadge(false);
+        channel.setDescription("Keeps protection active.");
+        nm.createNotificationChannel(channel);
+      }
+      Notification notification =
+          new Notification.Builder(this, GUARD_CHANNEL_ID)
+              .setSmallIcon(R.drawable.ic_launcher)
+              .setContentTitle(getString(R.string.notification_app_name))
+              .setContentText("Active")
+              .setOngoing(true)
+              .setCategory(Notification.CATEGORY_SERVICE)
+              .build();
+      startForeground(GUARD_NOTIFICATION_ID, notification);
+    } catch (Exception ignored) {
+      // Fallback gracefully if foreground promotion is restricted in a particular boot phase
+    }
+  }
+
+  private void registerDirectBinderLauncherCallback() {
+    try {
+      mLauncherApps = (LauncherApps) getSystemService(Context.LAUNCHER_APPS_SERVICE);
+      if (mLauncherApps == null) {
+        return;
+      }
+      mLauncherAppsCallback =
+          new LauncherApps.Callback() {
+            @Override
+            public void onPackageRemoved(String packageName, UserHandle user) {}
+
+            @Override
+            public void onPackageAdded(String packageName, UserHandle user) {
+              Context appContext = getApplicationContext();
+              SelfControlManager.onNewPackageInstalled(appContext, packageName);
+              SelfControlManager.reconcileSmartInstallPackages(appContext);
+            }
+
+            @Override
+            public void onPackageChanged(String packageName, UserHandle user) {
+              Context appContext = getApplicationContext();
+              // Only reconcile existing rules (leases/schedules). Never treat changed packages as new installs!
+              SelfControlManager.reconcileSmartInstallPackages(appContext);
+            }
+
+            @Override
+            public void onPackagesAvailable(
+                String[] packageNames, UserHandle user, boolean replacing) {
+              SelfControlManager.reconcileSmartInstallPackages(getApplicationContext());
+            }
+
+            @Override
+            public void onPackagesUnavailable(
+                String[] packageNames, UserHandle user, boolean replacing) {}
+          };
+      mLauncherApps.registerCallback(mLauncherAppsCallback, mHeartbeatHandler);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private void unregisterDirectBinderLauncherCallback() {
+    if (mLauncherApps != null && mLauncherAppsCallback != null) {
+      try {
+        mLauncherApps.unregisterCallback(mLauncherAppsCallback);
+      } catch (Exception ignored) {
+      }
+      mLauncherAppsCallback = null;
+    }
   }
 
   private void registerPackageChangesReceiver() {
     IntentFilter intentFilter = new IntentFilter();
     intentFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
     intentFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+    intentFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
     intentFilter.addDataScheme("package");
     mPackageChangedReceiver = new PackageMonitorReceiver();
     getApplicationContext().registerReceiver(mPackageChangedReceiver, intentFilter);
@@ -58,6 +230,85 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     if (mPackageChangedReceiver != null) {
       getApplicationContext().unregisterReceiver(mPackageChangedReceiver);
       mPackageChangedReceiver = null;
+    }
+  }
+
+  private void registerSystemEventReceiver() {
+    IntentFilter filter = new IntentFilter();
+    filter.addAction(Intent.ACTION_SCREEN_ON);
+    filter.addAction(Intent.ACTION_USER_PRESENT);
+    filter.addAction(Intent.ACTION_TIME_TICK);
+    filter.addAction(Intent.ACTION_TIME_CHANGED);
+    filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+    filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+    if (VERSION.SDK_INT >= VERSION_CODES.M) {
+      filter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+    }
+    mSystemEventReceiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context context, Intent intent) {
+            Context appContext = context.getApplicationContext();
+            SelfControlManager.reconcileSmartInstallPackages(appContext);
+            SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+            updateForegroundGuardState();
+          }
+        };
+    getApplicationContext().registerReceiver(mSystemEventReceiver, filter);
+  }
+
+  private void unregisterSystemEventReceiver() {
+    if (mSystemEventReceiver != null) {
+      try {
+        getApplicationContext().unregisterReceiver(mSystemEventReceiver);
+      } catch (Exception ignored) {
+      }
+      mSystemEventReceiver = null;
+    }
+  }
+
+  private void registerWifiNetworkCallback() {
+    if (VERSION.SDK_INT < VERSION_CODES.Q) {
+      return;
+    }
+    try {
+      ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+      if (cm == null) {
+        return;
+      }
+      NetworkRequest request =
+          new NetworkRequest.Builder()
+              .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+              .build();
+      mWifiNetworkCallback =
+          new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+              SelfControlManager.onWifiNetworkCapabilitiesChanged(
+                  getApplicationContext(), network, capabilities);
+            }
+
+            @Override
+            public void onLost(Network network) {
+              SelfControlManager.onWifiNetworkLost(getApplicationContext(), network);
+            }
+          };
+      cm.registerNetworkCallback(request, mWifiNetworkCallback);
+    } catch (Exception e) {
+      // Ignore if network callback registration is restricted
+    }
+  }
+
+  private void unregisterWifiNetworkCallback() {
+    if (mWifiNetworkCallback != null) {
+      try {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+          cm.unregisterNetworkCallback(mWifiNetworkCallback);
+        }
+      } catch (Exception ignored) {
+      }
+      mWifiNetworkCallback = null;
     }
   }
 

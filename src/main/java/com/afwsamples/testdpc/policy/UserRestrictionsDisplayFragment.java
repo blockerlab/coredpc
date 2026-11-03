@@ -37,6 +37,7 @@ import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.common.preference.DpcPreferenceBase;
 import com.afwsamples.testdpc.common.preference.DpcPreferenceHelper;
 import com.afwsamples.testdpc.common.preference.DpcSwitchPreference;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 
 public class UserRestrictionsDisplayFragment extends BaseSearchablePolicyPreferenceFragment
     implements Preference.OnPreferenceChangeListener {
@@ -90,6 +91,25 @@ public class UserRestrictionsDisplayFragment extends BaseSearchablePolicyPrefere
   public boolean onPreferenceChange(Preference preference, Object newValue) {
     String restriction = preference.getKey();
     boolean enabled = newValue.equals(true);
+    Context context = getActivity();
+    if (SelfControlManager.isSelfControlGuardActive(context)
+        && (!enabled || !SelfControlManager.isInstantTighteningAllowed(context))) {
+      String title =
+          preference.getTitle() != null ? preference.getTitle().toString() : restriction;
+      String actionLabel =
+          enabled
+              ? getString(R.string.self_control_pending_enable_restriction, title)
+              : getString(R.string.self_control_pending_disable_restriction, title);
+      SelfControlManager.queuePendingChange(
+          context,
+          SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION + ":" + restriction,
+          SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+          restriction,
+          String.valueOf(enabled),
+          actionLabel);
+      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      return false;
+    }
     try {
       mDevicePolicyManagerGateway.setUserRestriction(restriction, enabled);
       if (!enabled) {

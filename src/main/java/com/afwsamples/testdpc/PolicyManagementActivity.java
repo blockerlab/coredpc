@@ -21,17 +21,23 @@ import android.R.id;
 import android.app.Fragment;
 import android.app.FragmentManager;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Build;
 import android.util.Log;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.View;
+import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.afwsamples.testdpc.common.DumpableActivity;
 import com.afwsamples.testdpc.common.OnBackPressedHandler;
 import com.afwsamples.testdpc.policy.PolicyManagementFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlFocusFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlFragment;
 import com.afwsamples.testdpc.search.PolicySearchFragment;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -51,38 +57,133 @@ public class PolicyManagementActivity extends DumpableActivity
   private static final String LOCK_MODE_ACTION_STOP = "stop";
 
   private boolean mLockTaskMode;
+  private View mTabStrip;
+  private TextView mTabPolicies;
+  private TextView mTabFocus;
+  private boolean mIsFocusTab;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     setContentView(R.layout.activity_main);
+
+    mTabStrip = findViewById(R.id.main_tab_strip);
+    mTabPolicies = (TextView) findViewById(R.id.tab_policies);
+    mTabFocus = (TextView) findViewById(R.id.tab_focus);
+
+    if (mTabPolicies != null) {
+      mTabPolicies.setOnClickListener(v -> switchToPoliciesTab());
+    }
+    if (mTabFocus != null) {
+      mTabFocus.setOnClickListener(v -> switchToFocusTab());
+    }
+
     if (savedInstanceState == null) {
       getFragmentManager()
           .beginTransaction()
           .add(
-              R.id.container, new PolicyManagementFragment(), PolicyManagementFragment.FRAGMENT_TAG)
+              R.id.container, new SelfControlFragment(), SelfControlFragment.FRAGMENT_TAG)
           .commit();
     }
     getFragmentManager().addOnBackStackChangedListener(this);
   }
 
+  public void switchToPoliciesTab() {
+    if (!mIsFocusTab && getFragmentManager().findFragmentById(R.id.container) instanceof SelfControlFragment) {
+      return;
+    }
+    mIsFocusTab = false;
+    updateTabIndicators();
+    getFragmentManager()
+        .beginTransaction()
+        .replace(R.id.container, new SelfControlFragment(), SelfControlFragment.FRAGMENT_TAG)
+        .commit();
+  }
+
+  public void switchToFocusTab() {
+    if (mIsFocusTab && getFragmentManager().findFragmentById(R.id.container) instanceof SelfControlFocusFragment) {
+      return;
+    }
+    mIsFocusTab = true;
+    updateTabIndicators();
+    getFragmentManager()
+        .beginTransaction()
+        .replace(R.id.container, new SelfControlFocusFragment(), SelfControlFocusFragment.FRAGMENT_TAG)
+        .commit();
+  }
+
+  private void updateTabIndicators() {
+    if (mTabPolicies == null || mTabFocus == null) {
+      return;
+    }
+    if (mIsFocusTab) {
+      mTabFocus.setTextColor(Color.WHITE);
+      mTabFocus.setTypeface(null, Typeface.BOLD);
+      mTabPolicies.setTextColor(Color.parseColor("#B3FFFFFF"));
+      mTabPolicies.setTypeface(null, Typeface.NORMAL);
+    } else {
+      mTabPolicies.setTextColor(Color.WHITE);
+      mTabPolicies.setTypeface(null, Typeface.BOLD);
+      mTabFocus.setTextColor(Color.parseColor("#B3FFFFFF"));
+      mTabFocus.setTypeface(null, Typeface.NORMAL);
+    }
+  }
+
   @Override
   public boolean onCreateOptionsMenu(Menu menu) {
-    getMenuInflater().inflate(R.menu.policy_management_menu, menu);
+    MenuItem searchItem = menu.add(Menu.NONE, R.id.action_show_search, Menu.NONE, R.string.menu_search_title);
+    searchItem.setIcon(R.drawable.ic_search);
+    searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+
+    MenuItem settingsItem = menu.add(Menu.NONE, 9999, Menu.NONE, "Settings");
+    settingsItem.setIcon(R.drawable.ic_settings_gear);
+    settingsItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
     return true;
+  }
+
+  @Override
+  public boolean onPrepareOptionsMenu(Menu menu) {
+    Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
+    boolean isSearching = currFragment instanceof com.afwsamples.testdpc.search.PolicySearchFragment;
+    MenuItem searchItem = menu.findItem(R.id.action_show_search);
+    if (searchItem != null) {
+      searchItem.setVisible(!isSearching);
+    }
+    MenuItem settingsItem = menu.findItem(9999);
+    if (settingsItem != null) {
+      boolean isAlreadyInSettings =
+          currFragment instanceof com.afwsamples.testdpc.policy.selfcontrol.SelfControlSettingsFragment;
+      settingsItem.setVisible(!isAlreadyInSettings && !isSearching);
+    }
+    return super.onPrepareOptionsMenu(menu);
   }
 
   @Override
   public boolean onMenuItemSelected(int featureId, MenuItem item) {
     int itemId = item.getItemId();
-    if (itemId == R.id.action_show_search) {
-      getFragmentManager()
-          .beginTransaction()
-          .replace(R.id.container, PolicySearchFragment.newInstance())
-          .addToBackStack("search")
-          .commit();
-    } else if (itemId == id.home) {
+    if (itemId == id.home) {
       getFragmentManager().popBackStack();
+      return true;
+    } else if (itemId == R.id.action_show_search) {
+      Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
+      if (!(currFragment instanceof com.afwsamples.testdpc.search.PolicySearchFragment)) {
+        getFragmentManager()
+            .beginTransaction()
+            .addToBackStack("search")
+            .replace(R.id.container, com.afwsamples.testdpc.search.PolicySearchFragment.newInstance())
+            .commit();
+      }
+      return true;
+    } else if (itemId == 9999) {
+      Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
+      if (!(currFragment instanceof com.afwsamples.testdpc.policy.selfcontrol.SelfControlSettingsFragment)) {
+        getFragmentManager()
+            .beginTransaction()
+            .addToBackStack(com.afwsamples.testdpc.policy.selfcontrol.SelfControlSettingsFragment.FRAGMENT_TAG)
+            .replace(R.id.container, new com.afwsamples.testdpc.policy.selfcontrol.SelfControlSettingsFragment())
+            .commit();
+      }
+      return true;
     }
     return false;
   }
@@ -101,8 +202,20 @@ public class PolicyManagementActivity extends DumpableActivity
 
   @Override
   public void onBackStackChanged() {
+    int count = getFragmentManager().getBackStackEntryCount();
     // Show the up button in actionbar if back stack has any entry.
-    getActionBar().setDisplayHomeAsUpEnabled(getFragmentManager().getBackStackEntryCount() > 0);
+    if (getActionBar() != null) {
+      getActionBar().setDisplayHomeAsUpEnabled(count > 0);
+    }
+    if (mTabStrip != null) {
+      mTabStrip.setVisibility(count > 0 ? View.GONE : View.VISIBLE);
+    }
+    if (count == 0) {
+      Fragment curr = getFragmentManager().findFragmentById(R.id.container);
+      mIsFocusTab = curr instanceof SelfControlFocusFragment;
+      updateTabIndicators();
+    }
+    invalidateOptionsMenu();
   }
 
   @Override
@@ -113,7 +226,11 @@ public class PolicyManagementActivity extends DumpableActivity
       onBackPressHandled = ((OnBackPressedHandler) currFragment).onBackPressed();
     }
     if (!onBackPressHandled) {
-      super.onBackPressed();
+      if (getFragmentManager().getBackStackEntryCount() > 0) {
+        getFragmentManager().popBackStack();
+      } else {
+        super.onBackPressed();
+      }
     }
   }
 

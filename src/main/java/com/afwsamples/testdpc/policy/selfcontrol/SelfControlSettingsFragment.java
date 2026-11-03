@@ -1,0 +1,1138 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.afwsamples.testdpc.policy.selfcontrol;
+
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build.VERSION_CODES;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.os.UserManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Toast;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceCategory;
+import androidx.preference.PreferenceScreen;
+import androidx.preference.PreferenceViewHolder;
+import androidx.preference.SwitchPreference;
+import com.afwsamples.testdpc.DeviceAdminReceiver;
+import com.afwsamples.testdpc.R;
+import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
+import com.afwsamples.testdpc.common.Util;
+import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
+import com.afwsamples.testdpc.transferownership.PickTransferComponentFragment;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Dedicated Administrative & Security Settings fragment for TestDPC Self Control.
+ * Centralizes Cooldown Delay, Cloud Backup, Transfer Ownership, Revoke Privileges,
+ * Break-Glass Recovery, Battery Optimization, and High-Risk Enterprise Policies.
+ */
+public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceFragment {
+
+  public static final String FRAGMENT_TAG = "SelfControlSettingsFragment";
+
+  private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
+  private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
+
+  private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 120, 180, 1440};
+
+  private DevicePolicyManager mDpm;
+  private UserManager mUserManager;
+  private ComponentName mAdminComponent;
+
+  private InfoPreference mManagementStatusPreference;
+  private InfoPreference mDelayPreference;
+  private InfoSwitchPreference mInstantTighteningPreference;
+  private InfoPreference mBatteryShieldPreference;
+
+  private InfoPreference mGoogleDriveLinkPreference;
+  private InfoPreference mRestoreBackupPreference;
+
+  private InfoPreference mTransferOwnershipPreference;
+  private InfoPreference mEmergencyResetPreference;
+  private InfoPreference mRemoveDeviceOwnerPreference;
+  private InfoPreference mPartnerPasscodePreference;
+
+  private InfoSwitchPreference mDisallowDebuggingPreference;
+  private InfoSwitchPreference mDisallowFactoryResetPreference;
+  private InfoPreference mFrpPolicyPreference;
+
+  private static class InfoPreference extends Preference {
+    private final Runnable mInfoClickAction;
+
+    InfoPreference(Context context, boolean isDangerAlert, Runnable infoClickAction) {
+      super(context);
+      mInfoClickAction = infoClickAction;
+      if (isDangerAlert) {
+        setIcon(android.R.drawable.ic_dialog_alert);
+      } else if (infoClickAction != null) {
+        setWidgetLayoutResource(R.layout.pref_widget_info);
+      }
+    }
+
+    @Override
+    public void onBindViewHolder(PreferenceViewHolder holder) {
+      super.onBindViewHolder(holder);
+      View widgetInfo = holder.findViewById(R.id.widget_info_icon);
+      if (widgetInfo != null && mInfoClickAction != null) {
+        widgetInfo.setOnClickListener(v -> mInfoClickAction.run());
+      }
+      if (mInfoClickAction != null) {
+        holder.itemView.setOnLongClickListener(
+            v -> {
+              mInfoClickAction.run();
+              return true;
+            });
+      }
+
+      final int touchSlop =
+          ViewConfiguration.get(holder.itemView.getContext()).getScaledTouchSlop();
+      holder.itemView.setOnTouchListener(
+          new View.OnTouchListener() {
+            private float downX;
+            private float downY;
+            private boolean isDragged;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+              switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                  downX = event.getRawX();
+                  downY = event.getRawY();
+                  isDragged = false;
+                  break;
+                case MotionEvent.ACTION_MOVE:
+                  if (Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > touchSlop) {
+                    isDragged = true;
+                  }
+                  break;
+                case MotionEvent.ACTION_UP:
+                  if (isDragged) {
+                    return true;
+                  }
+                  break;
+              }
+              return false;
+            }
+          });
+    }
+  }
+
+  private static class InfoSwitchPreference extends SwitchPreference {
+    private final Runnable mInfoClickAction;
+
+    InfoSwitchPreference(Context context, boolean isDangerAlert, Runnable infoClickAction) {
+      super(context);
+      mInfoClickAction = infoClickAction;
+      if (isDangerAlert) {
+        setIcon(android.R.drawable.ic_dialog_alert);
+      }
+    }
+
+    @Override
+    public void onBindViewHolder(PreferenceViewHolder holder) {
+      super.onBindViewHolder(holder);
+      if (mInfoClickAction != null) {
+        holder.itemView.setOnLongClickListener(
+            v -> {
+              mInfoClickAction.run();
+              return true;
+            });
+      }
+
+      holder.itemView.setOnClickListener(null);
+      holder.itemView.setClickable(false);
+      View switchView = holder.findViewById(android.R.id.switch_widget);
+      if (switchView != null) {
+        switchView.setClickable(true);
+        switchView.setFocusable(true);
+      }
+    }
+  }
+
+  @Override
+  public boolean isAvailable(Context context) {
+    return true;
+  }
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    Context context = getActivity();
+    mDpm = context.getSystemService(DevicePolicyManager.class);
+    mUserManager = context.getSystemService(UserManager.class);
+    mAdminComponent = DeviceAdminReceiver.getComponentName(context);
+    super.onCreate(savedInstanceState);
+  }
+
+  @Override
+  public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+    Context prefContext = getPreferenceManager().getContext();
+    PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
+    setPreferenceScreen(screen);
+
+    // 0. Management Status & Privileges
+    PreferenceCategory statusCategory = new PreferenceCategory(prefContext);
+    statusCategory.setTitle("Management Authority & Active Privileges");
+    screen.addPreference(statusCategory);
+
+    mManagementStatusPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () -> showManagementPrivilegesInfoDialog());
+    mManagementStatusPreference.setTitle("Authority Mode & Capabilities");
+    mManagementStatusPreference.setKey("management_mode_status");
+    mManagementStatusPreference.setOnPreferenceClickListener(
+        pref -> {
+          showManagementPrivilegesInfoDialog();
+          return true;
+        });
+    statusCategory.addPreference(mManagementStatusPreference);
+
+    // 1. Delay & Tightening Settings
+    PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
+    delayCategory.setTitle(R.string.self_control_delay_category);
+    screen.addPreference(delayCategory);
+
+    mDelayPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_delay_title, R.string.self_control_delay_info));
+    mDelayPreference.setTitle(R.string.self_control_delay_title);
+    mDelayPreference.setKey("delay");
+    mDelayPreference.setOnPreferenceClickListener(
+        pref -> {
+          showDelaySelectionDialog();
+          return true;
+        });
+    delayCategory.addPreference(mDelayPreference);
+
+    mInstantTighteningPreference =
+        new InfoSwitchPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_instant_tightening_title,
+                    R.string.self_control_instant_tightening_info));
+    mInstantTighteningPreference.setTitle(R.string.self_control_instant_tightening_title);
+    mInstantTighteningPreference.setKey("instant_tightening");
+    mInstantTighteningPreference.setSummary(R.string.self_control_instant_tightening_summary);
+    mInstantTighteningPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleInstantTighteningToggle((Boolean) newValue);
+          return false;
+        });
+    delayCategory.addPreference(mInstantTighteningPreference);
+
+    // 2. Cloud Backup & Auto-Sync
+    PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
+    backupCategory.setTitle(R.string.self_control_backup_category);
+    screen.addPreference(backupCategory);
+
+    mGoogleDriveLinkPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_gdrive_link_title,
+                    R.string.self_control_gdrive_link_info));
+    mGoogleDriveLinkPreference.setTitle(R.string.self_control_gdrive_link_title);
+    mGoogleDriveLinkPreference.setKey("google_drive_link");
+    mGoogleDriveLinkPreference.setOnPreferenceClickListener(
+        pref -> {
+          startLinkGoogleDriveBackupFlow();
+          return true;
+        });
+    backupCategory.addPreference(mGoogleDriveLinkPreference);
+
+    mRestoreBackupPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_restore_title, R.string.self_control_restore_info));
+    mRestoreBackupPreference.setTitle(R.string.self_control_restore_title);
+    mRestoreBackupPreference.setKey("restore_backup");
+    mRestoreBackupPreference.setSummary(R.string.self_control_restore_summary);
+    mRestoreBackupPreference.setOnPreferenceClickListener(
+        pref -> {
+          showRestoreBackupOptionsDialog();
+          return true;
+        });
+    backupCategory.addPreference(mRestoreBackupPreference);
+
+    // 3. Battery & System Health
+    PreferenceCategory batteryCategory = new PreferenceCategory(prefContext);
+    batteryCategory.setTitle("Battery & System Health");
+    screen.addPreference(batteryCategory);
+
+    mBatteryShieldPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_battery_shield_title,
+                    R.string.self_control_battery_shield_info));
+    mBatteryShieldPreference.setTitle(R.string.self_control_battery_shield_title);
+    mBatteryShieldPreference.setKey("battery_shield");
+    mBatteryShieldPreference.setOnPreferenceClickListener(
+        pref -> {
+          requestBatteryOptimizationExemption();
+          return true;
+        });
+    batteryCategory.addPreference(mBatteryShieldPreference);
+
+    // 4. Device Administration & Ownership
+    PreferenceCategory adminCategory = new PreferenceCategory(prefContext);
+    adminCategory.setTitle("Device Administration & Ownership");
+    screen.addPreference(adminCategory);
+
+    mPartnerPasscodePreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_passcode_title, R.string.self_control_passcode_info));
+    mPartnerPasscodePreference.setTitle(R.string.self_control_passcode_title);
+    mPartnerPasscodePreference.setKey("partner_passcode");
+    mPartnerPasscodePreference.setOnPreferenceClickListener(
+        pref -> {
+          showPartnerPasscodeDialog();
+          return true;
+        });
+    adminCategory.addPreference(mPartnerPasscodePreference);
+
+    if (Util.isDeviceOwner(prefContext) && Util.SDK_INT >= VERSION_CODES.P) {
+      mTransferOwnershipPreference =
+          new InfoPreference(
+              prefContext,
+              false,
+              () ->
+                  showInfoDialog(
+                      R.string.self_control_transfer_ownership_title,
+                      R.string.self_control_transfer_ownership_info));
+      mTransferOwnershipPreference.setTitle(R.string.self_control_transfer_ownership_title);
+      mTransferOwnershipPreference.setKey("transfer_ownership");
+      mTransferOwnershipPreference.setSummary(R.string.self_control_transfer_ownership_summary);
+      mTransferOwnershipPreference.setOnPreferenceClickListener(
+          pref -> {
+            getFragmentManager()
+                .beginTransaction()
+                .addToBackStack(PickTransferComponentFragment.class.getName())
+                .replace(R.id.container, new PickTransferComponentFragment())
+                .commit();
+            return true;
+          });
+      adminCategory.addPreference(mTransferOwnershipPreference);
+    }
+
+    boolean hasAdmin =
+        Util.isDeviceOwner(prefContext)
+            || Util.isProfileOwner(prefContext)
+            || (mDpm != null && mDpm.isAdminActive(mAdminComponent));
+    if (hasAdmin) {
+      mRemoveDeviceOwnerPreference =
+          new InfoPreference(
+              prefContext,
+              true,
+              () ->
+                  showInfoDialog(
+                      R.string.self_control_remove_do_title, R.string.self_control_remove_do_info));
+      mRemoveDeviceOwnerPreference.setTitle("Revoke Admin Privileges & Unenroll");
+      mRemoveDeviceOwnerPreference.setKey("remove_device_owner");
+      mRemoveDeviceOwnerPreference.setSummary(
+          "Unregister management authority (DO / PO / DA) and reset all policies");
+      mRemoveDeviceOwnerPreference.setOnPreferenceClickListener(
+          pref -> {
+            requestRemoveDeviceOwner();
+            return true;
+          });
+      adminCategory.addPreference(mRemoveDeviceOwnerPreference);
+    }
+
+    mEmergencyResetPreference =
+        new InfoPreference(
+            prefContext,
+            true,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_emergency_reset_title,
+                    R.string.self_control_emergency_reset_info));
+    mEmergencyResetPreference.setTitle(R.string.self_control_emergency_reset_title);
+    mEmergencyResetPreference.setKey("emergency_reset");
+    mEmergencyResetPreference.setSummary(R.string.self_control_emergency_reset_summary);
+    mEmergencyResetPreference.setOnPreferenceClickListener(
+        pref -> {
+          queueBreakGlassEmergencyReset();
+          return true;
+        });
+    adminCategory.addPreference(mEmergencyResetPreference);
+
+    // 5. High-Risk Enterprise Restrictions
+    PreferenceCategory dangerCategory = new PreferenceCategory(prefContext);
+    dangerCategory.setTitle(R.string.self_control_danger_category);
+    screen.addPreference(dangerCategory);
+
+    mDisallowDebuggingPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_DEBUGGING_FEATURES,
+            R.string.self_control_disallow_debugging_title,
+            R.string.self_control_disallow_debugging_summary,
+            R.string.self_control_disallow_debugging_info,
+            true);
+    dangerCategory.addPreference(mDisallowDebuggingPreference);
+
+    mDisallowFactoryResetPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_FACTORY_RESET,
+            R.string.self_control_disallow_factory_reset_title,
+            R.string.self_control_disallow_factory_reset_summary,
+            R.string.self_control_disallow_factory_reset_info,
+            true);
+    dangerCategory.addPreference(mDisallowFactoryResetPreference);
+
+    if (Util.isDeviceOwner(prefContext)) {
+      mFrpPolicyPreference =
+          new InfoPreference(
+              prefContext,
+              true,
+              () ->
+                  showInfoDialog(
+                      R.string.self_control_frp_policy_title,
+                      R.string.self_control_frp_policy_info));
+      mFrpPolicyPreference.setTitle(R.string.self_control_frp_policy_title);
+      mFrpPolicyPreference.setKey("frp_policy");
+      mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
+      mFrpPolicyPreference.setOnPreferenceClickListener(
+          pref -> {
+            showDangerConfirmationDialog(
+                R.string.self_control_frp_policy_info,
+                () ->
+                    getFragmentManager()
+                        .beginTransaction()
+                        .addToBackStack(SelfControlSettingsFragment.class.getName())
+                        .replace(R.id.container, new FactoryResetProtectionPolicyFragment())
+                        .commit());
+            return true;
+          });
+      dangerCategory.addPreference(mFrpPolicyPreference);
+    }
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    Activity activity = getActivity();
+    if (activity != null && activity.getActionBar() != null) {
+      activity.getActionBar().setTitle(R.string.self_control_admin_settings_title);
+    }
+    if (activity != null) {
+      activity.invalidateOptionsMenu();
+    }
+    refreshUi();
+  }
+
+  @Override
+  public void onStop() {
+    super.onStop();
+    Activity activity = getActivity();
+    if (activity != null) {
+      activity.invalidateOptionsMenu();
+    }
+  }
+
+  private void refreshUi() {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+
+    if (mManagementStatusPreference != null) {
+      if (Util.isDeviceOwner(context)) {
+        mManagementStatusPreference.setSummary(
+            "Device Owner (DO) — Full device-wide control (Tap to inspect privileges)");
+      } else if (Util.isProfileOwner(context)) {
+        mManagementStatusPreference.setSummary(
+            "Profile Owner (PO) — Work profile container only (Tap to inspect privileges)");
+      } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
+        mManagementStatusPreference.setSummary(
+            "Device Admin (DA) — Basic admin only (Tap to inspect privileges)");
+      } else {
+        mManagementStatusPreference.setSummary("Unmanaged / Not Provisioned (Tap for details)");
+      }
+    }
+
+    if (mDelayPreference != null) {
+      int delayMin = SelfControlManager.getDelayMinutes(context);
+      mDelayPreference.setSummary(formatMinutesLabel(delayMin));
+    }
+    if (mInstantTighteningPreference != null) {
+      mInstantTighteningPreference.setChecked(
+          SelfControlManager.isInstantTighteningAllowed(context));
+    }
+    if (mBatteryShieldPreference != null) {
+      boolean ignoring = SelfControlManager.isIgnoringBatteryOptimizations(context);
+      mBatteryShieldPreference.setSummary(
+          ignoring
+              ? getString(R.string.self_control_battery_shield_active)
+              : getString(R.string.self_control_battery_shield_inactive));
+    }
+    if (mPartnerPasscodePreference != null) {
+      mPartnerPasscodePreference.setSummary(
+          SelfControlManager.hasPartnerPasscode(context)
+              ? R.string.self_control_passcode_set
+              : R.string.self_control_passcode_not_set);
+    }
+    if (mGoogleDriveLinkPreference != null) {
+      String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(context);
+      mGoogleDriveLinkPreference.setSummary(
+          TextUtils.isEmpty(linkedUri)
+              ? getString(R.string.self_control_gdrive_not_linked)
+              : getString(R.string.self_control_gdrive_linked));
+    }
+    if (mDisallowDebuggingPreference != null) {
+      mDisallowDebuggingPreference.setChecked(
+          mUserManager.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES));
+    }
+    if (mDisallowFactoryResetPreference != null) {
+      mDisallowFactoryResetPreference.setChecked(
+          mUserManager.hasUserRestriction(UserManager.DISALLOW_FACTORY_RESET));
+    }
+  }
+
+  private InfoSwitchPreference createRestrictionSwitch(
+      Context prefContext,
+      String restrictionKey,
+      int titleRes,
+      int summaryRes,
+      int infoRes,
+      boolean isDanger) {
+    InfoSwitchPreference pref =
+        new InfoSwitchPreference(prefContext, isDanger, () -> showInfoDialog(titleRes, infoRes));
+    pref.setKey(restrictionKey);
+    pref.setTitle(titleRes);
+    pref.setSummary(summaryRes);
+    pref.setOnPreferenceChangeListener(
+        (p, newValue) -> {
+          boolean enable = (Boolean) newValue;
+          if (enable && isDanger) {
+            showDangerConfirmationDialog(
+                infoRes,
+                () -> handleUserRestrictionToggle(restrictionKey, getString(titleRes), true));
+          } else {
+            handleUserRestrictionToggle(restrictionKey, getString(titleRes), enable);
+          }
+          return false;
+        });
+    return pref;
+  }
+
+  private void handleInstantTighteningToggle(boolean enable) {
+    Context context = getActivity();
+    if (enable) {
+      SelfControlManager.setInstantTighteningAllowedDirect(context, true);
+      Toast.makeText(context, R.string.self_control_instant_tightening_title, Toast.LENGTH_SHORT)
+          .show();
+      refreshUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_INSTANT_TIGHTENING,
+          "",
+          "false",
+          getString(R.string.self_control_pending_disable_instant_tightening));
+    }
+  }
+
+  private void handleUserRestrictionToggle(
+      String restrictionKey, String displayTitle, boolean enable) {
+    Context context = getActivity();
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin = SelfControlManager.getDelayMinutes(context);
+
+    if (enable) {
+      if (instantAllowed || delayMin == 0) {
+        SelfControlManager.applyUserRestrictionWithAutoTime(context, restrictionKey, true);
+        Toast.makeText(context, displayTitle + " enabled", Toast.LENGTH_SHORT).show();
+        refreshUi();
+      } else {
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+            restrictionKey,
+            "true",
+            getString(R.string.self_control_pending_enable_restriction, displayTitle));
+      }
+    } else {
+      if (delayMin == 0) {
+        SelfControlManager.applyUserRestrictionWithAutoTime(context, restrictionKey, false);
+        Toast.makeText(context, displayTitle + " disabled", Toast.LENGTH_SHORT).show();
+        refreshUi();
+      } else {
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+            restrictionKey,
+            "false",
+            getString(R.string.self_control_pending_disable_restriction, displayTitle));
+      }
+    }
+  }
+
+  private void showDelaySelectionDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+
+    String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
+    for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
+      options[i] = formatMinutesLabel(PRESET_DELAY_MINUTES[i]);
+    }
+    options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_delay_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which < PRESET_DELAY_MINUTES.length) {
+                requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
+              } else {
+                showCustomDelayPrompt();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showCustomDelayPrompt() {
+    Activity activity = getActivity();
+    final EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setHint(R.string.self_control_delay_custom_hint);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_delay_title)
+        .setMessage(
+            "Recommended for optimal balance: 30 to 180 minutes.\n"
+                + "Maximum permitted: 1,440 minutes (24 hours).\n\n"
+                + "Enter cooldown duration in minutes:")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              try {
+                int minutes = Integer.parseInt(input.getText().toString().trim());
+                if (minutes > 1440) {
+                  Toast.makeText(
+                          activity,
+                          "Delay capped at 1,440 minutes (24 hours) for safety",
+                          Toast.LENGTH_LONG)
+                      .show();
+                  minutes = 1440;
+                }
+                if (minutes >= 0) {
+                  requestSetDelayMinutes(minutes);
+                }
+              } catch (NumberFormatException ignored) {
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showPartnerPasscodeDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+
+    if (!SelfControlManager.hasPartnerPasscode(activity)) {
+      final EditText input = new EditText(activity);
+      input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+      input.setHint("Enter new Partner Passcode");
+
+      new AlertDialog.Builder(activity)
+          .setTitle(R.string.self_control_passcode_title)
+          .setMessage(
+              "Have your trusted friend or accountability partner enter a passcode. Only its SHA-256 hash is saved.")
+          .setView(input)
+          .setPositiveButton(
+              android.R.string.ok,
+              (dialog, which) -> {
+                String code = input.getText().toString().trim();
+                if (!code.isEmpty()) {
+                  SelfControlManager.setPartnerPasscode(activity, code);
+                  Toast.makeText(activity, "Partner Passcode set", Toast.LENGTH_SHORT).show();
+                  refreshUi();
+                }
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    } else {
+      new AlertDialog.Builder(activity)
+          .setTitle(R.string.self_control_passcode_title)
+          .setMessage("A Partner Passcode is currently active. Would you like to queue clearing it?")
+          .setPositiveButton(
+              "Queue Clear (Delayed)",
+              (dialog, which) -> {
+                if (SelfControlManager.getDelayMinutes(activity) == 0) {
+                  SelfControlManager.setPartnerPasscode(activity, "");
+                  refreshUi();
+                } else {
+                  confirmAndQueuePendingChange(
+                      SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE,
+                      "",
+                      "",
+                      getString(R.string.self_control_pending_clear_passcode));
+                }
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    }
+  }
+
+  private void requestSetDelayMinutes(int newMinutes) {
+    Context context = getActivity();
+    int currentMinutes = SelfControlManager.getDelayMinutes(context);
+    boolean isTightening = newMinutes > currentMinutes;
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+
+    if ((isTightening && instantAllowed) || currentMinutes == 0) {
+      SelfControlManager.setDelayMinutesDirect(context, newMinutes);
+      Toast.makeText(
+              context,
+              getString(R.string.self_control_delay_updated_toast, formatMinutesLabel(newMinutes)),
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshUi();
+    } else {
+      String title =
+          getString(R.string.self_control_pending_set_delay_title, formatMinutesLabel(newMinutes));
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_DELAY,
+          "",
+          String.valueOf(newMinutes),
+          title);
+    }
+  }
+
+  private void queueBreakGlassEmergencyReset() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    long fortyEightHoursMs = TimeUnit.HOURS.toMillis(48);
+    long delayMs = Math.min(SelfControlManager.getDelayMillis(activity), fortyEightHoursMs);
+    if (delayMs == 0) {
+      new AlertDialog.Builder(activity)
+          .setTitle(R.string.self_control_emergency_reset_title)
+          .setMessage(
+              "Are you sure you want to execute Break-Glass Emergency Reset? This will immediately unsuspend all applications, clear installation restrictions, and restore default policies.")
+          .setPositiveButton(
+              "Reset Now",
+              (dialog, which) -> {
+                SelfControlManager.executeEmergencyBreakGlassReset(activity);
+                try {
+                  activity.stopLockTask();
+                } catch (IllegalStateException ignored) {
+                }
+                Toast.makeText(
+                        activity, "Break-Glass Emergency Reset executed", Toast.LENGTH_SHORT)
+                    .show();
+                refreshUi();
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    } else {
+      new AlertDialog.Builder(activity)
+          .setTitle(R.string.self_control_emergency_reset_title)
+          .setMessage(
+              "Queueing this will start a "
+                  + SelfControlManager.formatDuration(delayMs)
+                  + " countdown before policies can be reset.\n\nOnce queued, the countdown will appear in Pending Changes at the top of the main screen, where you can tap to view or cancel the request at any time.\n\nProceed?")
+          .setPositiveButton(
+              "Queue Reset",
+              (dialog, which) -> {
+                SelfControlManager.queuePendingChangeWithCustomDelay(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
+                    SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
+                    "",
+                    "",
+                    getString(R.string.self_control_pending_emergency_reset),
+                    delayMs);
+                Toast.makeText(
+                        activity,
+                        "Emergency reset queued. See Pending Changes on the main dashboard.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                refreshUi();
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    }
+  }
+
+  private void showManagementPrivilegesInfoDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean isDO = Util.isDeviceOwner(activity);
+    boolean isPO = Util.isProfileOwner(activity);
+    boolean isDA = mDpm != null && mDpm.isAdminActive(mAdminComponent);
+
+    StringBuilder sb = new StringBuilder();
+    sb.append("📋 ACTIVE AUTHORITY:\n");
+    if (isDO) {
+      sb.append("• Mode: Device Owner (DO)\n• Scope: Entire Device & All Profiles\n\n");
+    } else if (isPO) {
+      sb.append("• Mode: Profile Owner (PO)\n• Scope: Work Profile Container Only\n\n");
+    } else if (isDA) {
+      sb.append("• Mode: Device Admin (DA)\n• Scope: Legacy Admin Only\n\n");
+    } else {
+      sb.append("• Mode: Unmanaged (No enterprise admin)\n\n");
+    }
+
+    sb.append("🔒 CAPABILITIES BREAKDOWN:\n\n");
+    sb.append("1. Android System Private DNS (DoT):\n");
+    sb.append(isDO ? "   ✅ Supported (Global Port 853)\n" : "   ❌ DO Only (PO cannot set system-wide DNS)\n");
+    sb.append("\n2. Chromium & Edge Policies (DoH, URLBlocklist, Extensions):\n");
+    sb.append((isDO || isPO) ? "   ✅ Supported (via Android Enterprise App Restrictions)\n" : "   ❌ Requires DO or PO\n");
+    sb.append("\n3. App Suspension & Hiding:\n");
+    sb.append(isDO ? "   ✅ Supported device-wide\n" : (isPO ? "   ⚠️ Supported inside Work Profile only\n" : "   ❌ Requires DO or PO\n"));
+    sb.append("\n4. Global Kiosk Task Lockdown:\n");
+    sb.append(isDO ? "   ✅ Supported\n" : "   ❌ Requires DO\n");
+    sb.append("\n5. Accessibility Screen Guard:\n");
+    sb.append("   " + (SelfControlManager.isAccessibilityGuardServiceEnabled(activity) ? "✅ Active & Protecting" : "⚠️ Disabled in Android Settings"));
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Management Authority & Privileges")
+        .setMessage(sb.toString())
+        .setPositiveButton(android.R.string.ok, null)
+        .show();
+  }
+
+  private void requestRemoveDeviceOwner() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    String authorityType =
+        Util.isDeviceOwner(activity)
+            ? "Device Owner"
+            : (Util.isProfileOwner(activity) ? "Profile Owner" : "Device Admin");
+
+    if (delayMin == 0) {
+      new AlertDialog.Builder(activity)
+          .setTitle("Revoke Admin Privileges")
+          .setMessage(
+              "Are you sure you want to revoke "
+                  + authorityType
+                  + "? This will reset all self-control policies and unregister TestDPC.")
+          .setPositiveButton(
+              "Revoke Now",
+              (dialog, which) -> {
+                SelfControlManager.executeEmergencyBreakGlassReset(activity);
+                if (Util.isDeviceOwner(activity)) {
+                  mDpm.clearDeviceOwnerApp(activity.getPackageName());
+                } else if (Util.isProfileOwner(activity)) {
+                  try {
+                    mDpm.clearProfileOwner(mAdminComponent);
+                  } catch (Exception e) {
+                    mDpm.wipeData(0);
+                  }
+                } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
+                  mDpm.removeActiveAdmin(mAdminComponent);
+                }
+                Toast.makeText(activity, "Admin privileges revoked", Toast.LENGTH_SHORT).show();
+                refreshUi();
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    } else {
+      new AlertDialog.Builder(activity)
+          .setTitle("Revoke Admin Privileges")
+          .setMessage(
+              "Queueing this will start your "
+                  + formatMinutesLabel(delayMin)
+                  + " cooldown delay. You can cancel this request at any time in Pending Changes on the main dashboard.\n\nProceed?")
+          .setPositiveButton(
+              "Queue Revocation",
+              (dialog, which) -> {
+                SelfControlManager.queuePendingChange(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
+                    SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
+                    "",
+                    "",
+                    "Revoke " + authorityType + " & Reset Policies");
+                Toast.makeText(
+                        activity,
+                        "Revocation queued. See Pending Changes on the main dashboard.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                refreshUi();
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    }
+  }
+
+  private void startLinkGoogleDriveBackupFlow() {
+    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+    intent.addCategory(Intent.CATEGORY_OPENABLE);
+    intent.setType("application/json");
+    intent.putExtra(Intent.EXTRA_TITLE, "self_control_backup.json");
+    startActivityForResult(intent, REQUEST_CODE_LINK_GDRIVE_BACKUP);
+  }
+
+  private void showRestoreBackupOptionsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String[] options = {
+      "Restore from Google Drive / Cloud File…",
+      "Manual JSON Paste / Text Edit…",
+      "Export & View Current JSON Config"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_restore_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+              } else if (which == 1) {
+                showManualJsonPasteDialog();
+              } else if (which == 2) {
+                showCurrentJsonConfigDialog();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showManualJsonPasteDialog() {
+    Activity activity = getActivity();
+    final EditText input = new EditText(activity);
+    input.setHint("Paste self_control_backup.json content here…");
+    input.setTextSize(12);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Paste Configuration JSON")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> handleRestoredBackupJson(input.getText().toString().trim()))
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showCurrentJsonConfigDialog() {
+    Activity activity = getActivity();
+    final EditText input = new EditText(activity);
+    input.setText(SelfControlManager.exportConfigToJson(activity));
+    input.setTextSize(11);
+    input.setTextIsSelectable(true);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Current Self Control Configuration")
+        .setView(input)
+        .setPositiveButton(android.R.string.ok, null)
+        .show();
+  }
+
+  private void handleRestoredBackupJson(String json) {
+    Activity activity = getActivity();
+    if (activity == null || TextUtils.isEmpty(json)) {
+      return;
+    }
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    if (delayMin == 0) {
+      if (SelfControlManager.applyImportedConfigJsonDirect(activity, json)) {
+        Toast.makeText(activity, "Configuration restored successfully", Toast.LENGTH_SHORT).show();
+      } else {
+        Toast.makeText(activity, "Invalid configuration format", Toast.LENGTH_SHORT).show();
+      }
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
+          SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
+          "",
+          json,
+          getString(R.string.self_control_pending_restore_backup));
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+    refreshUi();
+  }
+
+  @Override
+  public void onActivityResult(int requestCode, int resultCode, Intent data) {
+    super.onActivityResult(requestCode, resultCode, data);
+    Activity activity = getActivity();
+    if (activity == null || resultCode != Activity.RESULT_OK || data == null) {
+      return;
+    }
+    Uri uri = data.getData();
+    if (uri == null) {
+      return;
+    }
+
+    int takeFlags =
+        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    try {
+      activity.getContentResolver().takePersistableUriPermission(uri, takeFlags);
+    } catch (SecurityException ignored) {
+    }
+
+    if (requestCode == REQUEST_CODE_LINK_GDRIVE_BACKUP) {
+      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
+      Toast.makeText(activity, "Google Drive Auto-Sync linked & backed up!", Toast.LENGTH_SHORT)
+          .show();
+      refreshUi();
+    } else if (requestCode == REQUEST_CODE_RESTORE_GDRIVE_BACKUP) {
+      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
+      String json = SelfControlManager.readBackupFromUri(activity, uri);
+      handleRestoredBackupJson(json);
+    }
+  }
+
+  private void requestBatteryOptimizationExemption() {
+    Activity activity = getActivity();
+    if (activity == null || Util.SDK_INT < VERSION_CODES.M) {
+      return;
+    }
+    if (SelfControlManager.isIgnoringBatteryOptimizations(activity)) {
+      Toast.makeText(
+              activity, "Already exempt from Doze & Battery Optimization", Toast.LENGTH_SHORT)
+          .show();
+      return;
+    }
+    try {
+      Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+      intent.setData(Uri.parse("package:" + activity.getPackageName()));
+      startActivity(intent);
+    } catch (Exception e) {
+      try {
+        Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+        startActivity(fallback);
+      } catch (Exception ignored) {
+      }
+    }
+  }
+
+  private void confirmAndQueuePendingChange(
+      String actionType, String targetKey, String targetValue, String displayTitle) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Queue Policy Change?")
+        .setMessage(
+            "Are you sure you want to queue this change with your "
+                + delayMin
+                + "-minute cooldown delay?\n\n• "
+                + displayTitle)
+        .setPositiveButton(
+            "Queue Change",
+            (dialog, which) -> {
+              SelfControlManager.queuePendingChange(
+                  activity, actionType, targetKey, targetValue, displayTitle);
+              Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                  .show();
+              refreshUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showDangerConfirmationDialog(int warningMessageRes, Runnable onConfirm) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_danger_confirm_title)
+        .setIcon(android.R.drawable.ic_dialog_alert)
+        .setMessage(warningMessageRes)
+        .setPositiveButton(
+            R.string.self_control_danger_confirm_enable_button,
+            (dialog, which) -> onConfirm.run())
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showInfoDialog(int titleRes, int messageRes) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle(titleRes)
+        .setMessage(messageRes)
+        .setPositiveButton(R.string.self_control_info_dialog_close, null)
+        .show();
+  }
+
+  private String formatMinutesLabel(int minutes) {
+    if (minutes == 0) {
+      return getString(R.string.self_control_delay_zero);
+    } else if (minutes % 1440 == 0) {
+      int days = minutes / 1440;
+      return days == 1 ? "24 hours (1 day)" : (days * 24) + " hours (" + days + " days)";
+    } else if (minutes % 60 == 0) {
+      int hours = minutes / 60;
+      return hours == 1 ? "1 hour" : hours + " hours";
+    } else {
+      return minutes == 1 ? "1 minute" : minutes + " minutes";
+    }
+  }
+}

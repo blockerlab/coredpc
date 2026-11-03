@@ -84,25 +84,7 @@ public class AppStatesService extends KeyedAppStatesService {
       Log.i(TAG, logMessage);
     }
 
-    final String severity =
-        (state.getSeverity() == KeyedAppState.SEVERITY_ERROR)
-            ? "ERROR"
-            : (state.getSeverity() == KeyedAppState.SEVERITY_INFO) ? "INFO" : "UNKNOWN";
-
-    NotificationCompat.Builder notificationBuilder =
-        new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.arrow_down)
-            .setContentTitle(state.getPackageName() + ":" + state.getKey() + " " + severity)
-            .setContentText(
-                state.getTimestamp()
-                    + " "
-                    + state.getData()
-                    + " ("
-                    + state.getMessage()
-                    + ")"
-                    + (requestSync ? "\nSYNC REQUESTED" : ""));
-    NotificationManagerCompat notificationManager = NotificationManagerCompat.from(this);
-    notificationManager.notify(getIdForState(state), notificationBuilder.build());
+    // Log message is retained above for diagnostic logging, but status-bar notifications are suppressed
   }
 
   private void createNotificationChannel() {

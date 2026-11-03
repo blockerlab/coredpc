@@ -138,10 +138,8 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
   }
 
   private void updateIndexIfNeeded() {
-    if (shouldUpdateIndex()) {
-      updateIndex();
-      sIndexed = true;
-    }
+    updateIndex();
+    sIndexed = true;
   }
 
   private boolean shouldUpdateIndex() {

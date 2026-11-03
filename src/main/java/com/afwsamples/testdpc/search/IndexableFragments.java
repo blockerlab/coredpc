@@ -21,6 +21,8 @@ public class IndexableFragments {
   private static final List<BaseIndexableFragment> sIndexableFragments = new ArrayList<>();
 
   static {
+    sIndexableFragments.add(new SelfControlIndexableFragment());
+    sIndexableFragments.add(new SelfControlSettingsIndexableFragment());
     sIndexableFragments.add(
         new XmlIndexableFragment(PolicyManagementFragment.class, R.xml.device_policy_header));
     sIndexableFragments.add(

@@ -647,7 +647,7 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
     String message =
         context.getString(messageResId, userManager.getSerialNumberForUser(userHandle));
     Log.i(TAG, message);
-    NotificationUtil.showNotification(context, titleResId, message, notificationId);
+    // Suppress developer diagnostic user-serial notifications from status bar
   }
 
   private void showToast(Context context, int resId) {

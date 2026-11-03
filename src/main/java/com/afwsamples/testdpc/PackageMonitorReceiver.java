@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.text.TextUtils;
 import androidx.core.app.NotificationCompat;
 import com.afwsamples.testdpc.common.NotificationUtil;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 
 public class PackageMonitorReceiver extends BroadcastReceiver {
   private static final String TAG = "PackageMonitorReceiver";
@@ -28,19 +29,10 @@ public class PackageMonitorReceiver extends BroadcastReceiver {
     if (replacing) {
       return;
     }
-    String notificationBody = buildNotificationText(context, packageName, action);
-    Notification notification =
-        NotificationUtil.getNotificationBuilder(context)
-            .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle(context.getString(R.string.package_changed_notification_title))
-            .setContentText(notificationBody)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(notificationBody))
-            .setDefaults(Notification.DEFAULT_LIGHTS)
-            .setOnlyAlertOnce(true)
-            .build();
-    NotificationManager notificationManager =
-        (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-    notificationManager.notify(PACKAGE_CHANGED_NOTIIFICATION_ID, notification);
+    if (Intent.ACTION_PACKAGE_ADDED.equals(action)) {
+      SelfControlManager.onNewPackageInstalled(context, packageName);
+    }
+    // Suppress developer diagnostic "package changed/added" notifications from status bar
   }
 
   private String getPackageNameFromIntent(Intent intent) {
