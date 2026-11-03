@@ -62,6 +62,27 @@ android_library(
     ],
 )
 
+java_import(
+    name = "json_lib",
+    jars = ["libs/json-20231013.jar"],
+)
+
+java_import(
+    name = "android_jar",
+    jars = ["libs/android.jar"],
+)
+
+java_library(
+    name = "unit_test_deps",
+    exports = [
+        ":json_lib",
+        ":android_jar",
+        artifact("junit:junit"),
+        artifact("com.google.truth:truth"),
+        artifact("org.hamcrest:java-hamcrest"),
+    ],
+)
+
 android_binary(
     name = "testdpc",
     custom_package = PACKAGE,
@@ -343,6 +364,16 @@ java_test(
     deps = [
         ":test_deps",
         ":test_utils",
+        ":testdpc_lib",
+    ],
+)
+
+java_test(
+    name = "PendingChangeTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/PendingChangeTest.java"],
+    deps = [
+        ":unit_test_deps",
         ":testdpc_lib",
     ],
 )
