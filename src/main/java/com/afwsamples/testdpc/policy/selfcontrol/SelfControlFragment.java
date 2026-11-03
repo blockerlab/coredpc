@@ -139,6 +139,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mBrowserBlocklistPreference;
   private InfoSwitchPreference mSmartWebViewPreference;
   private InfoSwitchPreference mBlockInAppBrowsersPreference;
+  private InfoPreference mBlockedInAppWebViewAppsPreference;
   private InfoSwitchPreference mLockDefaultBrowserPreference;
   private InfoPreference mBrowserDohPreference;
   private InfoPreference mBrowserExtensionsPreference;
@@ -484,6 +485,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_block_in_app_browsers_summary,
             R.string.self_control_block_in_app_browsers_info);
     browserCategory.addPreference(mBlockInAppBrowsersPreference);
+
+    mBlockedInAppWebViewAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_blocked_in_app_webview_apps_title,
+                    R.string.self_control_blocked_in_app_webview_apps_info));
+    mBlockedInAppWebViewAppsPreference.setTitle(
+        R.string.self_control_blocked_in_app_webview_apps_title);
+    mBlockedInAppWebViewAppsPreference.setKey("blocked_in_app_webview_apps");
+    mBlockedInAppWebViewAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockedInAppWebViewAppsPicker();
+          return true;
+        });
+    browserCategory.addPreference(mBlockedInAppWebViewAppsPreference);
 
     mLockDefaultBrowserPreference =
         createBrowserSwitch(
@@ -1081,8 +1100,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mSmartWebViewPreference.setChecked(
         SelfControlManager.isSmartWebViewEnforcementEnabled(context));
     if (mBlockInAppBrowsersPreference != null) {
-      mBlockInAppBrowsersPreference.setChecked(
-          SelfControlManager.isBlockInAppBrowsersEnabled(context));
+      boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(context);
+      mBlockInAppBrowsersPreference.setChecked(blockInApp);
+      if (mBlockedInAppWebViewAppsPreference != null) {
+        mBlockedInAppWebViewAppsPreference.setEnabled(blockInApp);
+        Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
+        if (targeted.isEmpty()) {
+          mBlockedInAppWebViewAppsPreference.setSummary(
+              R.string.self_control_blocked_in_app_webview_apps_summary_all);
+        } else {
+          mBlockedInAppWebViewAppsPreference.setSummary(
+              getString(
+                  R.string.self_control_blocked_in_app_webview_apps_summary_count, targeted.size()));
+        }
+      }
     }
     mLockDefaultBrowserPreference.setChecked(
         SelfControlManager.isLockDefaultBrowserEnabled(context));
@@ -1237,7 +1268,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           break;
         case SelfControlManager.TOAST_MODE_CHECK_LOGS:
         default:
-          modeLabel = "Check Logs ('Check Logs in TestDPC')";
+          modeLabel = "Standard ('Restricted by Device Policy')";
           break;
       }
       mToastModePreference.setSummary("Current style: " + modeLabel);
@@ -4013,6 +4044,100 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
+  private void showBlockedInAppWebViewAppsPicker() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<String> rawPkgs = getLauncherPackageList(activity);
+    List<String> allPkgs = new ArrayList<>();
+    String myPkg = activity.getPackageName();
+    for (String pkg : rawPkgs) {
+      if (!pkg.equals(myPkg) && !SelfControlManager.isExemptSystemPackage(activity, pkg)) {
+        allPkgs.add(pkg);
+      }
+    }
+
+    Set<String> currentBlocked =
+        new HashSet<>(SelfControlManager.getBlockedInAppWebViewPackages(activity));
+    Set<String> originalBlocked = new HashSet<>(currentBlocked);
+
+    String[] labels = new String[allPkgs.size()];
+    boolean[] checked = new boolean[allPkgs.size()];
+    for (int i = 0; i < allPkgs.size(); i++) {
+      String pkg = allPkgs.get(i);
+      labels[i] = SelfControlManager.getAppLabel(activity, pkg) + " (" + pkg + ")";
+      checked[i] = currentBlocked.contains(pkg);
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_blocked_in_app_webview_apps_title)
+        .setMultiChoiceItems(
+            labels,
+            checked,
+            (dialog, which, isChecked) -> {
+              if (isChecked) {
+                currentBlocked.add(allPkgs.get(which));
+              } else {
+                currentBlocked.remove(allPkgs.get(which));
+              }
+            })
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              // Tightening = adding more apps to be blocked. Loosening = removing apps.
+              boolean isTightening = currentBlocked.containsAll(originalBlocked);
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              String raw = TextUtils.join(",", currentBlocked);
+
+              if ((isTightening && instantAllowed) || delayMin == 0) {
+                SelfControlManager.setBlockedInAppWebViewPackagesDirect(activity, currentBlocked);
+                Toast.makeText(activity, "Targeted app list updated", Toast.LENGTH_SHORT).show();
+              } else {
+                SelfControlManager.queuePendingChange(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                    "",
+                    raw,
+                    getString(R.string.self_control_pending_blocked_in_app_webviews));
+                Toast.makeText(
+                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                    .show();
+              }
+              refreshAllUi();
+            })
+        .setNeutralButton(
+            R.string.self_control_blocked_in_app_webview_apps_clear_all,
+            (dialog, which) -> {
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              if (originalBlocked.isEmpty()) {
+                return;
+              }
+              if (delayMin == 0) {
+                SelfControlManager.setBlockedInAppWebViewPackagesDirect(
+                    activity, Collections.emptySet());
+                Toast.makeText(activity, "Targeted app list cleared (all apps protected)", Toast.LENGTH_SHORT).show();
+              } else {
+                SelfControlManager.queuePendingChange(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                    "",
+                    "",
+                    getString(R.string.self_control_pending_blocked_in_app_webviews));
+                Toast.makeText(
+                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                    .show();
+              }
+              refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
   private void showProtectedCompanionsPicker() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -4085,7 +4210,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     String[] options = {
-      "Check Logs — Shows 'Check Logs in TestDPC' (Default)",
+      "Standard — Shows 'Restricted by Device Policy' (Default)",
       "Custom Message… — Set your own popup reminder text",
       "Diagnostic Masked — Shows 'Blocked keyword [ab***]'",
       "Discreet — Shows 'Restricted by Device Policy'",

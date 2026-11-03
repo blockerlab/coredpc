@@ -16,7 +16,7 @@
 
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
 
-    <string name="app_name">TestDPC Self Control</string>
+    <string name="app_name">TestDPC Policy</string>
     <string name="notification_app_name">TestDPC</string>
     <string name="setup_app_name">Set up Test DPC</string>
     <string name="cancel">Cancel</string>
@@ -1323,9 +1323,9 @@
     <string name="credential_manager_policy_title">Enter package name of Credential Provider</string>
 
     <!-- Strings for Self Control policies -->
-    <string name="self_control_title">Self Control</string>
-    <string name="self_control_management_title">Self Control &amp; Delay Policies</string>
-    <string name="self_control_management_summary">Configure cooldown delays, Smart Installation Mode, app suspension, and tamper protection</string>
+    <string name="self_control_title">Device Policy</string>
+    <string name="self_control_management_title">Device Policy &amp; Security Controls</string>
+    <string name="self_control_management_summary">Configure policy enforcement delays, Smart Installation Mode, app management, and tamper protection</string>
 
     <string name="self_control_pending_category">Pending Changes (Apply / Cancel)</string>
     <string name="self_control_no_pending_title">No pending changes</string>
@@ -1464,7 +1464,13 @@
     <string name="self_control_smart_webview_info">🛡️ How Smart WebView Enforcement Works\n\nWhen an app opens an embedded Android System WebView, the WebView engine (Chromium AwPolicyProvider) runs inside the host app\'s process and reads managed configurations prefixed with \"com.android.browser:\" on that host app.\n\nEnabling this injects your URLBlocklist, SafeSearch, and Strict YouTube policies into all installed apps\' WebView configurations—so embedded WebViews and HTMLViewer obey your blocklist while normal app logins and UI keep working 100% normally!</string>
     <string name="self_control_block_in_app_browsers_title">Block In-App WebViews Runtime Shield</string>
     <string name="self_control_block_in_app_browsers_summary">🛡️ Intercepts embedded WebViews in unmanaged apps and returns to previous screen</string>
-    <string name="self_control_block_in_app_browsers_info">🛡️ In-App WebView Runtime Interception\n\nDetects unmanaged embedded WebViews at runtime and automatically exits back to the app, keeping web browsing inside your policy-hardened standalone browser.\n\n• Primary browsers and system tools are safely excluded.\n• Chrome &amp; Edge Custom Tabs are preserved for secure sign-in flows.</string>
+    <string name="self_control_block_in_app_browsers_info">🛡️ In-App WebView Runtime Interception\n\nDetects unmanaged embedded WebViews at runtime and automatically exits back to the app, keeping web browsing inside your policy-hardened standalone browser.\n\n• Primary browsers and system tools are safely excluded.\n• Chrome &amp; Edge Custom Tabs are preserved for secure sign-in flows.\n• You can target specific apps using the picker below.</string>
+    <string name="self_control_blocked_in_app_webview_apps_title">Target Apps for In-App WebView Shield</string>
+    <string name="self_control_blocked_in_app_webview_apps_summary_all">All unmanaged third-party apps targeted</string>
+    <string name="self_control_blocked_in_app_webview_apps_summary_count">%1$d specific apps targeted</string>
+    <string name="self_control_blocked_in_app_webview_apps_clear_all">Target All Unmanaged Apps</string>
+    <string name="self_control_blocked_in_app_webview_apps_info">Choose specific applications where embedded WebViews should be blocked (e.g. social media, games, or apps with built-in mini browsers).\n\n• If no specific apps are selected, the shield protects against all unmanaged third-party apps by default.\n• Adding apps to be blocked takes effect immediately.\n• Removing apps from the block list requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_blocked_in_app_webviews">Update Targeted Apps for In-App WebView Shield</string>
     <string name="self_control_lock_browser_title">Lock Web Links to Hardened Browser</string>
     <string name="self_control_lock_browser_summary">🛡️ Force all http/https links system-wide into your policy-hardened browser</string>
     <string name="self_control_lock_browser_info">🛡️ Persistent Default Browser Lock\n\nUses DevicePolicyManager.addPersistentPreferredActivity() to lock all http:// and https:// intents to your primary policy-hardened Chromium browser.\n\nThis prevents secondary or unhardened viewers from opening web links.</string>
@@ -1516,7 +1522,7 @@
     <string name="self_control_pending_ready_expiring_summary">Ready to apply (Expires in %1$s) — Tap to Apply or Cancel</string>
     <string name="self_control_pending_schedule_hours">Change Scheduled Window Hours to %1$s</string>
     <string name="self_control_pending_schedule_packages">Update Scheduled Blocklist Apps</string>
-    <string name="self_control_raw_bypass_blocked_toast">Protected by Self Control cooldown! Use the Self Control screen to request this change.</string>
+    <string name="self_control_raw_bypass_blocked_toast">Protected by device policy cooldown! Use the management screen to request this change.</string>
 
     <!-- Google Drive Auto-Sync & Configuration Backup / Restore -->
     <string name="self_control_backup_category">Google Drive Auto-Sync &amp; Backup</string>
@@ -1526,7 +1532,7 @@
     <string name="self_control_gdrive_link_info">Links a backup file (self_control_backup.json) inside your Google Account\'s Google Drive using persistent OS permissions.\n\nOnce linked, every policy change you make automatically syncs to your Google Drive in the background—and Android\'s built-in Google Account Backup service is also kept up to date.</string>
     <string name="self_control_restore_title">Restore Configuration from Google Drive</string>
     <string name="self_control_restore_summary">Import a backup from Google Drive (Instant if delay is 0, delayed if delay &gt; 0)</string>
-    <string name="self_control_restore_info">Restores your Self Control configuration from Google Drive.\n\n• Fresh Setup (Delay = 0 min): Applies your entire backup immediately in one tap.\n• Active Cooldown (Delay &gt; 0 min): Queues the configuration replacement behind your current cooldown delay so a backup file can never be used to bypass your timer.\n• Anti-Lockout Safety: High-risk ADB and Factory Reset locks are never auto-enabled by a backup file.</string>
+    <string name="self_control_restore_info">Restores your configuration from Google Drive.\n\n• Fresh Setup (Delay = 0 min): Applies your entire backup immediately in one tap.\n• Active Cooldown (Delay &gt; 0 min): Queues the configuration replacement behind your current cooldown delay so a backup file can never be used to bypass your timer.\n• Anti-Lockout Safety: High-risk ADB and Factory Reset locks are never auto-enabled by a backup file.</string>
     <string name="self_control_pending_restore_backup">Restore Configuration from Google Drive Backup</string>
     <string name="self_control_battery_shield_title">Unrestricted Battery &amp; Ultra Power Saver Shield</string>
     <string name="self_control_battery_shield_active">Protected — Exempt from Doze &amp; OEM Battery Savers</string>
@@ -1543,7 +1549,7 @@
     <string name="self_control_disallow_vpn_info">Enforces UserManager.DISALLOW_CONFIG_VPN.\n\nWhy this matters: Third-party VPN apps create an encrypted tunnel interface (tun0) that sends DNS queries through the VPN\'s own servers, bypassing Android\'s Private DNS filter. Enabling this optional policy blocks VPN apps from starting a tunnel.</string>
 
     <string name="self_control_screen_guard_category">In-App Shorts, Keywords &amp; Settings Section Guard (Optional)</string>
-    <string name="self_control_accessibility_service_label">TestDPC Screen Guard</string>
+    <string name="self_control_accessibility_service_label">System Policy Screen Guard</string>
     <string name="self_control_accessibility_service_description">Optional guard that blocks on-screen keywords, exits YouTube Shorts / Instagram Reels, and locks specific Android Settings sub-screens without blocking Wi-Fi or Bluetooth.</string>
     <string name="self_control_accessibility_status_title">Screen &amp; In-App Accessibility Guard</string>
     <string name="self_control_accessibility_status_active">Active — Enforcing on-screen keywords, Shorts/Reels &amp; Settings sections</string>
@@ -1603,7 +1609,7 @@
     <string name="self_control_pending_keyword_exempt">Add Trusted App to Keyword Scanner Exemptions</string>
 
     <string name="self_control_toast_mode_title">Screen-Block Notification Style</string>
-    <string name="self_control_toast_mode_info">Choose what appears when the Screen Accessibility Guard exits a blocked screen:\n• Check Logs (Default): Shows \"Check Logs in TestDPC\" so you know an action was intercepted.\n• Custom Message: Set your own personal mindful reminder or prompt (e.g. \"Breathe &amp; Refocus\").\n• Diagnostic Masked: Shows which rule triggered with masked characters (e.g. \"Blocked [fa***]\").\n• Discreet: Shows \"Restricted by Device Policy\".\n• Silent Mode: Navigates back silently with no popup.</string>
+    <string name="self_control_toast_mode_info">Choose what appears when the Screen Accessibility Guard exits a blocked screen:\n• Check Logs (Default): Shows \"Restricted by Device Policy\" so you know an action was intercepted.\n• Custom Message: Set your own personal mindful reminder or prompt (e.g. \"Breathe &amp; Refocus\").\n• Diagnostic Masked: Shows which rule triggered with masked characters (e.g. \"Blocked [fa***]\").\n• Discreet: Shows \"Restricted by Device Policy\".\n• Silent Mode: Navigates back silently with no popup.</string>
     <string name="self_control_toast_mode_custom_prompt">Enter Custom Popup Message</string>
     <string name="self_control_toast_mode_custom_hint">e.g. Breathe &amp; Refocus</string>
 

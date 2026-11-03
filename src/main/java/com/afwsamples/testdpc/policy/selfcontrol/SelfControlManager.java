@@ -176,6 +176,7 @@ public class SelfControlManager {
   private static final String KEY_BUILTIN_PACK_EXCEPTIONS = "builtin_pack_exceptions";
   private static final String KEY_LOCK_ACCESSIBILITY_IN_SETTINGS = "lock_accessibility_in_settings";
   private static final String KEY_KEYWORD_EXEMPT_PACKAGES = "keyword_exempt_packages";
+  private static final String KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES = "blocked_in_app_webview_packages";
   private static final String KEY_SCREEN_BLOCK_TOAST_MODE = "screen_block_toast_mode";
   private static final String KEY_BLOCK_UNMANAGED_BROWSERS = "block_unmanaged_browsers";
   private static final String KEY_ALLOWED_UNMANAGED_BROWSERS = "allowed_unmanaged_browsers";
@@ -235,6 +236,8 @@ public class SelfControlManager {
       "set_lock_accessibility_settings";
   public static final String ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES =
       "set_keyword_exempt_packages";
+  public static final String ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS =
+      "set_blocked_in_app_webviews";
   public static final String ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS =
       "set_block_unmanaged_browsers";
   public static final String ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS =
@@ -439,8 +442,16 @@ public class SelfControlManager {
   }
 
   public static void setDelayMinutesDirect(Context context, int minutes) {
-    getPrefs(context).edit().putInt(KEY_DELAY_MINUTES, Math.max(0, minutes)).apply();
+    int clamped = Math.max(0, minutes);
+    getPrefs(context).edit().putInt(KEY_DELAY_MINUTES, clamped).apply();
     removePendingChange(context, ACTION_TYPE_SET_DELAY);
+
+    // Tamper-defense: when cooldown delay > 0, lock system date/time to network time
+    if (Util.isDeviceOwner(context)) {
+      if (clamped > 0) {
+        applyUserRestrictionWithAutoTime(context, UserManager.DISALLOW_CONFIG_DATE_TIME, true);
+      }
+    }
   }
 
   public static boolean isInstantTighteningAllowed(Context context) {
@@ -559,6 +570,9 @@ public class SelfControlManager {
     }
 
     enforceDpcSelfProtection(context);
+    if (Util.isDeviceOwner(context) && getDelayMinutes(context) > 0) {
+      applyUserRestrictionWithAutoTime(context, UserManager.DISALLOW_CONFIG_DATE_TIME, true);
+    }
     reconcileExpiredLeases(context);
     reconcileScheduledWindow(context);
     reconcilePanicLock(context);
@@ -1810,6 +1824,19 @@ public class SelfControlManager {
     removePendingChange(context, ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES);
   }
 
+  public static Set<String> getBlockedInAppWebViewPackages(Context context) {
+    return new HashSet<>(
+        getPrefs(context).getStringSet(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES, Collections.emptySet()));
+  }
+
+  public static void setBlockedInAppWebViewPackagesDirect(Context context, Set<String> packages) {
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES, new HashSet<>(packages))
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS);
+  }
+
   public static class BlockedEvent {
     public final long timestamp;
     public final String packageName;
@@ -1883,7 +1910,7 @@ public class SelfControlManager {
   private static final String KEY_CUSTOM_TOAST_MESSAGE = "custom_toast_message";
 
   public static String getCustomToastMessage(Context context) {
-    return getPrefs(context).getString(KEY_CUSTOM_TOAST_MESSAGE, "Check Logs in TestDPC");
+    return getPrefs(context).getString(KEY_CUSTOM_TOAST_MESSAGE, "Restricted by Device Policy");
   }
 
   public static void setCustomToastMessage(Context context, String message) {
@@ -3249,7 +3276,7 @@ public class SelfControlManager {
     return packages;
   }
 
-  private static boolean isExemptSystemPackage(Context context, String packageName) {
+  public static boolean isExemptSystemPackage(Context context, String packageName) {
     if (context.getPackageName().equals(packageName)) {
       return true;
     }
@@ -3650,6 +3677,15 @@ public class SelfControlManager {
           exemptSet.addAll(Arrays.asList(change.targetValue.split(",")));
         }
         setKeywordExemptPackagesDirect(context, exemptSet);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS:
+        Set<String> blockedWebViewSet = new HashSet<>();
+        if (!TextUtils.isEmpty(change.targetValue)) {
+          blockedWebViewSet.addAll(Arrays.asList(change.targetValue.split(",")));
+        }
+        setBlockedInAppWebViewPackagesDirect(context, blockedWebViewSet);
         success = true;
         break;
 

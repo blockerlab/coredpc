@@ -493,7 +493,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sAccessibilitySelfLockIndex == null) {
       sAccessibilitySelfLockIndex =
           CompiledKeywordIndex.compile(
-              "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard");
+              "use system policy screen guard,turn off system policy screen guard,stop system policy screen guard,"
+                  + "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard");
     }
     return sAccessibilitySelfLockIndex;
   }
@@ -706,8 +707,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // Targeted Surface Scanning:
     // Check if generic runtime WebView blocking is enabled for non-browser apps
     if (SelfControlManager.isBlockInAppBrowsersEnabled(this) && !isExcludedFromWebViewBlock(pkg)) {
-      // Email/docs apps render message bodies in WebViews; never treat those as in-app browsers.
-      if (!DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+      Set<String> targetedPkgs = SelfControlManager.getBlockedInAppWebViewPackages(this);
+      // If targeted list is empty, it acts as a global shield; otherwise it restricts only targeted apps.
+      boolean isTargeted = targetedPkgs.isEmpty() || targetedPkgs.contains(pkg);
+      if (isTargeted
+          && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
           && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)) {
         AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
         if (webNode != null) {
@@ -1095,10 +1099,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (toastMode == SelfControlManager.TOAST_MODE_SILENT) {
       return;
     } else if (toastMode == SelfControlManager.TOAST_MODE_CHECK_LOGS) {
-      Toast.makeText(getApplicationContext(), "Check Logs in TestDPC", Toast.LENGTH_SHORT).show();
+      Toast.makeText(getApplicationContext(), "Restricted by Device Policy", Toast.LENGTH_SHORT).show();
     } else if (toastMode == SelfControlManager.TOAST_MODE_CUSTOM) {
       String custom = SelfControlManager.getCustomToastMessage(this);
-      String msg = TextUtils.isEmpty(custom) ? "Check Logs in TestDPC" : custom;
+      String msg = TextUtils.isEmpty(custom) ? "Restricted by Device Policy" : custom;
       Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
     } else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) {
       Toast.makeText(getApplicationContext(), "Restricted by Device Policy", Toast.LENGTH_SHORT).show();
