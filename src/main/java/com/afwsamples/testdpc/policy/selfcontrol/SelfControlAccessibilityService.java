@@ -47,10 +47,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
   private static final long MIN_BACK_ACTION_INTERVAL_MS = 750L;
   private static final long ESCALATE_TO_HOME_WINDOW_MS = 2200L;
-  private static final long SCROLL_SCAN_DEBOUNCE_MS = 250L;
+  private static final long SCROLL_SCAN_DEBOUNCE_MS = 140L;
+  private static final long CONTENT_CHANGE_DEBOUNCE_MS = 100L;
 
   private long mLastBackActionMillis = 0L;
   private long mLastScrollScanMillis = 0L;
+  private long mLastContentChangeScanMillis = 0L;
   private String mLastBlockedPackage = "";
   private int mConsecutiveBlocksInPackage = 0;
 
@@ -563,13 +565,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     boolean isSettingsEvent = isSettingsPackage(eventPkg);
 
-    // Debounce high-frequency scroll events ONLY for non-Settings apps so Settings lock has 0ms lag
-    if (!isSettingsEvent && event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+    // Debounce high-frequency content changes and scroll events ONLY for non-Settings apps.
+    // Settings lock and window transitions always trigger with 0ms lag.
+    if (!isSettingsEvent) {
+      int eventType = event.getEventType();
       long now = System.currentTimeMillis();
-      if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
-        return;
+      if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
+          return;
+        }
+        mLastScrollScanMillis = now;
+      } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        if (now - mLastContentChangeScanMillis < CONTENT_CHANGE_DEBOUNCE_MS) {
+          return;
+        }
+        mLastContentChangeScanMillis = now;
       }
-      mLastScrollScanMillis = now;
     }
 
     // Multi-Window / Split-Screen / Samsung Pop-up View Defense:
