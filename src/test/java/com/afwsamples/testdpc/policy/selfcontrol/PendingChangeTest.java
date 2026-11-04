@@ -210,4 +210,45 @@ public class PendingChangeTest {
                     + 6000))
         .isEqualTo("3d 4h 5m 6s");
   }
+
+  @Test
+  public void baselineSafetyVault_defaultPoliciesAndActionMapping_areAccurate() {
+    assertThat(SelfControlManager.DEFAULT_BASELINE_FLOOR_MINUTES).isEqualTo(15);
+
+    java.util.Set<String> defaults = SelfControlManager.getDefaultBaselinePolicies();
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_SAFESEARCH);
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_PRIVATE_DNS);
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY, "ForceGoogleSafeSearch"))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_SAFESEARCH);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_PRIVATE_DNS);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BASELINE_FLOOR, ""))
+        .isEqualTo("baseline_vault_self");
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_UNSUSPEND_APP, "com.example.distraction"))
+        .isNull();
+  }
 }

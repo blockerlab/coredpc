@@ -605,6 +605,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     screenGuardCategory.addPreference(mAccessibilityGuardPreference);
 
+    mLockAccessibilityPreference =
+        new InfoSwitchPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_lock_accessibility_title,
+                    R.string.self_control_lock_accessibility_info));
+    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
+    mLockAccessibilityPreference.setKey("lock_accessibility");
+    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
+    mLockAccessibilityPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleLockAccessibilityToggle((Boolean) newValue);
+          return false;
+        });
+    screenGuardCategory.addPreference(mLockAccessibilityPreference);
+
     mShortsReelsPreference =
         new InfoSwitchPreference(
             prefContext,
@@ -694,24 +712,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     PreferenceCategory tamperCategory = new PreferenceCategory(prefContext);
     tamperCategory.setTitle(R.string.self_control_tamper_category);
     screen.addPreference(tamperCategory);
-
-    mLockAccessibilityPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lock_accessibility_title,
-                    R.string.self_control_lock_accessibility_info));
-    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
-    mLockAccessibilityPreference.setKey("lock_accessibility");
-    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
-    mLockAccessibilityPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleLockAccessibilityToggle((Boolean) newValue);
-          return false;
-        });
-    tamperCategory.addPreference(mLockAccessibilityPreference);
 
     mBlockedSettingsSectionsPreference =
         new InfoPreference(
@@ -1347,7 +1347,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (context == null) {
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(context, actionType, targetKey);
     new AlertDialog.Builder(context)
         .setTitle("Queue Policy Change?")
         .setMessage(
@@ -1449,7 +1450,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleBrowserPolicyToggle(String policyKey, String policyTitle, boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY, policyKey);
     String pendingId = SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY + ":" + policyKey;
 
     if ((enable && instantAllowed) || delayMin == 0) {
@@ -1917,7 +1920,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // Tightening = locking DNS when it was previously unlocked ("")
     boolean isTightening = TextUtils.isEmpty(currentHost) && !TextUtils.isEmpty(newHost);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       if (SelfControlManager.setLockedPrivateDnsHostDirect(context, newHost)) {
@@ -2823,7 +2828,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String restrictionKey, String restrictionTitle, boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMinutes = SelfControlManager.getDelayMinutes(context);
+    int delayMinutes =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restrictionKey);
     String pendingId = SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION + ":" + restrictionKey;
 
     if ((enable && instantAllowed) || delayMinutes == 0) {
@@ -2957,7 +2964,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleBuiltinAdultPackToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBuiltinAdultPackEnabledDirect(context, enable);
@@ -2974,7 +2983,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleTelegramAdultShieldToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setTelegramAdultShieldEnabledDirect(context, enable);
@@ -2991,7 +3002,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleTelegramGlobalSearchToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setTelegramGlobalSearchBlockedDirect(context, enable);
@@ -3063,7 +3076,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleShortsReelsToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_SHORTS_REELS, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setShortsAndReelsBlockedDirect(context, enable);
@@ -3323,7 +3338,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               // Tightening = removing browsers from allowed exceptions (fewer exceptions)
               boolean isTightening = originalAllowed.containsAll(currentAllowed);
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS, "");
               String raw = TextUtils.join(",", currentAllowed);
 
               if ((isTightening && instantAllowed) || delayMin == 0) {
@@ -3526,7 +3543,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 }
               }
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES, "");
 
               if ((!anyLoosened && instantAllowed) || delayMin == 0) {
                 SelfControlManager.setPackSubCategoriesDirect(
@@ -3589,7 +3608,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               // Tightening = removing exceptions (oldSet contains all of newSet)
               boolean isTightening = oldSet.containsAll(newSet);
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS, "");
 
               if ((isTightening && instantAllowed) || delayMin == 0) {
                 SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
@@ -3616,7 +3637,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleLockAccessibilityToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setLockAccessibilityInSettingsDirect(context, enable);
@@ -3674,7 +3697,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             (dialog, which) -> {
               boolean isTightening = originalExempt.containsAll(currentExempt);
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
               String raw = TextUtils.join(",", currentExempt);
 
               if ((isTightening && instantAllowed) || delayMin == 0) {
@@ -3743,7 +3768,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               // Tightening = adding more apps to be blocked. Loosening = removing apps.
               boolean isTightening = currentBlocked.containsAll(originalBlocked);
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
               String raw = TextUtils.join(",", currentBlocked);
 
               if ((isTightening && instantAllowed) || delayMin == 0) {
@@ -3767,7 +3794,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_blocked_in_app_webview_apps_clear_all,
             (dialog, which) -> {
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
               if (originalBlocked.isEmpty()) {
                 return;
               }
@@ -3836,7 +3865,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             (dialog, which) -> {
               boolean isRelaxing = !currentCompanions.containsAll(originalCompanions);
               boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
               String raw = TextUtils.join(",", currentCompanions);
 
               if ((!isRelaxing && instantAllowed) || delayMin == 0) {

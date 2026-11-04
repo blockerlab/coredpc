@@ -48,7 +48,10 @@ import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
 import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
 import com.afwsamples.testdpc.transferownership.PickTransferComponentFragment;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 
 /**
  * Dedicated Administrative & Security Settings fragment for TestDPC Self Control.
@@ -64,6 +67,29 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 120, 180, 1440};
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
+  private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {5, 15, 30, 45, 60, 120, 240};
+
+  private static final String[] BASELINE_POLICY_KEYS = {
+    SelfControlManager.BASELINE_POLICY_ADULT_PACK,
+    SelfControlManager.BASELINE_POLICY_SAFESEARCH,
+    SelfControlManager.BASELINE_POLICY_PRIVATE_DNS,
+    SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY,
+    SelfControlManager.BASELINE_POLICY_SHORTS_REELS,
+    SelfControlManager.BASELINE_POLICY_YOUTUBE_RESTRICT,
+    SelfControlManager.BASELINE_POLICY_TELEGRAM_SHIELD,
+    SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES
+  };
+
+  private static final String[] BASELINE_POLICY_LABELS = {
+    "Built-in Adult & NSFW Content Filter Pack",
+    "Force SafeSearch on Search Engines",
+    "Locked Private DNS (DoT / Browser DoH)",
+    "Lock Accessibility Guard in Android Settings",
+    "Block Short-Form Video (Reels / Shorts / TikTok)",
+    "Strict Safe YouTube Restricted Mode",
+    "Telegram Content Guard (NSFW & Global Search)",
+    "Disallow Installing from Unknown Sources (APKs)"
+  };
 
   private DevicePolicyManager mDpm;
   private UserManager mUserManager;
@@ -73,6 +99,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private InfoPreference mDelayPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
   private InfoPreference mLeasePreference;
+  private InfoPreference mBaselineFloorPreference;
+  private InfoPreference mBaselinePoliciesPreference;
   private InfoPreference mBatteryShieldPreference;
 
   private InfoPreference mGoogleDriveLinkPreference;
@@ -273,6 +301,40 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return true;
         });
     delayCategory.addPreference(mLeasePreference);
+
+    mBaselineFloorPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_baseline_floor_title,
+                    R.string.self_control_baseline_floor_info));
+    mBaselineFloorPreference.setTitle(R.string.self_control_baseline_floor_title);
+    mBaselineFloorPreference.setKey("baseline_floor");
+    mBaselineFloorPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBaselineFloorDialog();
+          return true;
+        });
+    delayCategory.addPreference(mBaselineFloorPreference);
+
+    mBaselinePoliciesPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_baseline_policies_title,
+                    R.string.self_control_baseline_policies_info));
+    mBaselinePoliciesPreference.setTitle(R.string.self_control_baseline_policies_title);
+    mBaselinePoliciesPreference.setKey("baseline_policies");
+    mBaselinePoliciesPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBaselinePoliciesDialog();
+          return true;
+        });
+    delayCategory.addPreference(mBaselinePoliciesPreference);
 
     // 2. Cloud Backup & Auto-Sync
     PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
@@ -532,6 +594,16 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           leaseMin == 0
               ? getString(R.string.self_control_lease_unlimited)
               : getString(R.string.self_control_lease_minutes_format, leaseMin));
+    }
+    if (mBaselineFloorPreference != null) {
+      int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
+      mBaselineFloorPreference.setSummary(
+          getString(R.string.self_control_baseline_floor_summary, floorMin));
+    }
+    if (mBaselinePoliciesPreference != null) {
+      Set<String> policies = SelfControlManager.getBaselinePolicies(context);
+      mBaselinePoliciesPreference.setSummary(
+          getString(R.string.self_control_baseline_policies_summary, policies.size()));
     }
     if (mBatteryShieldPreference != null) {
       boolean ignoring = SelfControlManager.isIgnoringBatteryOptimizations(context);
@@ -833,6 +905,166 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshUi();
+  }
+
+  private void showBaselineFloorDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String[] options = new String[PRESET_BASELINE_FLOOR_MINUTES.length + 1];
+    for (int i = 0; i < PRESET_BASELINE_FLOOR_MINUTES.length; i++) {
+      options[i] = formatMinutesLabel(PRESET_BASELINE_FLOOR_MINUTES[i]);
+    }
+    options[PRESET_BASELINE_FLOOR_MINUTES.length] =
+        getString(R.string.self_control_delay_custom_option);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_baseline_floor_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which < PRESET_BASELINE_FLOOR_MINUTES.length) {
+                requestSetBaselineFloorMinutes(PRESET_BASELINE_FLOOR_MINUTES[which]);
+              } else {
+                showCustomBaselineFloorPrompt();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showCustomBaselineFloorPrompt() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setHint(R.string.self_control_delay_custom_hint);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_baseline_floor_title)
+        .setMessage(
+            "Recommended baseline safety floor: 15 to 60 minutes.\n"
+                + "Maximum permitted: 1,440 minutes (24 hours).\n\n"
+                + "Enter baseline delay floor in minutes:")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              try {
+                int minutes = Integer.parseInt(input.getText().toString().trim());
+                if (minutes > 1440) {
+                  Toast.makeText(
+                          activity,
+                          "Delay capped at 1,440 minutes (24 hours) for safety",
+                          Toast.LENGTH_LONG)
+                      .show();
+                  minutes = 1440;
+                }
+                if (minutes >= 0) {
+                  requestSetBaselineFloorMinutes(minutes);
+                }
+              } catch (NumberFormatException ignored) {
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void requestSetBaselineFloorMinutes(int newMinutes) {
+    Context context = getActivity();
+    int currentFloor = SelfControlManager.getBaselineFloorMinutes(context);
+    if (newMinutes == currentFloor) {
+      SelfControlManager.removePendingChange(
+          context, SelfControlManager.ACTION_TYPE_SET_BASELINE_FLOOR);
+      refreshUi();
+      return;
+    }
+    boolean isTightening = newMinutes > currentFloor;
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+
+    if (isTightening && instantAllowed) {
+      SelfControlManager.setBaselineFloorMinutesDirect(context, newMinutes);
+      Toast.makeText(
+              context,
+              getString(R.string.self_control_baseline_floor_updated_toast, newMinutes),
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshUi();
+    } else {
+      String title = getString(R.string.self_control_pending_baseline_floor, newMinutes);
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_BASELINE_FLOOR,
+          "",
+          String.valueOf(newMinutes),
+          title);
+    }
+  }
+
+  private void showBaselinePoliciesDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    Set<String> currentVault = SelfControlManager.getBaselinePolicies(activity);
+    boolean[] checked = new boolean[BASELINE_POLICY_KEYS.length];
+    for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
+      checked[i] = currentVault.contains(BASELINE_POLICY_KEYS[i]);
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_baseline_policies_title)
+        .setMultiChoiceItems(
+            BASELINE_POLICY_LABELS,
+            checked,
+            (dialog, which, isChecked) -> checked[which] = isChecked)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              Set<String> newVault = new HashSet<>();
+              for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
+                if (checked[i]) {
+                  newVault.add(BASELINE_POLICY_KEYS[i]);
+                }
+              }
+              requestSetBaselinePolicies(newVault);
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void requestSetBaselinePolicies(Set<String> newVault) {
+    Context context = getActivity();
+    Set<String> currentVault = SelfControlManager.getBaselinePolicies(context);
+    if (currentVault.equals(newVault)) {
+      SelfControlManager.removePendingChange(
+          context, SelfControlManager.ACTION_TYPE_SET_BASELINE_POLICIES);
+      refreshUi();
+      return;
+    }
+
+    boolean isLoosened = !newVault.containsAll(currentVault);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+
+    if (!isLoosened && instantAllowed) {
+      SelfControlManager.setBaselinePoliciesDirect(context, newVault);
+      Toast.makeText(
+              context,
+              getString(
+                  R.string.self_control_baseline_policies_updated_toast, newVault.size()),
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshUi();
+    } else {
+      String jsonArrayStr = new JSONArray(newVault).toString();
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_BASELINE_POLICIES,
+          "",
+          jsonArrayStr,
+          getString(R.string.self_control_pending_baseline_policies));
+    }
   }
 
   private void queueBreakGlassEmergencyReset() {
@@ -1154,7 +1386,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null) {
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(activity, actionType, targetKey);
 
     new AlertDialog.Builder(activity)
         .setTitle("Queue Policy Change?")

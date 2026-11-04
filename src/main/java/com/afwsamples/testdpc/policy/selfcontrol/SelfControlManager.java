@@ -188,6 +188,19 @@ public class SelfControlManager {
   private static final String KEY_PANIC_LOCK_PACKAGES = "panic_lock_packages";
   private static final String KEY_PANIC_CURRENTLY_SUSPENDED = "panic_currently_suspended";
   private static final String KEY_PROTECTED_COMPANION_APPS = "protected_companion_apps";
+  private static final String KEY_BASELINE_FLOOR_MINUTES = "baseline_floor_minutes";
+  private static final String KEY_BASELINE_POLICIES = "baseline_policies";
+
+  public static final int DEFAULT_BASELINE_FLOOR_MINUTES = 15;
+
+  public static final String BASELINE_POLICY_ADULT_PACK = "baseline_adult_pack";
+  public static final String BASELINE_POLICY_SAFESEARCH = "baseline_safesearch";
+  public static final String BASELINE_POLICY_PRIVATE_DNS = "baseline_private_dns";
+  public static final String BASELINE_POLICY_LOCK_ACCESSIBILITY = "baseline_lock_accessibility";
+  public static final String BASELINE_POLICY_YOUTUBE_RESTRICT = "baseline_youtube_restrict";
+  public static final String BASELINE_POLICY_SHORTS_REELS = "baseline_shorts_reels";
+  public static final String BASELINE_POLICY_UNKNOWN_SOURCES = "baseline_unknown_sources";
+  public static final String BASELINE_POLICY_TELEGRAM_SHIELD = "baseline_telegram_shield";
 
   public static final int TOAST_MODE_CHECK_LOGS = 0;
   public static final int TOAST_MODE_CUSTOM = 1;
@@ -245,6 +258,8 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_NAMED_SCHEDULES = "set_named_schedules";
   public static final String ACTION_TYPE_SET_DAILY_QUOTAS = "set_daily_quotas";
   public static final String ACTION_TYPE_SET_PROTECTED_COMPANIONS = "set_protected_companions";
+  public static final String ACTION_TYPE_SET_BASELINE_FLOOR = "set_baseline_floor";
+  public static final String ACTION_TYPE_SET_BASELINE_POLICIES = "set_baseline_policies";
 
   private static JSONObject sCachedPackJson;
   private static List<String> sCachedBuiltinDomains;
@@ -461,6 +476,125 @@ public class SelfControlManager {
   public static void setInstantTighteningAllowedDirect(Context context, boolean allowed) {
     getPrefs(context).edit().putBoolean(KEY_ALLOW_INSTANT_TIGHTENING, allowed).apply();
     removePendingChange(context, ACTION_TYPE_SET_INSTANT_TIGHTENING);
+  }
+
+  // --- Baseline Safety Vault ---
+
+  public static int getBaselineFloorMinutes(Context context) {
+    return Math.max(0, getPrefs(context).getInt(KEY_BASELINE_FLOOR_MINUTES, DEFAULT_BASELINE_FLOOR_MINUTES));
+  }
+
+  public static long getBaselineFloorMillis(Context context) {
+    return TimeUnit.MINUTES.toMillis(getBaselineFloorMinutes(context));
+  }
+
+  public static void setBaselineFloorMinutesDirect(Context context, int minutes) {
+    int clamped = Math.max(0, minutes);
+    getPrefs(context).edit().putInt(KEY_BASELINE_FLOOR_MINUTES, clamped).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BASELINE_FLOOR);
+  }
+
+  public static Set<String> getDefaultBaselinePolicies() {
+    Set<String> defaults = new HashSet<>();
+    defaults.add(BASELINE_POLICY_ADULT_PACK);
+    defaults.add(BASELINE_POLICY_SAFESEARCH);
+    defaults.add(BASELINE_POLICY_PRIVATE_DNS);
+    defaults.add(BASELINE_POLICY_LOCK_ACCESSIBILITY);
+    return defaults;
+  }
+
+  public static Set<String> getBaselinePolicies(Context context) {
+    Set<String> set = getPrefs(context).getStringSet(KEY_BASELINE_POLICIES, null);
+    if (set == null) {
+      return getDefaultBaselinePolicies();
+    }
+    return new HashSet<>(set);
+  }
+
+  public static void setBaselinePoliciesDirect(Context context, Set<String> policies) {
+    Set<String> safeSet = policies != null ? new HashSet<>(policies) : getDefaultBaselinePolicies();
+    getPrefs(context).edit().putStringSet(KEY_BASELINE_POLICIES, safeSet).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BASELINE_POLICIES);
+  }
+
+  public static boolean isPolicyInBaselineVault(Context context, String policyKey) {
+    if (TextUtils.isEmpty(policyKey)) {
+      return false;
+    }
+    return getBaselinePolicies(context).contains(policyKey);
+  }
+
+  public static String getBaselinePolicyKeyForAction(String actionType, String targetKey) {
+    if (actionType == null) {
+      return null;
+    }
+    switch (actionType) {
+      case ACTION_TYPE_SET_BUILTIN_ADULT_PACK:
+      case ACTION_TYPE_SET_PACK_SUB_CATEGORIES:
+      case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
+        return BASELINE_POLICY_ADULT_PACK;
+
+      case ACTION_TYPE_SET_BROWSER_POLICY:
+        if ("ForceGoogleSafeSearch".equals(targetKey)) {
+          return BASELINE_POLICY_SAFESEARCH;
+        }
+        return null;
+
+      case ACTION_TYPE_SET_PRIVATE_DNS:
+      case ACTION_TYPE_SET_BROWSER_DOH:
+        return BASELINE_POLICY_PRIVATE_DNS;
+
+      case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
+        return BASELINE_POLICY_LOCK_ACCESSIBILITY;
+
+      case ACTION_TYPE_SET_YOUTUBE_RESTRICT:
+        return BASELINE_POLICY_YOUTUBE_RESTRICT;
+
+      case ACTION_TYPE_SET_SHORTS_REELS:
+        return BASELINE_POLICY_SHORTS_REELS;
+
+      case ACTION_TYPE_SET_USER_RESTRICTION:
+        if (UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES.equals(targetKey)) {
+          return BASELINE_POLICY_UNKNOWN_SOURCES;
+        }
+        return null;
+
+      case ACTION_TYPE_SET_TELEGRAM_SHIELD:
+      case ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH:
+      case ACTION_TYPE_SET_TELEGRAM_WHITELIST:
+        return BASELINE_POLICY_TELEGRAM_SHIELD;
+
+      case ACTION_TYPE_SET_BASELINE_FLOOR:
+      case ACTION_TYPE_SET_BASELINE_POLICIES:
+        return "baseline_vault_self";
+
+      default:
+        return null;
+    }
+  }
+
+  public static boolean isActionInBaselineVault(Context context, String actionType, String targetKey) {
+    String policyKey = getBaselinePolicyKeyForAction(actionType, targetKey);
+    if (policyKey == null) {
+      return false;
+    }
+    if ("baseline_vault_self".equals(policyKey)) {
+      return true;
+    }
+    return isPolicyInBaselineVault(context, policyKey);
+  }
+
+  public static int getEffectiveDelayMinutesForAction(Context context, String actionType, String targetKey) {
+    int generalDelay = getDelayMinutes(context);
+    if (isActionInBaselineVault(context, actionType, targetKey)) {
+      int baselineFloor = getBaselineFloorMinutes(context);
+      return Math.max(generalDelay, baselineFloor);
+    }
+    return generalDelay;
+  }
+
+  public static long getEffectiveDelayMillisForAction(Context context, String actionType, String targetKey) {
+    return TimeUnit.MINUTES.toMillis(getEffectiveDelayMinutesForAction(context, actionType, targetKey));
   }
 
   // --- Installation Control Mode (Off / Smart / Hard) ---
@@ -910,7 +1044,7 @@ public class SelfControlManager {
       setYouTubeRestrictedModeDirect(context, newMode);
       return;
     }
-    long delayMinutes = getDelayMinutes(context);
+    long delayMinutes = getEffectiveDelayMinutesForAction(context, ACTION_TYPE_SET_YOUTUBE_RESTRICT, "");
     if (delayMinutes == 0) {
       setYouTubeRestrictedModeDirect(context, newMode);
       return;
@@ -1039,7 +1173,7 @@ public class SelfControlManager {
       setVpnGuardDirect(context, mode, targetPkg);
       return;
     }
-    long delayMinutes = getDelayMinutes(context);
+    long delayMinutes = getEffectiveDelayMinutesForAction(context, ACTION_TYPE_SET_VPN_GUARD, "");
     if (delayMinutes == 0) {
       setVpnGuardDirect(context, mode, targetPkg);
       return;
@@ -3413,8 +3547,9 @@ public class SelfControlManager {
       String targetKey,
       String targetValue,
       String displayTitle) {
+    long delayMillis = getEffectiveDelayMillisForAction(context, actionType, targetKey);
     return queuePendingChangeWithCustomDelay(
-        context, id, actionType, targetKey, targetValue, displayTitle, getDelayMillis(context));
+        context, id, actionType, targetKey, targetValue, displayTitle, delayMillis);
   }
 
   public static PendingChange queuePendingChangeWithCustomDelay(
@@ -3766,6 +3901,30 @@ public class SelfControlManager {
         setProtectedCompanionAppsDirect(context, compSet);
         success = true;
         break;
+
+      case ACTION_TYPE_SET_BASELINE_FLOOR:
+        try {
+          int floorMin = Integer.parseInt(change.targetValue);
+          setBaselineFloorMinutesDirect(context, floorMin);
+          success = true;
+        } catch (NumberFormatException e) {
+          Log.w(TAG, "Invalid baseline floor targetValue: " + change.targetValue, e);
+        }
+        break;
+
+      case ACTION_TYPE_SET_BASELINE_POLICIES:
+        try {
+          JSONArray array = new JSONArray(change.targetValue);
+          Set<String> set = new HashSet<>();
+          for (int i = 0; i < array.length(); i++) {
+            set.add(array.getString(i));
+          }
+          setBaselinePoliciesDirect(context, set);
+          success = true;
+        } catch (JSONException e) {
+          Log.w(TAG, "Invalid baseline policies targetValue: " + change.targetValue, e);
+        }
+        break;
     }
 
     if (success) {
@@ -3857,6 +4016,8 @@ public class SelfControlManager {
       root.put("version", 1);
       root.put(KEY_DELAY_MINUTES, getDelayMinutes(context));
       root.put(KEY_ALLOW_INSTANT_TIGHTENING, isInstantTighteningAllowed(context));
+      root.put(KEY_BASELINE_FLOOR_MINUTES, getBaselineFloorMinutes(context));
+      root.put(KEY_BASELINE_POLICIES, new JSONArray(getBaselinePolicies(context)));
       root.put(KEY_INSTALL_MODE, getInstallMode(context));
       root.put(KEY_UNLOCK_LEASE_MINUTES, getUnlockLeaseMinutes(context));
       root.put(KEY_SCHEDULE_ENABLED, isScheduleEnabled(context));
@@ -3962,6 +4123,15 @@ public class SelfControlManager {
       if (root.has(KEY_ALLOW_INSTANT_TIGHTENING)) {
         editor.putBoolean(
             KEY_ALLOW_INSTANT_TIGHTENING, root.optBoolean(KEY_ALLOW_INSTANT_TIGHTENING, true));
+      }
+      if (root.has(KEY_BASELINE_FLOOR_MINUTES)) {
+        editor.putInt(
+            KEY_BASELINE_FLOOR_MINUTES,
+            Math.max(0, root.optInt(KEY_BASELINE_FLOOR_MINUTES, DEFAULT_BASELINE_FLOOR_MINUTES)));
+      }
+      if (root.has(KEY_BASELINE_POLICIES)) {
+        editor.putStringSet(
+            KEY_BASELINE_POLICIES, jsonArrayToSet(root.optJSONArray(KEY_BASELINE_POLICIES)));
       }
       if (root.has(KEY_UNLOCK_LEASE_MINUTES)) {
         editor.putInt(

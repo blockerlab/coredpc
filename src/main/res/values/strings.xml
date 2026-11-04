@@ -1674,4 +1674,17 @@
     <string name="self_control_keyword_exempt_apps_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword scanner.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
     <string name="self_control_toast_mode_summary">Choose Diagnostic Masked, Discreet, or Silent mode</string>
 
+    <!-- Baseline Safety Vault -->
+    <string name="self_control_baseline_floor_title">Baseline Safety Delay Floor</string>
+    <string name="self_control_baseline_floor_summary">Irreducible %1$d-minute delay for baseline protections even if general delay is 0</string>
+    <string name="self_control_baseline_floor_info">Ensures essential baseline protections (such as Adult Filter Pack, SafeSearch, Locked Private DNS, and Lock Accessibility Guard) maintain an irreducible cooling-off period even when the general cooldown delay is set to 0 minutes for device troubleshooting.\n\nIncreasing this baseline floor takes effect immediately. Reducing it requires waiting out the current baseline floor or entering your Accountability Partner Passcode.</string>
+    <string name="self_control_baseline_floor_updated_toast">Baseline safety floor set to %1$d minutes</string>
+    <string name="self_control_pending_baseline_floor">Reduce Baseline Safety Floor to %1$d min</string>
+
+    <string name="self_control_baseline_policies_title">Designate Baseline Vault Policies</string>
+    <string name="self_control_baseline_policies_summary">%1$d policies protected by baseline safety floor</string>
+    <string name="self_control_baseline_policies_info">Select which policies are armored by the irreducible Baseline Safety Floor.\n\nEven if you reduce your general cooldown delay to 0 minutes for troubleshooting, policies in this vault will still require waiting out the baseline floor (or partner passcode unlock) before they can be disabled or relaxed.\n\nAdding policies to the vault takes effect immediately. Removing a policy requires waiting out the baseline floor.</string>
+    <string name="self_control_baseline_policies_updated_toast">Baseline vault policies updated (%1$d protected)</string>
+    <string name="self_control_pending_baseline_policies">Modify Baseline Vault Protected Policies</string>
+
 </resources>
