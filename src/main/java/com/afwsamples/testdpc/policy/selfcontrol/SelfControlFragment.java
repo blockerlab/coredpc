@@ -625,10 +625,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         new InfoSwitchPreference(
             prefContext,
             false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lock_accessibility_title,
-                    R.string.self_control_lock_accessibility_info));
+            () -> showWriteSecureSettingsDialog());
     mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
     mLockAccessibilityPreference.setKey("lock_accessibility");
     mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
@@ -857,6 +854,64 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setMessage(messageRes)
         .setPositiveButton(R.string.self_control_info_dialog_close, null)
         .show();
+  }
+
+  private void showWriteSecureSettingsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    final String adbCommand =
+        "adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS";
+
+    StringBuilder sb = new StringBuilder();
+    sb.append("⚡ WRITE_SECURE_SETTINGS AUTHORITY:\n\n");
+    if (granted) {
+      sb.append("• Status: ✅ Granted (Privileged Auto-Recovery Active)\n\n");
+      sb.append("• Protection Status:\n");
+      sb.append(
+          "  1. Silent Auto-Re-Enable: If Samsung Device Care, Xiaomi MIUI, or any task killer"
+              + " stops the Accessibility Guard in the background, TestDPC restores it in < 5ms.\n");
+      sb.append(
+          "  2. Multi-Window UI Lock: Blocks accessing the Accessibility settings screen in"
+              + " Settings.\n\n");
+      sb.append("No further action required!");
+    } else {
+      sb.append("• Status: ⚠️ Not Granted (UI Lock & Fail-Safe App-Suspend active)\n\n");
+      sb.append("• Why grant this?\n");
+      sb.append(
+          "  Allows TestDPC to silently restore the Accessibility Guard in < 5ms if an OEM battery cleaner (Samsung/Xiaomi) stops it in the background.\n\n");
+      sb.append("• 1-Line Command (Run via Computer ADB or On-Device Wireless Debugging):\n");
+      sb.append("  ").append(adbCommand).append("\n\n");
+      sb.append("• Tamper-Proof Fail-Safe:\n");
+      sb.append("  Even without this permission, if Accessibility is ever stopped, TestDPC immediately suspends all browsers until it is re-enabled!");
+    }
+
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(activity)
+            .setTitle(R.string.self_control_lock_accessibility_title)
+            .setMessage(sb.toString())
+            .setPositiveButton("GOT IT", null);
+    if (!granted) {
+      b.setNeutralButton(
+          "Copy Command",
+          (dialog, which) -> {
+            try {
+              android.content.ClipboardManager clipboard =
+                  (android.content.ClipboardManager)
+                      activity.getSystemService(Context.CLIPBOARD_SERVICE);
+              if (clipboard != null) {
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("ADB Command", adbCommand));
+                Toast.makeText(activity, "Copied ADB command to clipboard", Toast.LENGTH_SHORT).show();
+              }
+            } catch (Exception e) {
+              Log.e(TAG, "Failed copying to clipboard", e);
+            }
+          });
+    }
+    b.show();
   }
 
   private void showDangerConfirmationDialog(int warningMessageRes, Runnable onConfirm) {

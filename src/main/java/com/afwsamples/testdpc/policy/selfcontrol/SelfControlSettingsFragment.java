@@ -562,6 +562,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     dangerCategory.addPreference(mDisallowFactoryResetPreference);
 
     if (Util.isDeviceOwner(prefContext)) {
+      PreferenceCategory frpCategory = new PreferenceCategory(prefContext);
+      frpCategory.setTitle(R.string.self_control_frp_category);
+      screen.addPreference(frpCategory);
+
       mFrpPolicyPreference =
           new InfoPreference(
               prefContext,
@@ -585,7 +589,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                         .commit());
             return true;
           });
-      dangerCategory.addPreference(mFrpPolicyPreference);
+      frpCategory.addPreference(mFrpPolicyPreference);
     }
   }
 
