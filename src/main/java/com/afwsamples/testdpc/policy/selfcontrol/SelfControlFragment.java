@@ -1072,10 +1072,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if (!targeted.isEmpty()) items.add(targeted.size() + " Apps Restricted");
 
       if (items.isEmpty()) {
-        mInAppWebViewGuardPreference.setSummary("Disabled. Tap to configure in-app WebView protections.");
+        mInAppWebViewGuardPreference.setSummary(
+            "Disabled. Tap to protect in-app browsers across your apps (Reddit, news, social feeds).");
       } else {
         mInAppWebViewGuardPreference.setSummary(
-            "Active: " + TextUtils.join(", ", items) + ". Tap to manage.");
+            "Active: " + TextUtils.join(", ", items) + ". In-app browsers protected.");
       }
     }
     if (mLockDefaultAppsPreference != null) {
@@ -3726,9 +3727,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(activity);
 
     String[] options = {
-      (smartWebView ? "☑ " : "☐ ") + "Smart WebView Intercept (Route WebViews through DNS)",
-      (blockInApp ? "☑ " : "☐ ") + "Block In-App Custom Tabs (Force external browser)",
-      "📱 Configure Per-App WebView Blocklist (" + (targeted.isEmpty() ? "All apps" : targeted.size() + " apps") + ")"
+      (smartWebView ? "☑ " : "☐ ") + "Smart WebView Policy Injection (In-app browsers obey URLBlocklist)",
+      (blockInApp ? "☑ " : "☐ ") + "Block In-App Custom Tabs (Optional — Usually unnecessary with Smart Injection)",
+      "📱 Block WebView Per-App (" + (targeted.isEmpty() ? "All apps" : targeted.size() + " apps") + ")"
     };
 
     new AlertDialog.Builder(activity)
