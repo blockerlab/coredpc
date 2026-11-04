@@ -1362,7 +1362,7 @@
     <string name="self_control_smart_suspended_title">Smart Mode: New App Suspended</string>
     <string name="self_control_smart_suspended_body">%1$s (%2$s) was automatically suspended. Request an unsuspend in TestDPC to use it after your cooldown.</string>
 
-    <string name="self_control_apps_category">App Suspension &amp; Hiding</string>
+    <string name="self_control_apps_category">App Access &amp; Installation Management</string>
     <string name="self_control_manage_suspended_title">Manage Suspended Applications</string>
     <string name="self_control_manage_suspended_summary">%1$d application(s) currently suspended (Tap to suspend or unsuspend)</string>
     <string name="self_control_manage_suspended_info">Suspends apps at the OS level. Suspended apps remain visible in the launcher (grayed out) with their data intact, but cannot be launched until unsuspended after your cooldown delay.\n\n• Suspending an app is instant.\n• Unsuspending an app requires waiting out your cooldown delay.</string>
@@ -1485,7 +1485,7 @@
     <string name="self_control_browser_guide_summary">Tap to view supported browsers, extension compatibility, and protection layers</string>
 
     <!-- Network & Locked Private DNS -->
-    <string name="self_control_dns_category">Locked Private DNS (System &amp; WebView Filter)</string>
+    <string name="self_control_dns_category">Network, DNS &amp; VPN Security</string>
     <string name="self_control_dns_title">Enforced Private DNS Provider</string>
     <string name="self_control_dns_unlocked">Unlocked / Automatic</string>
     <string name="self_control_dns_info">Locks Android\'s Private DNS (DNS-over-TLS) at the OS level and enables DISALLOW_CONFIG_PRIVATE_DNS so it cannot be changed in Settings.\n\nBecause Private DNS operates at the OS network layer, it filters domains across ALL apps, browsers, and embedded Android WebViews simultaneously.\n\nUnlocking or changing to a different DNS provider requires waiting out your cooldown delay.</string>
@@ -1548,7 +1548,7 @@
     <string name="self_control_disallow_vpn_summary">Prevent third-party VPN apps from routing around your Locked Private DNS</string>
     <string name="self_control_disallow_vpn_info">Enforces UserManager.DISALLOW_CONFIG_VPN.\n\nWhy this matters: Third-party VPN apps create an encrypted tunnel interface (tun0) that sends DNS queries through the VPN\'s own servers, bypassing Android\'s Private DNS filter. Enabling this optional policy blocks VPN apps from starting a tunnel.</string>
 
-    <string name="self_control_screen_guard_category">In-App Shorts, Keywords &amp; Settings Section Guard (Optional)</string>
+    <string name="self_control_screen_guard_category">In-App Screen &amp; Content Guard (Optional)</string>
     <string name="self_control_accessibility_service_label">TestDPC Policy Guard</string>
     <string name="self_control_accessibility_service_description">Optional guard that blocks on-screen keywords, exits YouTube Shorts / Instagram Reels, and locks specific Android Settings sub-screens without blocking Wi-Fi or Bluetooth.</string>
     <string name="self_control_accessibility_status_title">Screen &amp; In-App Accessibility Guard</string>

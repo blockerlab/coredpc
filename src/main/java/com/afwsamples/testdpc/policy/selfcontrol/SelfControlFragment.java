@@ -306,10 +306,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     profileCategory.addPreference(mProtectionPresetPreference);
 
-    // 3. Installation Control (Andoff Mode)
-    PreferenceCategory installCategory = new PreferenceCategory(prefContext);
-    installCategory.setTitle(R.string.self_control_install_category);
-    screen.addPreference(installCategory);
+    // 3. App Access & Installation Management
+    PreferenceCategory appCategory = new PreferenceCategory(prefContext);
+    appCategory.setTitle(R.string.self_control_apps_category);
+    screen.addPreference(appCategory);
 
     mInstallModePreference =
         new InfoPreference(
@@ -326,12 +326,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showInstallModeDialog();
           return true;
         });
-    installCategory.addPreference(mInstallModePreference);
-
-    // 4. App Blocking (Suspend & Hide with Delay + Apply)
-    PreferenceCategory appCategory = new PreferenceCategory(prefContext);
-    appCategory.setTitle(R.string.self_control_apps_category);
-    screen.addPreference(appCategory);
+    appCategory.addPreference(mInstallModePreference);
 
     mManageSuspendedAppsPreference =
         new InfoPreference(
@@ -583,7 +578,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     // 5. Network, DNS & VPN Security
     PreferenceCategory dnsCategory = new PreferenceCategory(prefContext);
-    dnsCategory.setTitle("Network, DNS & VPN Security");
+    dnsCategory.setTitle(R.string.self_control_dns_category);
     screen.addPreference(dnsCategory);
 
     mPrivateDnsPreference =

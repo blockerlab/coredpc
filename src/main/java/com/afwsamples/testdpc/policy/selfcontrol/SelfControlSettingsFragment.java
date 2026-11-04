@@ -63,6 +63,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
 
   private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 120, 180, 1440};
+  private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
 
   private DevicePolicyManager mDpm;
   private UserManager mUserManager;
@@ -71,6 +72,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private InfoPreference mManagementStatusPreference;
   private InfoPreference mDelayPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
+  private InfoPreference mLeasePreference;
   private InfoPreference mBatteryShieldPreference;
 
   private InfoPreference mGoogleDriveLinkPreference;
@@ -255,6 +257,22 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return false;
         });
     delayCategory.addPreference(mInstantTighteningPreference);
+
+    mLeasePreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_lease_title, R.string.self_control_lease_info));
+    mLeasePreference.setTitle(R.string.self_control_lease_title);
+    mLeasePreference.setKey("lease");
+    mLeasePreference.setOnPreferenceClickListener(
+        pref -> {
+          showLeaseSelectionDialog();
+          return true;
+        });
+    delayCategory.addPreference(mLeasePreference);
 
     // 2. Cloud Backup & Auto-Sync
     PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
@@ -508,6 +526,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       mInstantTighteningPreference.setChecked(
           SelfControlManager.isInstantTighteningAllowed(context));
     }
+    if (mLeasePreference != null) {
+      int leaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
+      mLeasePreference.setSummary(
+          leaseMin == 0
+              ? getString(R.string.self_control_lease_unlimited)
+              : getString(R.string.self_control_lease_minutes_format, leaseMin));
+    }
     if (mBatteryShieldPreference != null) {
       boolean ignoring = SelfControlManager.isIgnoringBatteryOptimizations(context);
       mBatteryShieldPreference.setSummary(
@@ -751,6 +776,63 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           String.valueOf(newMinutes),
           title);
     }
+  }
+
+  private void showLeaseSelectionDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String[] options = new String[PRESET_LEASE_MINUTES.length];
+    for (int i = 0; i < PRESET_LEASE_MINUTES.length; i++) {
+      int min = PRESET_LEASE_MINUTES[i];
+      options[i] =
+          min == 0
+              ? getString(R.string.self_control_lease_unlimited)
+              : getString(R.string.self_control_lease_minutes_format, min);
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_lease_title)
+        .setItems(
+            options,
+            (dialog, which) -> requestSetLeaseMinutes(PRESET_LEASE_MINUTES[which]))
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void requestSetLeaseMinutes(int newLeaseMin) {
+    Context context = getActivity();
+    int currentLeaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
+    if (newLeaseMin == currentLeaseMin) {
+      SelfControlManager.removePendingChange(
+          context, SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES);
+      refreshUi();
+      return;
+    }
+
+    boolean isTightening =
+        newLeaseMin > 0 && (currentLeaseMin == 0 || newLeaseMin < currentLeaseMin);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin = SelfControlManager.getDelayMinutes(context);
+
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setUnlockLeaseMinutesDirect(context, newLeaseMin);
+    } else {
+      String label =
+          newLeaseMin == 0
+              ? getString(R.string.self_control_lease_unlimited)
+              : newLeaseMin + "m";
+      SelfControlManager.queuePendingChange(
+          context,
+          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
+          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
+          "",
+          String.valueOf(newLeaseMin),
+          getString(R.string.self_control_pending_lease_title, label));
+      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+    refreshUi();
   }
 
   private void queueBreakGlassEmergencyReset() {

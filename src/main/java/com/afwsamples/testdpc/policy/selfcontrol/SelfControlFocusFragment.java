@@ -85,13 +85,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private PreferenceCategory mRoutinesCategory;
   private SelfControlFragment.InfoPreference mNamedSchedulesPreference;
   private SelfControlFragment.InfoPreference mDailyQuotasPreference;
-  private SelfControlFragment.InfoPreference mLeasePreference;
-
-  private PreferenceCategory mAccountabilityCategory;
-  private SelfControlFragment.InfoPreference mCooldownDelayPref;
-  private SelfControlFragment.InfoPreference mPartnerPasscodePref;
-
-  private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 240, 480};
 
   @Override
   public boolean isAvailable(Context context) {
@@ -139,7 +132,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     mConfigPanicAppsPref.setTitle("Configure Lockdown Target Apps");
     mConfigPanicAppsPref.setOnPreferenceClickListener(
         pref -> {
-          showPanicAppsPickerDialog();
+          showPanicAppsConfigDialog();
           return true;
         });
     mPanicCategory.addPreference(mConfigPanicAppsPref);
@@ -179,7 +172,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     mConfigKioskAppsPref.setTitle("Configure Allowed Essential Apps");
     mConfigKioskAppsPref.setOnPreferenceClickListener(
         pref -> {
-          showKioskAllowedAppsDialog();
+          showKioskAppsConfigDialog();
           return true;
         });
     mKioskCategory.addPreference(mConfigKioskAppsPref);
@@ -224,76 +217,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mRoutinesCategory.addPreference(mDailyQuotasPreference);
 
-    mLeasePreference =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    getString(R.string.self_control_lease_title),
-                    getString(R.string.self_control_lease_info)));
-    mLeasePreference.setTitle(R.string.self_control_lease_title);
-    mLeasePreference.setKey("lease");
-    mLeasePreference.setOnPreferenceClickListener(
-        pref -> {
-          showLeaseSelectionDialog();
-          return true;
-        });
-    mRoutinesCategory.addPreference(mLeasePreference);
-
-    // 4. Accountability & Early Exit Safety
-    mAccountabilityCategory = new PreferenceCategory(prefContext);
-    mAccountabilityCategory.setKey("accountability_category");
-    mAccountabilityCategory.setTitle("🛡️ Accountability & Protection");
-    screen.addPreference(mAccountabilityCategory);
-
-    mCooldownDelayPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Cooldown Delay Protection",
-                    "Sets the mandatory cooling-off waiting period required to exit or shorten an active lockdown session early.\n\nIncreasing this delay can take effect immediately; reducing it requires waiting out your current delay.\n\nTap to configure in Settings."));
-    mCooldownDelayPref.setKey("cooldown_delay_pref");
-    mCooldownDelayPref.setTitle("Emergency Cooldown Delay");
-    mCooldownDelayPref.setOnPreferenceClickListener(
-        pref -> {
-          openSettingsFragment();
-          return true;
-        });
-    mAccountabilityCategory.addPreference(mCooldownDelayPref);
-
-    mPartnerPasscodePref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Accountability Partner Passcode",
-                    "A secondary authorization PIN that can instantly unlock an active lockdown or kiosk session without waiting out the cooldown timer.\n\nShare this passcode with an accountability partner or family member.\n\nTap to configure in Settings."));
-    mPartnerPasscodePref.setKey("partner_passcode_pref");
-    mPartnerPasscodePref.setTitle("Accountability Partner Passcode");
-    mPartnerPasscodePref.setOnPreferenceClickListener(
-        pref -> {
-          openSettingsFragment();
-          return true;
-        });
-    mAccountabilityCategory.addPreference(mPartnerPasscodePref);
-
     refreshAllUi();
-  }
-
-  private void openSettingsFragment() {
-    Activity activity = getActivity();
-    if (activity != null && !activity.isFinishing()) {
-      activity
-          .getFragmentManager()
-          .beginTransaction()
-          .addToBackStack(SelfControlSettingsFragment.FRAGMENT_TAG)
-          .replace(R.id.container, new SelfControlSettingsFragment())
-          .commit();
-    }
   }
 
   private void showInfoDialog(String title, String message) {
@@ -339,36 +263,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     mConfigKioskAppsPref.setSummary(
         kioskTargets.size()
             + " essential tools permitted in Kiosk mode. (Auto-Detect available inside)");
-
-    // Cooldown Delay
-    int delayMin = SelfControlManager.getDelayMinutes(context);
-    if (delayMin > 0) {
-      mCooldownDelayPref.setSummary(
-          "Configured: "
-              + SelfControlManager.formatDuration(TimeUnit.MINUTES.toMillis(delayMin))
-              + " delay required for early unlock. (Tap to manage in Settings)");
-    } else {
-      mCooldownDelayPref.setSummary(
-          "No delay configured (15m safety cooldown applies). Tap to configure in Settings.");
-    }
-
-    // Partner Passcode
-    if (SelfControlManager.hasPartnerPasscode(context)) {
-      mPartnerPasscodePref.setSummary(
-          "Configured and armed. Partner can unlock instantly anytime. (Tap to manage in Settings)");
-    } else {
-      mPartnerPasscodePref.setSummary(
-          "Not configured. Tap to set partner passcode in Settings.");
-    }
-
-    // Leases & Routines
-    if (mLeasePreference != null) {
-      int leaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
-      mLeasePreference.setSummary(
-          leaseMin == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : getString(R.string.self_control_lease_minutes_format, leaseMin));
-    }
 
     if (mNamedSchedulesPreference != null) {
       List<SelfControlManager.NamedSchedule> namedSchedules =
@@ -786,6 +680,31 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         .show();
   }
 
+  private void showPanicAppsConfigDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    Set<String> current = SelfControlManager.getPanicLockPackages(activity);
+    String[] options = {
+      "⚡ Auto-Detect Distraction Apps (Recommended)\n   Scans for games, social media, video, and catalog browsers",
+      "Manual Checklist Selection… (" + current.size() + " apps currently designated)"
+    };
+    new AlertDialog.Builder(activity)
+        .setTitle("Lockdown Target Apps")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                runAutoDetectDistractions();
+              } else {
+                showPanicAppsPickerDialog();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
   private void showPanicAppsPickerDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -843,6 +762,31 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   }
 
   // --- Kiosk Mode Dialogs ---
+
+  private void showKioskAppsConfigDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    Set<String> current = SelfControlManager.getKioskAllowedPackages(activity);
+    String[] options = {
+      "⚡ Auto-Detect Essential Tools (Recommended)\n   Includes Phone dialer, SMS, Clock/Alarm, Calculator, Camera, and Maps",
+      "Manual Checklist Selection… (" + current.size() + " tools currently permitted)"
+    };
+    new AlertDialog.Builder(activity)
+        .setTitle("Allowed Essential Apps")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                runAutoDetectEssentials();
+              } else {
+                showKioskAllowedAppsDialog();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
 
   private void showKioskAllowedAppsDialog() {
     Activity activity = getActivity();
@@ -1428,63 +1372,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
           "",
           json,
           getString(R.string.self_control_pending_daily_quotas));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
-    }
-    refreshAllUi();
-  }
-
-  private void showLeaseSelectionDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    String[] options = new String[PRESET_LEASE_MINUTES.length];
-    for (int i = 0; i < PRESET_LEASE_MINUTES.length; i++) {
-      int min = PRESET_LEASE_MINUTES[i];
-      options[i] =
-          min == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : getString(R.string.self_control_lease_minutes_format, min);
-    }
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_lease_title)
-        .setItems(
-            options,
-            (dialog, which) -> requestSetLeaseMinutes(PRESET_LEASE_MINUTES[which]))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void requestSetLeaseMinutes(int newLeaseMin) {
-    Context context = getActivity();
-    int currentLeaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
-    if (newLeaseMin == currentLeaseMin) {
-      SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES);
-      refreshAllUi();
-      return;
-    }
-
-    boolean isTightening =
-        newLeaseMin > 0 && (currentLeaseMin == 0 || newLeaseMin < currentLeaseMin);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
-
-    if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setUnlockLeaseMinutesDirect(context, newLeaseMin);
-    } else {
-      String label =
-          newLeaseMin == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : newLeaseMin + "m";
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
-          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
-          "",
-          String.valueOf(newLeaseMin),
-          getString(R.string.self_control_pending_lease_title, label));
       Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
