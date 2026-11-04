@@ -73,6 +73,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
           Context appContext = getApplicationContext();
           SelfControlManager.reconcileSmartInstallPackages(appContext);
           SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+          SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
           updateForegroundGuardState();
           mHeartbeatHandler.postDelayed(this, RECONCILE_INTERVAL_MS);
         }
@@ -88,6 +89,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     registerAccessibilitySettingObserver();
     registerWifiNetworkCallback();
     SelfControlManager.applyBrowserAndWebViewPolicies(this);
+    SelfControlManager.reconcileAccessibilityTamperGuard(this);
     if (SelfControlManager.isCaptivePortalAssistActive(this)) {
       SelfControlManager.finishCaptivePortalAssist(this, "Service start");
     }

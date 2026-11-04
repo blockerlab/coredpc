@@ -40,6 +40,7 @@ public class BootReceiver extends BroadcastReceiver {
       SelfControlManager.reconcileSmartInstallPackages(context);
       SelfControlManager.scheduleNextExactReconcileAlarm(context);
       SelfControlManager.applyBrowserAndWebViewPolicies(context);
+      SelfControlManager.reconcileAccessibilityTamperGuard(context);
       if (SelfControlManager.isCaptivePortalAssistActive(context)) {
         SelfControlManager.finishCaptivePortalAssist(context, "System reboot");
       }

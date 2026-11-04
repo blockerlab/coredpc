@@ -77,7 +77,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     SelfControlManager.BASELINE_POLICY_SHORTS_REELS,
     SelfControlManager.BASELINE_POLICY_YOUTUBE_RESTRICT,
     SelfControlManager.BASELINE_POLICY_TELEGRAM_SHIELD,
-    SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES
+    SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES,
+    SelfControlManager.BASELINE_POLICY_DATE_TIME
   };
 
   private static final String[] BASELINE_POLICY_LABELS = {
@@ -88,7 +89,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     "Block Short-Form Video (Reels / Shorts / TikTok)",
     "Strict Safe YouTube Restricted Mode",
     "Telegram Content Guard (NSFW & Global Search)",
-    "Disallow Installing from Unknown Sources (APKs)"
+    "Disallow Installing from Unknown Sources (APKs)",
+    "Disallow Date & Time Changes (Anti-Clock-Rollback)"
   };
 
   private DevicePolicyManager mDpm;
@@ -1216,11 +1218,40 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     sb.append("\n5. Accessibility Screen Guard:\n");
     sb.append("   " + (SelfControlManager.isAccessibilityGuardServiceEnabled(activity) ? "✅ Active & Protecting" : "⚠️ Disabled in Android Settings"));
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Management Authority & Privileges")
-        .setMessage(sb.toString())
-        .setPositiveButton(android.R.string.ok, null)
-        .show();
+    final String adbDoCommand =
+        "dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver";
+
+    if (!isDO) {
+      sb.append("\n\n⚠️ Full hardware bypass protection (Safe Boot block, App Suspension, Anti-Tamper Clock Lock, Tamper-proof Uninstall) requires Device Owner.\n\n");
+      sb.append("To elevate via PC (on a fresh device with no accounts):\n");
+      sb.append("adb shell ").append(adbDoCommand);
+    }
+
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(activity)
+            .setTitle("Management Authority & Privileges")
+            .setMessage(sb.toString())
+            .setPositiveButton(android.R.string.ok, null);
+    if (!isDO) {
+      b.setNeutralButton(
+          "Copy ADB DO Command",
+          (dialog, which) -> {
+            try {
+              android.content.ClipboardManager clipboard =
+                  (android.content.ClipboardManager)
+                      activity.getSystemService(Context.CLIPBOARD_SERVICE);
+              android.content.ClipData clip =
+                  android.content.ClipData.newPlainText("ADB DO Command", "adb shell " + adbDoCommand);
+              if (clipboard != null) {
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(activity, "ADB DO command copied to clipboard!", Toast.LENGTH_SHORT).show();
+              }
+            } catch (Exception e) {
+              Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
+            }
+          });
+    }
+    b.show();
   }
 
   private void showUsageAccessInfoDialog() {
@@ -1271,8 +1302,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
     boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(activity);
-    String adbCommand =
+    final String adbSingleCommand =
         "adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS";
+    final String adbAllInOneCommand =
+        "adb shell \"dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver && pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS && appops set com.afwsamples.testdpc GET_USAGE_STATS allow\"";
+
     StringBuilder sb = new StringBuilder();
     sb.append("⚡ WRITE_SECURE_SETTINGS AUTHORITY:\n\n");
     if (granted) {
@@ -1292,10 +1326,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       sb.append(
           "  By default, Android prevents apps (even Device Owners) from silently turning on"
               + " Accessibility Services in the background to protect user privacy.\n\n");
-      sb.append("• How to grant it (1-line PC command):\n");
-      sb.append("  Connect your phone to your PC with USB debugging enabled, and run:\n\n");
-      sb.append("  ").append(adbCommand).append("\n\n");
-      sb.append("• Tap 'Copy ADB Command' below to copy this command.");
+      sb.append("• Option A: Grant Permission Only (if already Device Owner):\n");
+      sb.append("  ").append(adbSingleCommand).append("\n\n");
+      sb.append("• Option B: All-In-One Provisioning (DO + Secure Settings + Usage Access):\n");
+      sb.append("  ").append(adbAllInOneCommand).append("\n\n");
+      sb.append("Tap 'Copy Command' below to copy either command to your clipboard.");
     }
 
     AlertDialog.Builder b =
@@ -1305,23 +1340,38 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             .setPositiveButton(android.R.string.ok, null);
     if (!granted) {
       b.setNeutralButton(
-          "Copy ADB Command",
+          "Copy Command",
           (dialog, which) -> {
-            try {
-              android.content.ClipboardManager clipboard =
-                  (android.content.ClipboardManager)
-                      activity.getSystemService(Context.CLIPBOARD_SERVICE);
-              android.content.ClipData clip =
-                  android.content.ClipData.newPlainText("ADB Command", adbCommand);
-              if (clipboard != null) {
-                clipboard.setPrimaryClip(clip);
-                Toast.makeText(
-                        activity, "ADB command copied to clipboard!", Toast.LENGTH_SHORT)
-                    .show();
-              }
-            } catch (Exception e) {
-              Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
-            }
+            String[] copyOptions = {
+              "Copy Single Permission Command",
+              "Copy All-In-One Chained Setup (DO + Permissions)"
+            };
+            new AlertDialog.Builder(activity)
+                .setTitle("Select Command to Copy")
+                .setItems(
+                    copyOptions,
+                    (dlg, idx) -> {
+                      String toCopy = (idx == 0) ? adbSingleCommand : adbAllInOneCommand;
+                      try {
+                        android.content.ClipboardManager clipboard =
+                            (android.content.ClipboardManager)
+                                activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        android.content.ClipData clip =
+                            android.content.ClipData.newPlainText("ADB Command", toCopy);
+                        if (clipboard != null) {
+                          clipboard.setPrimaryClip(clip);
+                          Toast.makeText(
+                                  activity,
+                                  "Copied: " + copyOptions[idx],
+                                  Toast.LENGTH_SHORT)
+                              .show();
+                        }
+                      } catch (Exception e) {
+                        Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
+                      }
+                    })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
           });
     }
     b.show();

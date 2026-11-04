@@ -201,6 +201,7 @@ public class SelfControlManager {
   public static final String BASELINE_POLICY_SHORTS_REELS = "baseline_shorts_reels";
   public static final String BASELINE_POLICY_UNKNOWN_SOURCES = "baseline_unknown_sources";
   public static final String BASELINE_POLICY_TELEGRAM_SHIELD = "baseline_telegram_shield";
+  public static final String BASELINE_POLICY_DATE_TIME = "baseline_date_time";
 
   public static final int TOAST_MODE_CHECK_LOGS = 0;
   public static final int TOAST_MODE_CUSTOM = 1;
@@ -500,6 +501,7 @@ public class SelfControlManager {
     defaults.add(BASELINE_POLICY_SAFESEARCH);
     defaults.add(BASELINE_POLICY_PRIVATE_DNS);
     defaults.add(BASELINE_POLICY_LOCK_ACCESSIBILITY);
+    defaults.add(BASELINE_POLICY_DATE_TIME);
     return defaults;
   }
 
@@ -556,6 +558,8 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_USER_RESTRICTION:
         if (UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES.equals(targetKey)) {
           return BASELINE_POLICY_UNKNOWN_SOURCES;
+        } else if (UserManager.DISALLOW_CONFIG_DATE_TIME.equals(targetKey)) {
+          return BASELINE_POLICY_DATE_TIME;
         }
         return null;
 

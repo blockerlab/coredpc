@@ -931,6 +931,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           break;
         default:
           ytSummary = "Off (Unrestricted)";
+          if (!TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(context))) {
+            ytSummary += " — Upstream DNS may enforce";
+          }
           break;
       }
       mYouTubeRestrictedPreference.setSummary(ytSummary);
@@ -2425,8 +2428,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     int currentMode = SelfControlManager.getYouTubeRestrictedMode(activity);
+    boolean dnsEnforced = !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
     String[] options = {
-      "Off (Standard unrestricted YouTube)",
+      "Off (Standard unrestricted YouTube"
+          + (dnsEnforced ? " — Note: Upstream DNS may still restrict)" : ")"),
       "Moderate (Filters mature content & flagged videos)",
       "Strict (Highest enterprise restriction mode)"
     };
