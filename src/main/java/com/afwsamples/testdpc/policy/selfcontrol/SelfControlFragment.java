@@ -1878,9 +1878,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context context = getActivity();
     int delayMin = SelfControlManager.getDelayMinutes(context);
     String currentMode = SelfControlManager.getBrowserDohMode(context);
-    boolean isRelaxing = "off".equalsIgnoreCase(mode) && !"off".equalsIgnoreCase(currentMode);
+    String currentTemplate = SelfControlManager.getBrowserDohTemplate(context);
+    boolean wasOff = "off".equalsIgnoreCase(currentMode) || TextUtils.isEmpty(currentTemplate);
+    boolean isTightening = wasOff && !"off".equalsIgnoreCase(mode) && !TextUtils.isEmpty(template);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
 
-    if (delayMin == 0 || !isRelaxing) {
+    if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBrowserDohDirect(context, mode, template);
       Toast.makeText(context, "Chromium DNS-over-HTTPS updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
@@ -1889,7 +1892,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         JSONObject obj = new JSONObject();
         obj.put("mode", mode);
         obj.put("template", template);
-        String title = "Disable / Relax Chromium DNS-over-HTTPS";
+        String title = "Update / Change Chromium DNS-over-HTTPS";
         SelfControlManager.queuePendingChange(
             context,
             SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH,
@@ -2088,27 +2091,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    int currentTier = getDnsFilteringTier(currentHost);
-    int targetTier = getDnsFilteringTier(newHost);
+    // Anti-Circumvention Rule:
+    // Different DNS resolvers enforce different blocklists and filtering categories.
+    // Hopping between DNS servers can be exploited to access content blocked by one resolver
+    // but allowed by another. Therefore, changing from ANY currently locked DNS server to
+    // ANY other server strictly requires waiting out the Cooldown Delay.
+    //
+    // The ONLY instant tightening permitted is initial activation of a verified
+    // content-filtering resolver when Private DNS was previously completely unlocked ("").
+    boolean wasUnlocked = TextUtils.isEmpty(currentHost);
+    boolean isTargetVerifiedFilter =
+        "family-filter-dns.cleanbrowsing.org".equalsIgnoreCase(newHost)
+            || "family.adguard-dns.com".equalsIgnoreCase(newHost)
+            || "adult-filter-dns.cleanbrowsing.org".equalsIgnoreCase(newHost)
+            || "family.cloudflare-dns.com".equalsIgnoreCase(newHost)
+            || "family.dns.mullvad.net".equalsIgnoreCase(newHost)
+            || "family.freedns.controld.com".equalsIgnoreCase(newHost);
 
-    // Tightening criteria:
-    // 1. Moving to a strictly higher tier (targetTier > currentTier) is tightening:
-    //    - Moving from Unlocked/Off/Auto/Custom (0..3) to Adult (4) or Family (5) is tightening!
-    //    - Moving from Adult (4) to Family (5) adds YouTube restriction -> tightening!
-    //    - Moving from Off (1) to Auto (2) adds opportunistic DoT -> transport tightening!
-    // 2. Switching between providers within the same verified filter tier (4 or 5):
-    //    - e.g. CleanBrowsing Family (5) <-> AdGuard Family (5) -> allowed lateral switch!
-    //    - e.g. Cloudflare Family (4) <-> Mullvad Family (4) -> allowed lateral switch!
-    // 3. Moving to a LOWER tier (targetTier < currentTier) is strictly RELAXATION:
-    //    - Moving from Family (5) to Adult (4) unblocks YouTube -> RELAXATION (cooldown required)!
-    //    - Moving from Family (5) or Adult (4) to Custom (3) moves from a verified adult filter to an unverified DNS (which could be dns.google) -> RELAXATION (cooldown required)!
-    //    - Moving to Auto (2), Off (1), or Unlocked (0) -> RELAXATION (cooldown required)!
-    // 4. Moving from Unlocked (0) to Off (1), Auto (2), or Custom (3):
-    //    - Could overwrite native Settings DNS without enforcing a verified filter -> requires cooldown if delay > 0!
-    // 5. Moving from Custom (3) to Custom (3) (editing custom host):
-    //    - Could be replacing an adult-filtered custom host with an unfiltered host -> requires cooldown if delay > 0!
-    boolean isTightening = (targetTier > currentTier && !(currentTier == 0 && targetTier <= 3))
-        || (targetTier == currentTier && currentTier >= 4);
+    boolean isTightening = wasUnlocked && isTargetVerifiedFilter;
 
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
     int delayMin =
