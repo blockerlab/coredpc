@@ -222,6 +222,17 @@ public class PendingChangeTest {
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_DATE_TIME);
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_SAFE_BOOT);
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS);
 
     assertThat(
             SelfControlManager.getBaselinePolicyKeyForAction(

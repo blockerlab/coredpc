@@ -3498,14 +3498,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private void handleBlockUnmanagedBrowsersToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBlockUnmanagedBrowsersDirect(context, enable);
       Toast.makeText(
               context,
               enable
-                  ? "Unmanaged & proxy browsers auto-suspended"
+                  ? "Unmanaged browsers auto-suspended"
                   : "Unmanaged browsers unblocked",
               Toast.LENGTH_SHORT)
           .show();

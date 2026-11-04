@@ -210,6 +210,7 @@ public class SelfControlManager {
   public static final String BASELINE_POLICY_TELEGRAM_SHIELD = "baseline_telegram_shield";
   public static final String BASELINE_POLICY_DATE_TIME = "baseline_date_time";
   public static final String BASELINE_POLICY_SAFE_BOOT = "baseline_safe_boot";
+  public static final String BASELINE_POLICY_UNMANAGED_BROWSERS = "baseline_unmanaged_browsers";
 
   public static final int TOAST_MODE_CHECK_LOGS = 0;
   public static final int TOAST_MODE_CUSTOM = 1;
@@ -514,6 +515,7 @@ public class SelfControlManager {
     defaults.add(BASELINE_POLICY_LOCK_ACCESSIBILITY);
     defaults.add(BASELINE_POLICY_DATE_TIME);
     defaults.add(BASELINE_POLICY_SAFE_BOOT);
+    defaults.add(BASELINE_POLICY_UNMANAGED_BROWSERS);
     return defaults;
   }
 
@@ -581,6 +583,10 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH:
       case ACTION_TYPE_SET_TELEGRAM_WHITELIST:
         return BASELINE_POLICY_TELEGRAM_SHIELD;
+
+      case ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS:
+      case ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS:
+        return BASELINE_POLICY_UNMANAGED_BROWSERS;
 
       case ACTION_TYPE_SET_BASELINE_FLOOR:
       case ACTION_TYPE_SET_BASELINE_POLICIES:

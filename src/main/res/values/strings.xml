@@ -1586,13 +1586,13 @@
     <string name="self_control_settings_sections_info">Instead of locking the entire Android Settings app (which would block Wi-Fi, Bluetooth, and Sound), this lets you block only specific sub-screens inside Settings (e.g. \"Device admin apps\", \"Developer options\", \"Reset options\") when the Screen Accessibility Guard is active.\n\nRemoving a blocked Settings section requires waiting out your cooldown delay.</string>
     <string name="self_control_pending_settings_sections">Update Blocked Android Settings Sections</string>
 
-    <string name="self_control_builtin_pack_title">Built-in Adult, Web Proxy &amp; Keyword Pack (22,300+ Rules Compressed)</string>
-    <string name="self_control_builtin_pack_summary">Blocks adult sites, web proxies, subdomains, performer names &amp; high-yield roots in O(1) time</string>
-    <string name="self_control_builtin_pack_info">Enforces the unified pack of 22,300+ adult domains, web-proxy/VPN bypass sites, specific subdomains, performer names, and high-yield substrings in ~0.1ms per screen:\n\n1. High-Yield Substring Compression (139 Zero-False-Positive Roots): Automatically catches any old or brand-new adult or web-proxy domain/word containing unambiguous roots.\n2. Dead-TLD &amp; Rotating-Subdomain Pruning: Collapses 4,410 auto-generated 4-letter proxy subdomains into their 200 root domains and removes 720+ defunct Freenom domains.\n3. Exact Subdomain Preservation &amp; Disguised Roots: Blocks specific adult/proxy subdomains on shared platforms (*.tumblr.com, *.blogspot.*, *.herokuapp.com) without blocking the parent platform.\n4. Performer Names, Studio Brands &amp; Proxy Search Phrases: Blocks performer names and proxy search terms across browsers, Telegram, and search bars.</string>
+    <string name="self_control_builtin_pack_title">Built-in Adult &amp; Keyword Pack (22,300+ Rules Compressed)</string>
+    <string name="self_control_builtin_pack_summary">Blocks adult sites, unmanaged gateways, subdomains, performer names &amp; high-yield roots in O(1) time</string>
+    <string name="self_control_builtin_pack_info">Enforces the unified pack of 22,300+ adult domains, unmanaged gateways, specific subdomains, performer names, and high-yield substrings in ~0.1ms per screen:\n\n1. High-Yield Substring Compression (139 Zero-False-Positive Roots): Automatically catches any old or brand-new adult or unmanaged domain/word containing unambiguous roots.\n2. Dead-TLD &amp; Rotating-Subdomain Pruning: Collapses 4,410 auto-generated 4-letter subdomains into their 200 root domains and removes 720+ defunct Freenom domains.\n3. Exact Subdomain Preservation &amp; Disguised Roots: Blocks specific adult subdomains on shared platforms (*.tumblr.com, *.blogspot.*, *.herokuapp.com) without blocking the parent platform.\n4. Performer Names &amp; Studio Brands: Blocks performer names and restricted search phrases across browsers, Telegram, and search bars.</string>
     <string name="self_control_pending_disable_builtin_pack">Disable Built-in Adult Domain &amp; Keyword Pack</string>
 
     <string name="self_control_pack_customize_title">Customize Built-in Pack Sub-Categories</string>
-    <string name="self_control_pack_customize_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Proxies &amp; Cloud Browsers (now.gg, croxyproxy, etc.)\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers (sotwe, imginn, urlebird, etc.)\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
+    <string name="self_control_pack_customize_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Gateways &amp; Cloud Viewers\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
     <string name="self_control_pending_pack_categories">Disable Built-in Pack Sub-Categories</string>
 
     <string name="self_control_pack_exceptions_title">Allowed Exceptions (Override Built-in Pack)</string>
@@ -1626,14 +1626,14 @@
     <string name="self_control_blocked_logs_empty">No blocked activities recorded yet.</string>
     <string name="self_control_blocked_logs_info">Maintains a persistent on-device audit log of screens, keywords, websites, and apps intercepted by the Screen Accessibility Guard.\n\nTap to review the exact application package, timestamp, and rule that was triggered to audit your focus sessions or troubleshoot false positives.</string>
 
-    <string name="self_control_block_unmanaged_browsers_title">Auto-Block Unmanaged &amp; Proxy Browsers</string>
-    <string name="self_control_block_unmanaged_browsers_summary">Suspends browsers that ignore Chromium URLBlocklist or have built-in VPN/Tor proxies (Firefox, Tor, Opera Mini, DuckDuckGo, etc.)</string>
-    <string name="self_control_block_unmanaged_browsers_info">Non-Chromium browsers (such as Firefox, Tor Browser, DuckDuckGo) and proxy browsers (Opera Mini, Aloha, Puffin, UC Browser) ignore Android\'s managed URLBlocklist and ForceGoogleSafeSearch policies.\n\nWhen enabled, TestDPC automatically suspends all unmanaged browsers on the device—while still allowing you to explicitly enable any specific browser later in \"Allowed Unmanaged Browsers (Exceptions)\".</string>
-    <string name="self_control_pending_disable_unmanaged_browsers">Disable Unmanaged &amp; Proxy Browser Blocker</string>
+    <string name="self_control_block_unmanaged_browsers_title">Auto-Block Unmanaged Browsers</string>
+    <string name="self_control_block_unmanaged_browsers_summary">Automatically suspends installed browsers that do not support managed enterprise policies</string>
+    <string name="self_control_block_unmanaged_browsers_info">Browsers without enterprise administration support do not enforce managed URL blocklists or search filtering.\n\nWhen enabled, TestDPC automatically suspends unmanaged browsers detected on the device—while still allowing you to designate specific exceptions in \"Allowed Browser Exceptions\".</string>
+    <string name="self_control_pending_disable_unmanaged_browsers">Disable Unmanaged Browser Blocker</string>
 
-    <string name="self_control_allowed_browsers_title">Allowed Unmanaged Browsers (Exceptions)</string>
-    <string name="self_control_allowed_browsers_info">Want to allow a specific non-Chromium browser (such as Firefox or DuckDuckGo) even while Auto-Block Unmanaged Browsers is on? Select it here.\n\n• Unchecking a browser (re-blocking it) is instant.\n• Checking a browser to allow it requires waiting out your cooldown delay (if delay &gt; 0).</string>
-    <string name="self_control_pending_allowed_browsers">Allow Unmanaged Browser Exception</string>
+    <string name="self_control_allowed_browsers_title">Allowed Browser Exceptions</string>
+    <string name="self_control_allowed_browsers_info">Designate specific browsers permitted to run even when Auto-Block Unmanaged Browsers is enabled.\n\n• Removing a browser exception (re-blocking it) is instant.\n• Adding a browser exception requires waiting out your cooldown delay.</string>
+    <string name="self_control_pending_allowed_browsers">Allow Browser Exception</string>
 
     <string name="self_control_named_schedules_title">Scheduled Routines (Bedtime, Work, Study)</string>
     <string name="self_control_named_schedules_info">Create multiple independent schedules with Day-of-Week selection (e.g. \"🌙 Nightly Bedtime Routine 22:00–07:00\" or \"💼 Work Focus 09:00–17:00 Mon-Fri\"), each with its own list of apps to suspend.\n\nAdding a schedule is instant; deleting or disabling an existing schedule requires waiting out your cooldown delay.</string>
@@ -1662,10 +1662,10 @@
     <string name="self_control_named_schedules_summary">Manage recurring focus windows with day-of-week &amp; auto-detection</string>
     <string name="self_control_daily_quotas_summary">Auto-suspend distracting apps after X minutes of usage per day</string>
     <string name="self_control_allowed_browsers_summary">None explicitly allowed (Tap to allow specific browsers)</string>
-    <string name="self_control_pending_unmanaged_browsers">%1$s Auto-Block Unmanaged &amp; Proxy Browsers</string>
+    <string name="self_control_pending_unmanaged_browsers">%1$s Auto-Block Unmanaged Browsers</string>
     <string name="self_control_customize_pack_title">Customize Built-in Pack Sub-Categories</string>
-    <string name="self_control_customize_pack_summary">Toggle Adult Sites, Performers, Web Proxies, AI-NSFW, or Social Viewers</string>
-    <string name="self_control_customize_pack_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Proxies &amp; Cloud Browsers (now.gg, croxyproxy, etc.)\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers (sotwe, imginn, urlebird, etc.)\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
+    <string name="self_control_customize_pack_summary">Toggle Adult Sites, Performers, Web Gateways, AI-NSFW, or Social Viewers</string>
+    <string name="self_control_customize_pack_info">Lets you independently toggle the 5 sub-packs inside the Built-in Pack:\n1. Adult &amp; NSFW Domains/Subdomains\n2. Performer Names &amp; Studio Keywords\n3. Web Gateways &amp; Cloud Viewers\n4. AI-NSFW &amp; Undress Generators\n5. Anonymous Social Viewers\n\nEnabling a sub-category is instant; disabling one when a cooldown delay is active requires waiting out the cooldown timer.</string>
     <string name="self_control_pending_pack_sub">%1$s</string>
     <string name="self_control_pack_exceptions_summary">No custom exceptions (Tap to whitelist a false-positive domain or word)</string>
     <string name="self_control_pending_lock_accessibility">%1$s Lock Accessibility Guard in Settings</string>

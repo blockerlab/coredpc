@@ -79,7 +79,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     SelfControlManager.BASELINE_POLICY_TELEGRAM_SHIELD,
     SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES,
     SelfControlManager.BASELINE_POLICY_DATE_TIME,
-    SelfControlManager.BASELINE_POLICY_SAFE_BOOT
+    SelfControlManager.BASELINE_POLICY_SAFE_BOOT,
+    SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS
   };
 
   private static final String[] BASELINE_POLICY_LABELS = {
@@ -92,7 +93,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     "Telegram Content Guard (NSFW & Global Search)",
     "Disallow Installing from Unknown Sources (APKs)",
     "Disallow Date & Time Changes (Anti-Clock-Rollback)",
-    "Disallow Safe Boot Mode (Anti-Bypass Safe Mode)"
+    "Disallow Safe Boot Mode (Anti-Bypass Safe Mode)",
+    "Auto-Block Unmanaged Browsers (Policy Enforcement)"
   };
 
   private DevicePolicyManager mDpm;
