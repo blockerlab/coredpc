@@ -719,6 +719,25 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
+        // B1.5. Default Apps & Links Anti-Tamper Guard
+        if (SelfControlManager.isLockDefaultBrowserEnabled(this)
+            && SelfControlManager.isLockDefaultAppsSettingsEnabled(this)) {
+          boolean isDefaultAppsScreen =
+              (visibleScreen.contains("default apps")
+                  || visibleScreen.contains("default app")
+                  || visibleScreen.contains("default applications"))
+              && (visibleScreen.contains("browser app")
+                  || visibleScreen.contains("home app")
+                  || visibleScreen.contains("opening links")
+                  || visibleScreen.contains("choose default apps")
+                  || visibleScreen.contains("digital assistant app"));
+          if (isDefaultAppsScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Default Apps settings locked to prevent tamper", "default_apps_lock");
+            return true;
+          }
+        }
+
         // B2. Protected Companion Apps (Guardian Mode: block App Info, Usage Access, and Accessibility disabling)
         Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
         if (!companions.isEmpty()) {

@@ -76,6 +76,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -137,6 +138,12 @@ public class SelfControlManager {
   private static final String KEY_SMART_WEBVIEW_ENFORCEMENT = "smart_webview_enforcement";
   private static final String KEY_BLOCK_IN_APP_BROWSERS = "block_in_app_browsers";
   private static final String KEY_LOCK_DEFAULT_BROWSER = "lock_default_browser";
+  public static final String KEY_LOCKED_DEFAULT_BROWSER_PKG = "locked_default_browser_pkg";
+  public static final String KEY_EXCLUSIVE_BROWSER_MODE = "exclusive_browser_mode";
+  public static final String KEY_LOCK_DEFAULT_LAUNCHER = "lock_default_launcher";
+  public static final String KEY_LOCKED_DEFAULT_LAUNCHER_PKG = "locked_default_launcher_pkg";
+  public static final String KEY_LOCK_DEFAULT_APPS_SETTINGS = "lock_default_apps_settings";
+  public static final String KEY_EXCLUSIVE_SUSPENDED_BROWSERS = "exclusive_suspended_browsers";
   private static final String KEY_EDGE_PLUCKY_ENFORCED = "edge_plucky_enforced";
   private static final String KEY_BROWSER_DOH_MODE = "browser_doh_mode";
   private static final String KEY_BROWSER_DOH_TEMPLATE = "browser_doh_template";
@@ -224,6 +231,9 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_SCHEDULE_HOURS = "set_schedule_hours";
   public static final String ACTION_TYPE_SET_SCHEDULE_PACKAGES = "set_schedule_packages";
   public static final String ACTION_TYPE_SET_BROWSER_POLICY = "set_browser_policy";
+  public static final String ACTION_TYPE_SET_DEFAULT_BROWSER_PKG = "set_default_browser_pkg";
+  public static final String ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE = "set_exclusive_browser_mode";
+  public static final String ACTION_TYPE_SET_LOCK_LAUNCHER = "set_lock_launcher";
   public static final String ACTION_TYPE_SET_YOUTUBE_RESTRICT = "set_youtube_restrict";
   public static final String ACTION_TYPE_SET_VPN_GUARD = "set_vpn_guard";
   public static final String ACTION_TYPE_SET_BROWSER_DOH = "set_browser_doh";
@@ -3030,7 +3040,109 @@ public class SelfControlManager {
     }
   }
 
+  public static List<String> getInstalledBrowsers(Context context) {
+    PackageManager pm = context.getPackageManager();
+    Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"));
+    probe.addCategory(Intent.CATEGORY_BROWSABLE);
+    List<ResolveInfo> handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+    Set<String> pkgs = new LinkedHashSet<>();
+    for (ResolveInfo res : handlers) {
+      if (res.activityInfo != null && !TextUtils.isEmpty(res.activityInfo.packageName)) {
+        String pkg = res.activityInfo.packageName;
+        if (!context.getPackageName().equals(pkg)
+            && !"com.android.htmlviewer".equals(pkg)
+            && !"com.google.android.HtmlViewer".equals(pkg)
+            && !"com.android.captiveportallogin".equals(pkg)
+            && !"com.google.android.captiveportallogin".equals(pkg)) {
+          pkgs.add(pkg);
+        }
+      }
+    }
+    for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
+      try {
+        if (!"com.google.android.webview".equals(pkg) && !"com.android.webview".equals(pkg)) {
+          pm.getPackageInfo(pkg, 0);
+          pkgs.add(pkg);
+        }
+      } catch (PackageManager.NameNotFoundException ignored) {}
+    }
+    return new ArrayList<>(pkgs);
+  }
+
+  public static String getCurrentHomeLauncherPackage(Context context) {
+    PackageManager pm = context.getPackageManager();
+    Intent homeProbe = new Intent(Intent.ACTION_MAIN);
+    homeProbe.addCategory(Intent.CATEGORY_HOME);
+    ResolveInfo res = pm.resolveActivity(homeProbe, PackageManager.MATCH_DEFAULT_ONLY);
+    if (res != null && res.activityInfo != null) {
+      return res.activityInfo.packageName;
+    }
+    List<ResolveInfo> all = pm.queryIntentActivities(homeProbe, PackageManager.MATCH_ALL);
+    if (!all.isEmpty() && all.get(0).activityInfo != null) {
+      return all.get(0).activityInfo.packageName;
+    }
+    return null;
+  }
+
+  public static String getLockedDefaultBrowserPackage(Context context) {
+    String saved = getPrefs(context).getString(KEY_LOCKED_DEFAULT_BROWSER_PKG, null);
+    if (!TextUtils.isEmpty(saved)) {
+      return saved;
+    }
+    PackageManager pm = context.getPackageManager();
+    try {
+      pm.getPackageInfo("com.microsoft.emmx", 0);
+      return "com.microsoft.emmx";
+    } catch (PackageManager.NameNotFoundException ignored) {}
+
+    try {
+      pm.getPackageInfo("com.android.chrome", 0);
+      return "com.android.chrome";
+    } catch (PackageManager.NameNotFoundException ignored) {}
+
+    List<String> installed = getInstalledBrowsers(context);
+    return !installed.isEmpty() ? installed.get(0) : "com.android.chrome";
+  }
+
+  public static void setLockedDefaultBrowserPackageDirect(Context context, String pkg) {
+    getPrefs(context).edit().putString(KEY_LOCKED_DEFAULT_BROWSER_PKG, pkg).apply();
+    removePendingChange(context, ACTION_TYPE_SET_DEFAULT_BROWSER_PKG);
+    updatePersistentDefaultApps(context);
+  }
+
+  public static boolean isExclusiveBrowserModeEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false);
+  }
+
+  public static void setExclusiveBrowserModeDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE);
+    updatePersistentDefaultApps(context);
+  }
+
+  public static boolean isLockDefaultLauncherEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_LOCK_DEFAULT_LAUNCHER, false);
+  }
+
+  public static void setLockDefaultLauncherDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_LOCK_DEFAULT_LAUNCHER, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCK_LAUNCHER);
+    updatePersistentDefaultApps(context);
+  }
+
+  public static boolean isLockDefaultAppsSettingsEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, true);
+  }
+
+  public static void setLockDefaultAppsSettingsDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, enabled).apply();
+  }
+
   public static boolean updatePersistentDefaultBrowserLock(Context context, boolean enableLock) {
+    return updatePersistentDefaultApps(context);
+  }
+
+  public static boolean updatePersistentDefaultApps(Context context) {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return false;
     }
@@ -3038,11 +3150,48 @@ public class SelfControlManager {
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
     PackageManager pm = context.getPackageManager();
 
+    boolean enableLock = isLockDefaultBrowserEnabled(context);
+    String targetBrowserPkg = getLockedDefaultBrowserPackage(context);
+    boolean exclusiveBrowser = isExclusiveBrowserModeEnabled(context);
+    boolean lockLauncher = isLockDefaultLauncherEnabled(context);
+
+    // 1. Clear persistent browser activities
     for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
       try {
         dpm.clearPackagePersistentPreferredActivities(admin, pkg);
-      } catch (SecurityException | IllegalArgumentException e) {
-        Log.d(TAG, "Clear persistent preferred skipped for " + pkg + ": " + e.getMessage());
+      } catch (SecurityException | IllegalArgumentException ignored) {}
+    }
+    for (String pkg : getInstalledUnmanagedBrowsers(context)) {
+      try {
+        dpm.clearPackagePersistentPreferredActivities(admin, pkg);
+      } catch (SecurityException | IllegalArgumentException ignored) {}
+    }
+
+    // 2. Clear launcher activities if unlocked or changing
+    Intent homeProbe = new Intent(Intent.ACTION_MAIN);
+    homeProbe.addCategory(Intent.CATEGORY_HOME);
+    List<ResolveInfo> homeHandlers = pm.queryIntentActivities(homeProbe, PackageManager.MATCH_ALL);
+    for (ResolveInfo res : homeHandlers) {
+      if (res.activityInfo != null) {
+        try {
+          dpm.clearPackagePersistentPreferredActivities(admin, res.activityInfo.packageName);
+        } catch (SecurityException | IllegalArgumentException ignored) {}
+      }
+    }
+
+    // 3. Handle Exclusive Browser Mode Unsuspend if lock is off or exclusive mode is off
+    Set<String> suspendedByExclusive =
+        new HashSet<>(getPrefs(context).getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()));
+    if (!enableLock || !exclusiveBrowser) {
+      if (!suspendedByExclusive.isEmpty()) {
+        for (String pkg : suspendedByExclusive) {
+          try {
+            dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
+          } catch (Exception e) {
+            Log.w(TAG, "Failed unsuspending exclusive browser: " + pkg, e);
+          }
+        }
+        getPrefs(context).edit().putStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()).apply();
       }
     }
 
@@ -3050,33 +3199,86 @@ public class SelfControlManager {
       return true;
     }
 
+    // 4. Register Persistent Preferred Browser
     Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"));
     probe.addCategory(Intent.CATEGORY_BROWSABLE);
+    if (!TextUtils.isEmpty(targetBrowserPkg)) {
+      probe.setPackage(targetBrowserPkg);
+    }
     List<ResolveInfo> handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+    if (handlers.isEmpty()) {
+      handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+    }
     ComponentName chosenBrowser = null;
-    List<String> preferredPackages = Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES);
-
-    for (ResolveInfo res : handlers) {
-      if (res.activityInfo != null && preferredPackages.contains(res.activityInfo.packageName)) {
-        chosenBrowser = new ComponentName(res.activityInfo.packageName, res.activityInfo.name);
-        break;
+    if (!handlers.isEmpty() && handlers.get(0).activityInfo != null) {
+      chosenBrowser = new ComponentName(handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
+    } else {
+      probe.setPackage(null);
+      handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+      if (!handlers.isEmpty() && handlers.get(0).activityInfo != null) {
+        chosenBrowser = new ComponentName(handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
       }
     }
-    if (chosenBrowser == null && !handlers.isEmpty() && handlers.get(0).activityInfo != null) {
-      chosenBrowser =
-          new ComponentName(
-              handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
-    }
-    if (chosenBrowser == null) {
-      return false;
+
+    if (chosenBrowser != null) {
+      IntentFilter webFilter = new IntentFilter(Intent.ACTION_VIEW);
+      webFilter.addCategory(Intent.CATEGORY_DEFAULT);
+      webFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+      webFilter.addDataScheme("http");
+      webFilter.addDataScheme("https");
+      dpm.addPersistentPreferredActivity(admin, webFilter, chosenBrowser);
+      Log.i(TAG, "Locked persistent default browser to: " + chosenBrowser.flattenToShortString());
     }
 
-    IntentFilter webFilter = new IntentFilter(Intent.ACTION_VIEW);
-    webFilter.addCategory(Intent.CATEGORY_DEFAULT);
-    webFilter.addCategory(Intent.CATEGORY_BROWSABLE);
-    webFilter.addDataScheme("http");
-    webFilter.addDataScheme("https");
-    dpm.addPersistentPreferredActivity(admin, webFilter, chosenBrowser);
+    // 5. Exclusive Browser Mode: Suspend all other browsers
+    if (exclusiveBrowser && chosenBrowser != null) {
+      String chosenPkg = chosenBrowser.getPackageName();
+      Set<String> toSuspend = new HashSet<>();
+      for (String bPkg : BROWSER_AND_WEBVIEW_PACKAGES) {
+        if (!bPkg.equals(chosenPkg) && !"com.google.android.webview".equals(bPkg) && !"com.android.webview".equals(bPkg) && !isExemptSystemPackage(context, bPkg)) {
+          toSuspend.add(bPkg);
+        }
+      }
+      toSuspend.addAll(getInstalledUnmanagedBrowsers(context));
+      toSuspend.remove(chosenPkg);
+
+      Set<String> newlySuspended = new HashSet<>(suspendedByExclusive);
+      for (String pkg : toSuspend) {
+        try {
+          pm.getPackageInfo(pkg, 0);
+          if (!dpm.isPackageSuspended(admin, pkg)) {
+            dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+            newlySuspended.add(pkg);
+          }
+        } catch (PackageManager.NameNotFoundException ignored) {
+        } catch (Exception e) {
+          Log.w(TAG, "Failed suspending secondary browser: " + pkg, e);
+        }
+      }
+      getPrefs(context).edit().putStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, newlySuspended).apply();
+    }
+
+    // 6. Lock Home Launcher
+    if (lockLauncher) {
+      String chosenHomePkg = getPrefs(context).getString(KEY_LOCKED_DEFAULT_LAUNCHER_PKG, null);
+      if (TextUtils.isEmpty(chosenHomePkg)) {
+        chosenHomePkg = getCurrentHomeLauncherPackage(context);
+      }
+      if (!TextUtils.isEmpty(chosenHomePkg)) {
+        Intent targetHomeProbe = new Intent(Intent.ACTION_MAIN);
+        targetHomeProbe.addCategory(Intent.CATEGORY_HOME);
+        targetHomeProbe.setPackage(chosenHomePkg);
+        List<ResolveInfo> targetHomeHandlers = pm.queryIntentActivities(targetHomeProbe, PackageManager.MATCH_ALL);
+        if (!targetHomeHandlers.isEmpty() && targetHomeHandlers.get(0).activityInfo != null) {
+          ComponentName chosenHome =
+              new ComponentName(chosenHomePkg, targetHomeHandlers.get(0).activityInfo.name);
+          dpm.addPersistentPreferredActivity(admin, Util.getHomeIntentFilter(), chosenHome);
+          getPrefs(context).edit().putString(KEY_LOCKED_DEFAULT_LAUNCHER_PKG, chosenHomePkg).apply();
+          Log.i(TAG, "Locked persistent home launcher to: " + chosenHome.flattenToShortString());
+        }
+      }
+    }
+
     return true;
   }
 
@@ -3810,6 +4012,21 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_DEFAULT_BROWSER_PKG:
+        setLockedDefaultBrowserPackageDirect(context, change.targetValue);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE:
+        setExclusiveBrowserModeDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_LOCK_LAUNCHER:
+        setLockDefaultLauncherDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_YOUTUBE_RESTRICT:
         try {
           int ytMode = Integer.parseInt(change.targetValue);
@@ -4143,6 +4360,10 @@ public class SelfControlManager {
       root.put(KEY_SMART_WEBVIEW_ENFORCEMENT, isSmartWebViewEnforcementEnabled(context));
       root.put(KEY_BLOCK_IN_APP_BROWSERS, isBlockInAppBrowsersEnabled(context));
       root.put(KEY_LOCK_DEFAULT_BROWSER, isLockDefaultBrowserEnabled(context));
+      root.put(KEY_LOCKED_DEFAULT_BROWSER_PKG, getLockedDefaultBrowserPackage(context));
+      root.put(KEY_EXCLUSIVE_BROWSER_MODE, isExclusiveBrowserModeEnabled(context));
+      root.put(KEY_LOCK_DEFAULT_LAUNCHER, isLockDefaultLauncherEnabled(context));
+      root.put(KEY_LOCK_DEFAULT_APPS_SETTINGS, isLockDefaultAppsSettingsEnabled(context));
       root.put(KEY_EDGE_PLUCKY_ENFORCED, isEdgePluckyEnforced(context));
       root.put(KEY_LOCKED_PRIVATE_DNS_HOST, getLockedPrivateDnsHost(context));
       root.put(KEY_KIOSK_ALLOWED_PACKAGES, new JSONArray(getKioskAllowedPackages(context)));
@@ -4283,6 +4504,12 @@ public class SelfControlManager {
           KEY_BLOCK_IN_APP_BROWSERS, root.optBoolean(KEY_BLOCK_IN_APP_BROWSERS, false));
       boolean lockBrowser = root.optBoolean(KEY_LOCK_DEFAULT_BROWSER, false);
       editor.putBoolean(KEY_LOCK_DEFAULT_BROWSER, lockBrowser);
+      if (root.has(KEY_LOCKED_DEFAULT_BROWSER_PKG)) {
+        editor.putString(KEY_LOCKED_DEFAULT_BROWSER_PKG, root.optString(KEY_LOCKED_DEFAULT_BROWSER_PKG, ""));
+      }
+      editor.putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, root.optBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false));
+      editor.putBoolean(KEY_LOCK_DEFAULT_LAUNCHER, root.optBoolean(KEY_LOCK_DEFAULT_LAUNCHER, false));
+      editor.putBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, root.optBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, true));
       editor.putBoolean(
           KEY_EDGE_PLUCKY_ENFORCED, root.optBoolean(KEY_EDGE_PLUCKY_ENFORCED, false));
       editor.putBoolean(KEY_BLOCK_SHORTS_REELS, root.optBoolean(KEY_BLOCK_SHORTS_REELS, false));

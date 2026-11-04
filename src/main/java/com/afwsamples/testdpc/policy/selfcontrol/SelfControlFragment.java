@@ -118,7 +118,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoSwitchPreference mBrowserHistoryPreference;
   private InfoPreference mBrowserBlocklistPreference;
   private InfoPreference mBuiltinContentFilterPreference;
-  private InfoSwitchPreference mLockDefaultBrowserPreference;
+  private InfoPreference mLockDefaultAppsPreference;
   private InfoPreference mBrowserExtensionsPreference;
   private InfoPreference mInAppWebViewGuardPreference;
 
@@ -524,14 +524,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBuiltinContentFilterPreference);
 
-    mLockDefaultBrowserPreference =
-        createBrowserSwitch(
+    mLockDefaultAppsPreference =
+        new InfoPreference(
             prefContext,
-            SelfControlManager.getLockDefaultBrowserKey(),
-            R.string.self_control_lock_browser_title,
-            R.string.self_control_lock_browser_summary,
-            R.string.self_control_lock_browser_info);
-    browserCategory.addPreference(mLockDefaultBrowserPreference);
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_lock_browser_title,
+                    R.string.self_control_lock_browser_info));
+    mLockDefaultAppsPreference.setTitle(R.string.self_control_lock_browser_title);
+    mLockDefaultAppsPreference.setKey("lock_default_apps");
+    mLockDefaultAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showLockDefaultAppsDialog();
+          return true;
+        });
+    browserCategory.addPreference(mLockDefaultAppsPreference);
 
     mBrowserExtensionsPreference =
         new InfoPreference(
@@ -972,8 +980,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Active: " + TextUtils.join(", ", items) + ". Tap to manage.");
       }
     }
-    mLockDefaultBrowserPreference.setChecked(
-        SelfControlManager.isLockDefaultBrowserEnabled(context));
+    if (mLockDefaultAppsPreference != null) {
+      boolean locked = SelfControlManager.isLockDefaultBrowserEnabled(context);
+      if (locked) {
+        String bPkg = SelfControlManager.getLockedDefaultBrowserPackage(context);
+        String bName = SelfControlManager.getAppLabel(context, bPkg);
+        boolean exclusive = SelfControlManager.isExclusiveBrowserModeEnabled(context);
+        boolean launcherLocked = SelfControlManager.isLockDefaultLauncherEnabled(context);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Active: ").append(bName);
+        if (exclusive) sb.append(" [Exclusive]");
+        if (launcherLocked) sb.append(" + Launcher Locked");
+        sb.append(". Tap to manage.");
+        mLockDefaultAppsPreference.setSummary(sb.toString());
+      } else {
+        mLockDefaultAppsPreference.setSummary(
+            "Disabled. Tap to lock default browser, home launcher, and settings.");
+      }
+    }
     if (mBlockUnmanagedBrowsersPreference != null) {
       mBlockUnmanagedBrowsersPreference.setChecked(
           SelfControlManager.isBlockUnmanagedBrowsersEnabled(context));
@@ -2461,6 +2485,165 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private void showLockDefaultAppsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean isLocked = SelfControlManager.isLockDefaultBrowserEnabled(activity);
+    String currentBrowser = SelfControlManager.getLockedDefaultBrowserPackage(activity);
+    String browserLabel = SelfControlManager.getAppLabel(activity, currentBrowser);
+    boolean exclusiveMode = SelfControlManager.isExclusiveBrowserModeEnabled(activity);
+    boolean lockLauncher = SelfControlManager.isLockDefaultLauncherEnabled(activity);
+    String launcherPkg = SelfControlManager.getCurrentHomeLauncherPackage(activity);
+    String launcherLabel =
+        launcherPkg != null ? SelfControlManager.getAppLabel(activity, launcherPkg) : "Current Home";
+    boolean lockSettings = SelfControlManager.isLockDefaultAppsSettingsEnabled(activity);
+
+    List<String> installedBrowsers = SelfControlManager.getInstalledBrowsers(activity);
+
+    String[] options = {
+      (isLocked ? "☑ " : "☐ ") + "Lock Default Apps & Handlers (Master Enable)",
+      "🌐 Designated Browser: " + browserLabel + " (Tap to select)",
+      (exclusiveMode ? "☑ " : "☐ ") + "Exclusive Browser Mode (Auto-suspend other browsers)",
+      (lockLauncher ? "☑ " : "☐ ") + "Lock Home Launcher (" + launcherLabel + ")",
+      (lockSettings ? "☑ " : "☐ ") + "Lock 'Default Apps' in Android Settings"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_lock_browser_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                handleBrowserPolicyToggle(
+                    SelfControlManager.getLockDefaultBrowserKey(),
+                    getString(R.string.self_control_lock_browser_title),
+                    !isLocked);
+              } else if (which == 1) {
+                showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
+              } else if (which == 2) {
+                handleExclusiveBrowserModeToggle(!exclusiveMode);
+              } else if (which == 3) {
+                handleLockLauncherToggle(!lockLauncher);
+              } else if (which == 4) {
+                SelfControlManager.setLockDefaultAppsSettingsDirect(activity, !lockSettings);
+                Toast.makeText(
+                        activity,
+                        !lockSettings
+                            ? "Default Apps locked in Android Settings"
+                            : "Default Apps settings lockout disabled",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshAllUi();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showDefaultBrowserSelectorDialog(List<String> installedBrowsers, String currentPkg) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (installedBrowsers.isEmpty()) {
+      Toast.makeText(activity, "No web browsers detected", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    String[] items = new String[installedBrowsers.size()];
+    int selectedIndex = 0;
+    for (int i = 0; i < installedBrowsers.size(); i++) {
+      String pkg = installedBrowsers.get(i);
+      String label = SelfControlManager.getAppLabel(activity, pkg);
+      if ("com.microsoft.emmx".equals(pkg)) {
+        label += " (Supports Extensions)";
+      }
+      items[i] = label + "\n" + pkg;
+      if (pkg.equals(currentPkg)) {
+        selectedIndex = i;
+      }
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Select Default Browser")
+        .setSingleChoiceItems(
+            items,
+            selectedIndex,
+            (dialog, which) -> {
+              dialog.dismiss();
+              String chosenPkg = installedBrowsers.get(which);
+              boolean isLocked = SelfControlManager.isLockDefaultBrowserEnabled(activity);
+              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              if (isLocked && delayMin > 0 && !chosenPkg.equals(currentPkg)) {
+                String chosenLabel = SelfControlManager.getAppLabel(activity, chosenPkg);
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_DEFAULT_BROWSER_PKG,
+                    chosenPkg,
+                    chosenPkg,
+                    "Switch Default Browser to " + chosenLabel);
+              } else {
+                SelfControlManager.setLockedDefaultBrowserPackageDirect(activity, chosenPkg);
+                Toast.makeText(
+                        activity,
+                        "Default browser set to: " + SelfControlManager.getAppLabel(activity, chosenPkg),
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshAllUi();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void handleExclusiveBrowserModeToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+
+    if (enable && (instant || delayMin == 0)) {
+      SelfControlManager.setExclusiveBrowserModeDirect(activity, true);
+      Toast.makeText(activity, "Exclusive Browser Mode activated", Toast.LENGTH_SHORT).show();
+      refreshAllUi();
+    } else if (!enable && delayMin > 0) {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE,
+          "",
+          "false",
+          "Disable Exclusive Browser Mode");
+    } else {
+      SelfControlManager.setExclusiveBrowserModeDirect(activity, enable);
+      refreshAllUi();
+    }
+  }
+
+  private void handleLockLauncherToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+
+    if (enable && (instant || delayMin == 0)) {
+      SelfControlManager.setLockDefaultLauncherDirect(activity, true);
+      Toast.makeText(activity, "Home Launcher locked persistently", Toast.LENGTH_SHORT).show();
+      refreshAllUi();
+    } else if (!enable && delayMin > 0) {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_LOCK_LAUNCHER,
+          "",
+          "false",
+          "Unlock Default Home Launcher");
+    } else {
+      SelfControlManager.setLockDefaultLauncherDirect(activity, enable);
+      refreshAllUi();
+    }
   }
 
   private void showVpnGuardDialog() {
