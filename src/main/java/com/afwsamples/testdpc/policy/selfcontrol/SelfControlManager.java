@@ -3298,6 +3298,57 @@ public class SelfControlManager {
   public static final String DNS_MODE_LOCKED_AUTOMATIC = "LOCKED_AUTOMATIC";
   public static final String DNS_MODE_LOCKED_OFF = "LOCKED_OFF";
 
+  // --- OEM Hardening (Xiaomi / MIUI / HyperOS) ---
+
+  public static boolean isXiaomiDevice() {
+    String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT) : "";
+    String brand = Build.BRAND != null ? Build.BRAND.toLowerCase(java.util.Locale.ROOT) : "";
+    if (mfg.contains("xiaomi") || brand.contains("xiaomi")
+        || brand.contains("redmi") || brand.contains("poco")) {
+      return true;
+    }
+    try {
+      String miui = com.afwsamples.testdpc.common.ReflectionUtil.getSystemProperty("ro.miui.ui.version.name");
+      if (!TextUtils.isEmpty(miui)) return true;
+    } catch (Exception ignored) {}
+    try {
+      String hyper = com.afwsamples.testdpc.common.ReflectionUtil.getSystemProperty("ro.mi.os.version.name");
+      if (!TextUtils.isEmpty(hyper)) return true;
+    } catch (Exception ignored) {}
+    return false;
+  }
+
+  public static boolean tryDisableMiuiOptimization(Context context) {
+    if (!isXiaomiDevice()) {
+      return false;
+    }
+    boolean success = false;
+    try {
+      Settings.Secure.putInt(context.getContentResolver(), "miui_optimization", 0);
+      success = true;
+    } catch (Exception ignored) {}
+    try {
+      Settings.Global.putInt(context.getContentResolver(), "miui_optimization", 0);
+      success = true;
+    } catch (Exception ignored) {}
+    return success;
+  }
+
+  public static void openDeveloperOptions(Context context) {
+    try {
+      Intent intent = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+      context.startActivity(intent);
+    } catch (Exception e) {
+      Log.w(TAG, "Could not open developer settings directly", e);
+      try {
+        Intent fallback = new Intent(Settings.ACTION_SETTINGS);
+        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(fallback);
+      } catch (Exception ignored) {}
+    }
+  }
+
   public static String getLockedPrivateDnsHost(Context context) {
     return getPrefs(context).getString(KEY_LOCKED_PRIVATE_DNS_HOST, "");
   }

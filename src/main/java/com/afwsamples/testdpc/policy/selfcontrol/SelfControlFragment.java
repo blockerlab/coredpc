@@ -400,6 +400,19 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     coreCategory.addPreference(mPrivateDnsPreference);
 
+    if (SelfControlManager.isXiaomiDevice()) {
+      Preference xiaomiPref = new Preference(prefContext);
+      xiaomiPref.setKey("xiaomi_hardening_guide");
+      xiaomiPref.setTitle("⚡ Xiaomi / HyperOS Compatibility Guide");
+      xiaomiPref.setSummary("Tap for essential instructions to ensure Device Owner & Private DNS persistence on MIUI/HyperOS");
+      xiaomiPref.setOnPreferenceClickListener(
+          pref -> {
+            showXiaomiOptimizationDialog();
+            return true;
+          });
+      coreCategory.addPreference(xiaomiPref);
+    }
+
     mBrowserSafeSearchPreference =
         createBrowserSwitch(
             prefContext,
@@ -2031,6 +2044,37 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
+  // DNS Security & Content-Filtering Hierarchy:
+  // Tier 5: Strict Family (Adult + SafeSearch + YouTube Restricted)
+  // Tier 4: Standard Adult/Family (Adult Filtered, YouTube Unrestricted)
+  // Tier 3: Custom DNS (Unverified: User-supplied host, may or may not filter adult content)
+  // Tier 2: Locked to Automatic (Opportunistic DoT encryption, no content filter)
+  // Tier 1: Locked to Off (Unencrypted DNS, no content filter)
+  // Tier 0: Unlocked (Standard Android Settings)
+  public static int getDnsFilteringTier(String host) {
+    if (TextUtils.isEmpty(host)) {
+      return 0;
+    }
+    if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(host)) {
+      return 1;
+    }
+    if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(host)) {
+      return 2;
+    }
+    if ("family-filter-dns.cleanbrowsing.org".equalsIgnoreCase(host)
+        || "family.adguard-dns.com".equalsIgnoreCase(host)) {
+      return 5;
+    }
+    if ("adult-filter-dns.cleanbrowsing.org".equalsIgnoreCase(host)
+        || "family.cloudflare-dns.com".equalsIgnoreCase(host)
+        || "family.dns.mullvad.net".equalsIgnoreCase(host)
+        || "family.freedns.controld.com".equalsIgnoreCase(host)) {
+      return 4;
+    }
+    // Any other custom or unverified resolver (e.g. dns.google, custom NextDNS profile, etc.)
+    return 3;
+  }
+
   // --- Locked Private DNS ---
 
   @TargetApi(VERSION_CODES.Q)
@@ -2044,20 +2088,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    // Tightening criteria:
-    // 1) Enforcing a content-filtered resolver from any state is instant tightening.
-    // 2) Upgrading from Locked to Off (unencrypted) to Locked to Automatic (opportunistic DoT) is transport tightening.
-    // 3) Any transition away from a content-filtered resolver to a non-filtering state (Automatic, Off, Unlocked) is strictly RELAXATION -> Cooldown required!
-    // 4) Moving from Leave Unlocked to Lock to Automatic or Off is NOT content tightening (could wipe native settings DNS) -> Cooldown required!
-    // 5) Moving from Lock to Automatic to Lock to Off is RELAXATION (downgrades encryption) -> Cooldown required!
-    // 6) Moving from Lock to Automatic or Off to Leave Unlocked is RELAXATION (clears anti-tamper lock) -> Cooldown required!
-    boolean wasLockedOff = SelfControlManager.DNS_MODE_LOCKED_OFF.equals(currentHost);
-    boolean isTargetFiltered = !TextUtils.isEmpty(newHost)
-        && !SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)
-        && !SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost);
-    boolean isTargetLockedAuto = SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost);
+    int currentTier = getDnsFilteringTier(currentHost);
+    int targetTier = getDnsFilteringTier(newHost);
 
-    boolean isTightening = isTargetFiltered || (wasLockedOff && isTargetLockedAuto);
+    // Tightening criteria:
+    // 1. Moving to a strictly higher tier (targetTier > currentTier) is tightening:
+    //    - Moving from Unlocked/Off/Auto/Custom (0..3) to Adult (4) or Family (5) is tightening!
+    //    - Moving from Adult (4) to Family (5) adds YouTube restriction -> tightening!
+    //    - Moving from Off (1) to Auto (2) adds opportunistic DoT -> transport tightening!
+    // 2. Switching between providers within the same verified filter tier (4 or 5):
+    //    - e.g. CleanBrowsing Family (5) <-> AdGuard Family (5) -> allowed lateral switch!
+    //    - e.g. Cloudflare Family (4) <-> Mullvad Family (4) -> allowed lateral switch!
+    // 3. Moving to a LOWER tier (targetTier < currentTier) is strictly RELAXATION:
+    //    - Moving from Family (5) to Adult (4) unblocks YouTube -> RELAXATION (cooldown required)!
+    //    - Moving from Family (5) or Adult (4) to Custom (3) moves from a verified adult filter to an unverified DNS (which could be dns.google) -> RELAXATION (cooldown required)!
+    //    - Moving to Auto (2), Off (1), or Unlocked (0) -> RELAXATION (cooldown required)!
+    // 4. Moving from Unlocked (0) to Off (1), Auto (2), or Custom (3):
+    //    - Could overwrite native Settings DNS without enforcing a verified filter -> requires cooldown if delay > 0!
+    // 5. Moving from Custom (3) to Custom (3) (editing custom host):
+    //    - Could be replacing an adult-filtered custom host with an unfiltered host -> requires cooldown if delay > 0!
+    boolean isTightening = (targetTier > currentTier && !(currentTier == 0 && targetTier <= 3))
+        || (targetTier == currentTier && currentTier >= 4);
+
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
@@ -2097,6 +2149,43 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           getString(R.string.self_control_pending_dns_title, label));
     }
     refreshAllUi();
+  }
+
+  private void showXiaomiOptimizationDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("Xiaomi / HyperOS Compatibility Guide")
+        .setMessage(
+            "Xiaomi devices running MIUI or HyperOS include a proprietary feature called 'System Optimization' (or 'MIUI Optimization').\n\n"
+                + "Why this matters:\n"
+                + "• When active, Xiaomi's optimization daemon aggressively terminates background security services and can interfere with Device Owner Private DNS persistence.\n"
+                + "• Xiaomi's native Settings app also bypasses standard Android restriction checks.\n\n"
+                + "Recommended Setup:\n"
+                + "1. Tap 'Open Developer Options' below.\n"
+                + "2. Scroll to the very bottom to find 'Turn on system optimization' (or 'MIUI optimization').\n"
+                + "3. Switch it OFF.\n\n"
+                + "💡 Tip: If the toggle is hidden on MIUI 14 or HyperOS, scroll to the 'Autofill' section in Developer Options and tap 'Reset to default values' 5 times repeatedly to reveal the optimization toggle.\n\n"
+                + "🛡️ Note: TestDPC's Smart Settings Accessibility Shield already actively blocks Xiaomi's Private DNS menu to prevent manual bypass.")
+        .setPositiveButton(
+            "Open Developer Options",
+            (dialog, which) -> SelfControlManager.openDeveloperOptions(activity))
+        .setNeutralButton(
+            "Attempt Auto-Disable",
+            (dialog, which) -> {
+              boolean ok = SelfControlManager.tryDisableMiuiOptimization(activity);
+              Toast.makeText(
+                      activity,
+                      ok
+                          ? "Optimization setting updated. Please also check Developer Options to confirm."
+                          : "Xiaomi blocked programmatic change. Please turn it off in Developer Options.",
+                      Toast.LENGTH_LONG)
+                  .show();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
 
