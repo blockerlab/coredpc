@@ -1085,25 +1085,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (mPrivateDnsPreference != null) {
       String dnsHost = SelfControlManager.getLockedPrivateDnsHost(context);
       String dohMode = SelfControlManager.getBrowserDohMode(context);
-      String sysLabel;
-      if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(dnsHost)) {
-        sysLabel = "Locked to Automatic";
-      } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(dnsHost)) {
-        sysLabel = "Locked to Off";
-      } else if (TextUtils.isEmpty(dnsHost)) {
-        sysLabel = "Unlocked";
-      } else {
-        sysLabel = dnsHost;
-      }
+      String sysLabel = TextUtils.isEmpty(dnsHost) ? "Unlocked" : dnsHost;
       String browLabel = "off".equalsIgnoreCase(dohMode) ? "Off" : dohMode;
       mPrivateDnsPreference.setSummary(
           "System DoT: " + sysLabel + " | Browser DoH: " + browLabel + " (Tap to configure)");
     }
     if (mCaptivePortalAssistPreference != null) {
       String dnsHost = SelfControlManager.getLockedPrivateDnsHost(context);
-      boolean isFiltered = !TextUtils.isEmpty(dnsHost)
-          && !SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(dnsHost)
-          && !SelfControlManager.DNS_MODE_LOCKED_OFF.equals(dnsHost);
+      boolean isFiltered = !TextUtils.isEmpty(dnsHost);
       mCaptivePortalAssistPreference.setEnabled(isFiltered);
       if (SelfControlManager.isCaptivePortalAssistActive(context)) {
         mCaptivePortalAssistPreference.setSummary(
@@ -1697,8 +1686,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     "Mullvad Family (Privacy + Ad, Malware & Adult Block — YouTube Unrestricted)",
     "Control D Family (Malware, Phishing & Adult Block)",
     "Custom DNS Host & Template…",
-    "🔒 Lock Private DNS to Automatic (Opportunistic DoT — Anti-Tamper)",
-    "🔒 Lock Private DNS to Off (Disabled — Anti-Tamper)",
     "🔓 Leave Unlocked (Standard Android Default — Full Access)"
   };
 
@@ -1710,8 +1697,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     "family.dns.mullvad.net",
     "family.freedns.controld.com",
     "CUSTOM",
-    SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC,
-    SelfControlManager.DNS_MODE_LOCKED_OFF,
     ""
   };
 
@@ -1723,8 +1708,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     "https://family.dns.mullvad.net/dns-query",
     "https://freedns.controld.com/family",
     "CUSTOM",
-    "",
-    "",
     ""
   };
 
@@ -1745,7 +1728,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     UNIFIED_DNS_PRESET_NAMES[which],
                     UNIFIED_DNS_DOT_HOSTS[which],
                     UNIFIED_DNS_DOH_TEMPLATES[which],
-                    which >= 7 ? "off" : "secure");
+                    which == 7 ? "off" : "secure");
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
@@ -1765,11 +1748,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     layout.setPadding(pad, pad, pad, pad);
 
     final android.widget.CheckBox systemBox = new android.widget.CheckBox(activity);
-    if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(dotHost)) {
-      systemBox.setText("Lock Android System Private DNS to Automatic (Opportunistic DoT)\nEnforces DISALLOW_CONFIG_PRIVATE_DNS to prevent changes in Settings");
-    } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(dotHost)) {
-      systemBox.setText("Lock Android System Private DNS to Off\nEnforces DISALLOW_CONFIG_PRIVATE_DNS to prevent enabling Private DNS");
-    } else if (TextUtils.isEmpty(dotHost)) {
+    if (TextUtils.isEmpty(dotHost)) {
       systemBox.setText("Unlock Android System Private DNS\nClears DISALLOW_CONFIG_PRIVATE_DNS so Settings is freely editable");
     } else {
       systemBox.setText("Enforce System Private DNS (DoT)\nHost: " + dotHost);
@@ -2044,18 +2023,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    // Tightening = locking DNS when it was previously unlocked ("")
-    // OR upgrading from an unfiltered locked state (LOCKED_OFF or LOCKED_AUTOMATIC) to a filtered host.
-    boolean wasUnlocked = TextUtils.isEmpty(currentHost);
-    boolean wasUnfiltered = wasUnlocked
-        || SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(currentHost)
-        || SelfControlManager.DNS_MODE_LOCKED_OFF.equals(currentHost);
-    boolean isFilteredHost = !TextUtils.isEmpty(newHost)
-        && !SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)
-        && !SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost);
-
-    boolean isTightening = (wasUnlocked && !TextUtils.isEmpty(newHost))
-        || (wasUnfiltered && isFilteredHost);
+    // Tightening = enforcing a filtered Private DNS provider when previously unlocked ("")
+    boolean isTightening = TextUtils.isEmpty(currentHost) && !TextUtils.isEmpty(newHost);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
@@ -2063,31 +2032,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       if (SelfControlManager.setLockedPrivateDnsHostDirect(context, newHost)) {
-        String msg;
-        if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
-          msg = "Private DNS locked to Automatic (Opportunistic DoT)";
-        } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
-          msg = "Private DNS locked to Off";
-        } else if (TextUtils.isEmpty(newHost)) {
-          msg = "Private DNS unlocked";
-        } else {
-          msg = "Locked Private DNS to " + newHost;
-        }
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show();
+        Toast.makeText(
+                context,
+                TextUtils.isEmpty(newHost)
+                    ? "Private DNS unlocked"
+                    : "Locked Private DNS to " + newHost,
+                Toast.LENGTH_SHORT)
+            .show();
       } else {
         Toast.makeText(context, "Could not set Private DNS host", Toast.LENGTH_LONG).show();
       }
     } else {
-      String label;
-      if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
-        label = "Locked to Automatic";
-      } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
-        label = "Locked to Off";
-      } else if (TextUtils.isEmpty(newHost)) {
-        label = getString(R.string.self_control_dns_unlocked);
-      } else {
-        label = newHost;
-      }
+      String label =
+          TextUtils.isEmpty(newHost)
+              ? getString(R.string.self_control_dns_unlocked)
+              : newHost;
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS,
           "",
