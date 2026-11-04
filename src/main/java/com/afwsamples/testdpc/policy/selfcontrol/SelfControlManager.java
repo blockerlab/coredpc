@@ -3295,6 +3295,9 @@ public class SelfControlManager {
 
   // --- Locked Private DNS (System-Wide Network Content Filtering) ---
 
+  public static final String DNS_MODE_LOCKED_AUTOMATIC = "LOCKED_AUTOMATIC";
+  public static final String DNS_MODE_LOCKED_OFF = "LOCKED_OFF";
+
   public static String getLockedPrivateDnsHost(Context context) {
     return getPrefs(context).getString(KEY_LOCKED_PRIVATE_DNS_HOST, "");
   }
@@ -3311,6 +3314,18 @@ public class SelfControlManager {
         dpm.setGlobalPrivateDnsModeOpportunistic(admin);
         dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
         getPrefs(context).edit().putString(KEY_LOCKED_PRIVATE_DNS_HOST, "").apply();
+      } else if (DNS_MODE_LOCKED_AUTOMATIC.equals(host)) {
+        dpm.setGlobalPrivateDnsModeOpportunistic(admin);
+        dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
+        getPrefs(context).edit().putString(KEY_LOCKED_PRIVATE_DNS_HOST, DNS_MODE_LOCKED_AUTOMATIC).apply();
+      } else if (DNS_MODE_LOCKED_OFF.equals(host)) {
+        try {
+          android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
+        } catch (Exception e) {
+          Log.w(TAG, "Failed setting private_dns_mode global setting to off", e);
+        }
+        dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
+        getPrefs(context).edit().putString(KEY_LOCKED_PRIVATE_DNS_HOST, DNS_MODE_LOCKED_OFF).apply();
       } else {
         StrictMode.ThreadPolicy oldPolicy = StrictMode.getThreadPolicy();
         StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder().permitAll().build());
@@ -3422,7 +3437,15 @@ public class SelfControlManager {
       DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
       ComponentName admin = DeviceAdminReceiver.getComponentName(context);
       try {
-        dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+        if (DNS_MODE_LOCKED_AUTOMATIC.equals(lockedHost)) {
+          dpm.setGlobalPrivateDnsModeOpportunistic(admin);
+        } else if (DNS_MODE_LOCKED_OFF.equals(lockedHost)) {
+          try {
+            android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
+          } catch (Exception ignored) {}
+        } else {
+          dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+        }
         dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
         Log.i(
             TAG,
@@ -3451,7 +3474,15 @@ public class SelfControlManager {
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
     try {
-      dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+      if (DNS_MODE_LOCKED_AUTOMATIC.equals(lockedHost)) {
+        dpm.setGlobalPrivateDnsModeOpportunistic(admin);
+      } else if (DNS_MODE_LOCKED_OFF.equals(lockedHost)) {
+        try {
+          android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
+        } catch (Exception ignored) {}
+      } else {
+        dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+      }
       dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
       Log.i(TAG, "Reconciled Private DNS to locked host: " + lockedHost);
     } catch (Exception e) {
