@@ -199,6 +199,7 @@ public class SelfControlManager {
   private static final String KEY_BASELINE_POLICIES = "baseline_policies";
 
   public static final int DEFAULT_BASELINE_FLOOR_MINUTES = 15;
+  public static final int MAX_DELAY_MINUTES = 2880; // 48 hours maximum safety cap
 
   public static final String BASELINE_POLICY_ADULT_PACK = "baseline_adult_pack";
   public static final String BASELINE_POLICY_SAFESEARCH = "baseline_safesearch";
@@ -470,7 +471,7 @@ public class SelfControlManager {
   }
 
   public static void setDelayMinutesDirect(Context context, int minutes) {
-    int clamped = Math.max(0, minutes);
+    int clamped = Math.max(0, Math.min(minutes, MAX_DELAY_MINUTES));
     getPrefs(context).edit().putInt(KEY_DELAY_MINUTES, clamped).apply();
     removePendingChange(context, ACTION_TYPE_SET_DELAY);
 
@@ -502,7 +503,7 @@ public class SelfControlManager {
   }
 
   public static void setBaselineFloorMinutesDirect(Context context, int minutes) {
-    int clamped = Math.max(0, minutes);
+    int clamped = Math.max(0, Math.min(minutes, MAX_DELAY_MINUTES));
     getPrefs(context).edit().putInt(KEY_BASELINE_FLOOR_MINUTES, clamped).apply();
     removePendingChange(context, ACTION_TYPE_SET_BASELINE_FLOOR);
   }

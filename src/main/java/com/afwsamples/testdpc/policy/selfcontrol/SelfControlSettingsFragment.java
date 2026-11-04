@@ -65,7 +65,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
 
-  private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 120, 180, 1440};
+  private static final int[] PRESET_DELAY_MINUTES = {0, 15, 30, 60, 120, 240, 480, 720, 1440, 2880};
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
   private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {5, 15, 30, 45, 60, 120, 240};
 
@@ -659,7 +659,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
     if (mDelayPreference != null) {
       int delayMin = SelfControlManager.getDelayMinutes(context);
-      mDelayPreference.setSummary(formatMinutesLabel(delayMin));
+      if (delayMin == 0) {
+        mDelayPreference.setTitle("⚠️ " + getString(R.string.self_control_delay_title));
+        mDelayPreference.setSummary("⚠️ 0 minutes (Testing Mode — No shield against impulses!)");
+        mDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
+      } else {
+        mDelayPreference.setTitle(R.string.self_control_delay_title);
+        mDelayPreference.setSummary("⏱️ " + formatMinutesLabel(delayMin) + " (Active Protection)");
+        mDelayPreference.setIcon(null);
+      }
     }
     if (mInstantTighteningPreference != null) {
       mInstantTighteningPreference.setChecked(
@@ -796,7 +804,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
     String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
     for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
-      options[i] = formatMinutesLabel(PRESET_DELAY_MINUTES[i]);
+      options[i] = formatDelayOptionLabel(PRESET_DELAY_MINUTES[i]);
     }
     options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
 
@@ -824,8 +832,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_delay_title)
         .setMessage(
-            "Recommended for optimal balance: 30 to 180 minutes.\n"
-                + "Maximum permitted: 1,440 minutes (24 hours).\n\n"
+            "Recommended starting point: 15 to 30 minutes.\n"
+                + "Recommended daily sweet spot: 30 to 60 minutes.\n"
+                + "Hardcore focus: 2 to 4 hours (120–240 min).\n"
+                + "Behavioral benchmark: 24 hours (1,440 min).\n"
+                + "Maximum safety cap: 2,880 minutes (48 hours).\n\n"
                 + "Enter cooldown duration in minutes:")
         .setView(input)
         .setPositiveButton(
@@ -833,13 +844,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             (dialog, which) -> {
               try {
                 int minutes = Integer.parseInt(input.getText().toString().trim());
-                if (minutes > 1440) {
+                if (minutes > SelfControlManager.MAX_DELAY_MINUTES) {
                   Toast.makeText(
                           activity,
-                          "Delay capped at 1,440 minutes (24 hours) for safety",
+                          "Delay capped at 2,880 minutes (48 hours) for safety",
                           Toast.LENGTH_LONG)
                       .show();
-                  minutes = 1440;
+                  minutes = SelfControlManager.MAX_DELAY_MINUTES;
                 }
                 if (minutes >= 0) {
                   requestSetDelayMinutes(minutes);
@@ -849,6 +860,32 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private String formatDelayOptionLabel(int minutes) {
+    if (minutes == 0) {
+      return getString(R.string.self_control_delay_zero);
+    } else if (minutes == 15) {
+      return "15 minutes (Beginner Calibration)";
+    } else if (minutes == 30) {
+      return "30 minutes (Craving Interruption)";
+    } else if (minutes == 60) {
+      return "1 hour (Daily Sweet Spot - Recommended)";
+    } else if (minutes == 120) {
+      return "2 hours (Hardcore Focus)";
+    } else if (minutes == 240) {
+      return "4 hours (Deep Work)";
+    } else if (minutes == 480) {
+      return "8 hours (Workday Lock)";
+    } else if (minutes == 720) {
+      return "12 hours (Half Day)";
+    } else if (minutes == 1440) {
+      return "24 hours (1 day - Sleep On It)";
+    } else if (minutes == 2880) {
+      return "48 hours (2 days - Maximum Safety Cap)";
+    } else {
+      return formatMinutesLabel(minutes);
+    }
   }
 
   private void showPartnerPasscodeDialog() {

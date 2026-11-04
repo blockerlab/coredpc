@@ -100,6 +100,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   public static final String FRAGMENT_TAG = "SelfControlFragment";
   private static final String KEY_EMPTY_PENDING_PREF = "empty_pending_pref";
+  private static final int[] PRESET_DELAY_MINUTES = {0, 15, 30, 60, 120, 240, 480, 720, 1440, 2880};
 
   private DevicePolicyManager mDpm;
   private UserManager mUserManager;
@@ -107,6 +108,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private ComponentName mAdminComponent;
 
   private PreferenceCategory mPendingCategory;
+  private InfoPreference mCooldownDelayPreference;
   private InfoPreference mInstallModePreference;
   private InfoPreference mManageSuspendedAppsPreference;
   private InfoPreference mManageHiddenAppsPreference;
@@ -288,6 +290,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     PreferenceCategory appCategory = new PreferenceCategory(prefContext);
     appCategory.setTitle("⚡ Quick Setup & App Control");
     screen.addPreference(appCategory);
+
+    mCooldownDelayPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_delay_title, R.string.self_control_delay_info));
+    mCooldownDelayPreference.setTitle(R.string.self_control_delay_title);
+    mCooldownDelayPreference.setKey("cooldown_delay_card");
+    mCooldownDelayPreference.setOnPreferenceClickListener(
+        pref -> {
+          showDelaySelectionDialog();
+          return true;
+        });
+    appCategory.addPreference(mCooldownDelayPreference);
 
     mProtectionPresetPreference =
         new InfoPreference(
@@ -957,6 +975,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context context = getActivity();
     if (context == null) {
       return;
+    }
+
+    if (mCooldownDelayPreference != null) {
+      int delayMin = SelfControlManager.getDelayMinutes(context);
+      if (delayMin == 0) {
+        mCooldownDelayPreference.setTitle("⚠️ Cooldown Delay: 0 min (Testing Mode)");
+        mCooldownDelayPreference.setSummary(
+            "NO DELAY ACTIVE — Changes apply immediately without friction. Tap here to set a cooldown delay.");
+        mCooldownDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
+      } else {
+        mCooldownDelayPreference.setTitle("⏱️ Cooldown Delay: " + formatMinutesLabel(delayMin));
+        mCooldownDelayPreference.setSummary(
+            "ACTIVE PROTECTION — Relaxing policies requires waiting out "
+                + formatMinutesLabel(delayMin)
+                + ". Tap to adjust.");
+        mCooldownDelayPreference.setIcon(null);
+      }
     }
 
     int installMode = SelfControlManager.getInstallMode(context);
@@ -4402,6 +4437,126 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
         requestUpdateUrlBlocklist(combined);
       }
+    }
+  }
+
+  private void showDelaySelectionDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+
+    String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
+    for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
+      options[i] = formatDelayOptionLabel(PRESET_DELAY_MINUTES[i]);
+    }
+    options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_delay_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which < PRESET_DELAY_MINUTES.length) {
+                requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
+              } else {
+                showCustomDelayPrompt();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showCustomDelayPrompt() {
+    Activity activity = getActivity();
+    final EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setHint(R.string.self_control_delay_custom_hint);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_delay_title)
+        .setMessage(
+            "Recommended starting point: 15 to 30 minutes.\n"
+                + "Recommended daily sweet spot: 30 to 60 minutes.\n"
+                + "Hardcore focus: 2 to 4 hours (120–240 min).\n"
+                + "Behavioral benchmark: 24 hours (1,440 min).\n"
+                + "Maximum safety cap: 2,880 minutes (48 hours).\n\n"
+                + "Enter cooldown duration in minutes:")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              try {
+                int minutes = Integer.parseInt(input.getText().toString().trim());
+                if (minutes > SelfControlManager.MAX_DELAY_MINUTES) {
+                  Toast.makeText(
+                          activity,
+                          "Delay capped at 2,880 minutes (48 hours) for safety",
+                          Toast.LENGTH_LONG)
+                      .show();
+                  minutes = SelfControlManager.MAX_DELAY_MINUTES;
+                }
+                if (minutes >= 0) {
+                  requestSetDelayMinutes(minutes);
+                }
+              } catch (NumberFormatException ignored) {
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void requestSetDelayMinutes(int newMinutes) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    int currentMinutes = SelfControlManager.getDelayMinutes(context);
+    boolean isTightening = newMinutes > currentMinutes;
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+
+    if ((isTightening && instantAllowed) || currentMinutes == 0) {
+      SelfControlManager.setDelayMinutesDirect(context, newMinutes);
+      Toast.makeText(
+              context,
+              getString(R.string.self_control_delay_updated_toast, formatMinutesLabel(newMinutes)),
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      String title =
+          getString(R.string.self_control_pending_set_delay_title, formatMinutesLabel(newMinutes));
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_DELAY,
+          "",
+          String.valueOf(newMinutes),
+          title);
+    }
+  }
+
+  private String formatDelayOptionLabel(int minutes) {
+    if (minutes == 0) {
+      return getString(R.string.self_control_delay_zero);
+    } else if (minutes == 15) {
+      return "15 minutes (Beginner Calibration)";
+    } else if (minutes == 30) {
+      return "30 minutes (Craving Interruption)";
+    } else if (minutes == 60) {
+      return "1 hour (Daily Sweet Spot - Recommended)";
+    } else if (minutes == 120) {
+      return "2 hours (Hardcore Focus)";
+    } else if (minutes == 240) {
+      return "4 hours (Deep Work)";
+    } else if (minutes == 480) {
+      return "8 hours (Workday Lock)";
+    } else if (minutes == 720) {
+      return "12 hours (Half Day)";
+    } else if (minutes == 1440) {
+      return "24 hours (1 day - Sleep On It)";
+    } else if (minutes == 2880) {
+      return "48 hours (2 days - Maximum Safety Cap)";
+    } else {
+      return formatMinutesLabel(minutes);
     }
   }
 
