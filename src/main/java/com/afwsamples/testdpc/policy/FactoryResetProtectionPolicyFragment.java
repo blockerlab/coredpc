@@ -16,6 +16,7 @@
 
 package com.afwsamples.testdpc.policy;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Fragment;
 import android.app.admin.DevicePolicyManager;
@@ -25,6 +26,7 @@ import android.content.Context;
 import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -47,6 +49,7 @@ import java.util.List;
 public class FactoryResetProtectionPolicyFragment extends Fragment
     implements AdapterView.OnItemSelectedListener, View.OnClickListener {
 
+  private static final String TAG = "FrpPolicyFragment";
   private static final int DISABLED = 0;
   private static final int ENABLED = 1;
 
@@ -111,8 +114,24 @@ public class FactoryResetProtectionPolicyFragment extends Fragment
     mAccountsAdapter.clear();
     mFrpEnabledSpinner.setSelection(DISABLED);
 
-    FactoryResetProtectionPolicy mFrpPolicy =
-        mDevicePolicyManager.getFactoryResetProtectionPolicy(mAdminComponentName);
+    FactoryResetProtectionPolicy mFrpPolicy = null;
+    try {
+      mFrpPolicy = mDevicePolicyManager.getFactoryResetProtectionPolicy(mAdminComponentName);
+    } catch (Exception e) {
+      Log.e(TAG, "Factory reset protection policy is not supported on this device/ROM", e);
+      Activity activity = getActivity();
+      if (activity != null && !activity.isFinishing()) {
+        new AlertDialog.Builder(activity)
+            .setTitle("FRP Not Supported on This Device")
+            .setIcon(android.R.drawable.ic_dialog_alert)
+            .setMessage(
+                "This device or emulator does not support the Android persistent data block service required for Enterprise Factory Reset Protection.\n\n("
+                    + e.getMessage()
+                    + ")")
+            .setPositiveButton(android.R.string.ok, null)
+            .show();
+      }
+    }
     if (mFrpPolicy != null) {
       mAccountsAdapter.addAll(mFrpPolicy.getFactoryResetProtectionAccounts());
       mFrpEnabledSpinner.setSelection(
@@ -154,17 +173,35 @@ public class FactoryResetProtectionPolicyFragment extends Fragment
     if (id == R.id.add_account_button) {
       createAddAccountDialog();
     } else if (id == R.id.clear_frp_button) {
-      mDevicePolicyManager.setFactoryResetProtectionPolicy(mAdminComponentName, null);
-      refreshUi();
-      showToast(R.string.cleared_factory_reset_protection_policy);
+      try {
+        mDevicePolicyManager.setFactoryResetProtectionPolicy(mAdminComponentName, null);
+        refreshUi();
+        showToast(R.string.cleared_factory_reset_protection_policy);
+      } catch (Exception e) {
+        Log.e(TAG, "Failed clearing FRP policy", e);
+        Activity activity = getActivity();
+        if (activity != null) {
+          Toast.makeText(activity, "FRP not supported: " + e.getMessage(), Toast.LENGTH_LONG)
+              .show();
+        }
+      }
     } else if (id == R.id.save_frp_button) {
-      mDevicePolicyManager.setFactoryResetProtectionPolicy(
-          mAdminComponentName,
-          new FactoryResetProtectionPolicy.Builder()
-              .setFactoryResetProtectionAccounts(mAccounts)
-              .setFactoryResetProtectionEnabled(mEnabled)
-              .build());
-      showToast(R.string.saved_factory_reset_protection_policy);
+      try {
+        mDevicePolicyManager.setFactoryResetProtectionPolicy(
+            mAdminComponentName,
+            new FactoryResetProtectionPolicy.Builder()
+                .setFactoryResetProtectionAccounts(mAccounts)
+                .setFactoryResetProtectionEnabled(mEnabled)
+                .build());
+        showToast(R.string.saved_factory_reset_protection_policy);
+      } catch (Exception e) {
+        Log.e(TAG, "Failed saving FRP policy", e);
+        Activity activity = getActivity();
+        if (activity != null) {
+          Toast.makeText(activity, "FRP not supported: " + e.getMessage(), Toast.LENGTH_LONG)
+              .show();
+        }
+      }
     }
   }
 

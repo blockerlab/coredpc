@@ -579,6 +579,26 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
       mFrpPolicyPreference.setOnPreferenceClickListener(
           pref -> {
+            try {
+              mDpm.getFactoryResetProtectionPolicy(mAdminComponent);
+            } catch (UnsupportedOperationException | SecurityException e) {
+              Activity activity = getActivity();
+              if (activity != null && !activity.isFinishing()) {
+                new AlertDialog.Builder(activity)
+                    .setTitle("FRP Not Supported on This Device")
+                    .setIcon(android.R.drawable.ic_dialog_alert)
+                    .setMessage(
+                        "Enterprise Factory Reset Protection requires hardware Persistent Data Block support (OEM FRP partition).\n\n"
+                            + "This device or emulator does not support this service, so FRP cannot be enabled.\n\n("
+                            + e.getMessage()
+                            + ")")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+              }
+              return true;
+            } catch (Exception ignored) {
+            }
+
             showDangerConfirmationDialog(
                 R.string.self_control_frp_policy_info,
                 () ->
@@ -717,6 +737,21 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (mDisallowFactoryResetPreference != null) {
       mDisallowFactoryResetPreference.setChecked(
           mUserManager.hasUserRestriction(UserManager.DISALLOW_FACTORY_RESET));
+    }
+    if (mFrpPolicyPreference != null) {
+      boolean supported = true;
+      try {
+        mDpm.getFactoryResetProtectionPolicy(mAdminComponent);
+      } catch (UnsupportedOperationException | SecurityException e) {
+        supported = false;
+      } catch (Exception ignored) {
+      }
+      if (!supported) {
+        mFrpPolicyPreference.setSummary(
+            "⚠️ Hardware Unsupported — Device/emulator lacks Persistent Data Block partition");
+      } else {
+        mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
+      }
     }
   }
 
