@@ -107,6 +107,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private PackageManager mPm;
   private ComponentName mAdminComponent;
 
+  private PreferenceCategory mDelayCategory;
   private PreferenceCategory mPendingCategory;
   private InfoPreference mCooldownDelayPreference;
   private InfoPreference mInstallModePreference;
@@ -116,6 +117,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   // Browser & WebView Hardening
   private InfoSwitchPreference mBrowserIncognitoPreference;
   private InfoSwitchPreference mBrowserSafeSearchPreference;
+  private InfoPreference mSearchEnginePolicyPreference;
   private InfoPreference mYouTubeRestrictedPreference;
   private InfoSwitchPreference mBrowserHistoryPreference;
   private InfoPreference mBrowserBlocklistPreference;
@@ -280,9 +282,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     setPreferenceScreen(screen);
 
     // 1. Cooldown Delay Shield (Master Governor)
-    PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle("⏱️ Cooldown Delay Shield");
-    screen.addPreference(delayCategory);
+    mDelayCategory = new PreferenceCategory(prefContext);
+    mDelayCategory.setTitle("⏱️ Cooldown Delay Shield");
+    screen.addPreference(mDelayCategory);
 
     mCooldownDelayPreference =
         new InfoPreference(
@@ -298,7 +300,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showDelaySelectionDialog();
           return true;
         });
-    delayCategory.addPreference(mCooldownDelayPreference);
+    mDelayCategory.addPreference(mCooldownDelayPreference);
 
     // 2. Pending Changes Category
     mPendingCategory = new PreferenceCategory(prefContext);
@@ -421,6 +423,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_browser_safesearch_summary,
             R.string.self_control_browser_safesearch_info);
     coreCategory.addPreference(mBrowserSafeSearchPreference);
+
+    mSearchEnginePolicyPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_search_engine_title,
+                    R.string.self_control_search_engine_info));
+    mSearchEnginePolicyPreference.setTitle(R.string.self_control_search_engine_title);
+    mSearchEnginePolicyPreference.setKey("search_engine_policy");
+    mSearchEnginePolicyPreference.setOnPreferenceClickListener(
+        pref -> {
+          showSearchEnginePolicyDialog();
+          return true;
+        });
+    coreCategory.addPreference(mSearchEnginePolicyPreference);
 
     mBrowserIncognitoPreference =
         createBrowserSwitch(
@@ -932,6 +951,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       getActivity().getActionBar().setTitle(R.string.self_control_title);
     }
     SelfControlManager.reconcileSmartInstallPackages(getActivity());
+    SelfControlManager.checkAndNotifyZeroDelay(getActivity());
     refreshAllUi();
     mUiHandler.removeCallbacks(mTickRunnable);
     mUiHandler.post(mTickRunnable);
@@ -957,17 +977,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (mCooldownDelayPreference != null) {
       int delayMin = SelfControlManager.getDelayMinutes(context);
       if (delayMin == 0) {
-        mCooldownDelayPreference.setTitle("⚠️ Cooldown Delay: 0 min (Testing Mode)");
+        if (mDelayCategory != null) {
+          mDelayCategory.setTitle("⚠️ CRITICAL SECURITY WARNING");
+        }
+        mCooldownDelayPreference.setTitle("🚨 NO COOLDOWN DELAY (0m Active)");
         mCooldownDelayPreference.setSummary(
-            "NO DELAY ACTIVE — Changes apply immediately without friction. Tap here to set a cooldown delay.");
+            "UNPROTECTED: Protection policies can be disabled immediately with zero friction! Tap here to configure a cooldown delay (e.g. 1 hour, 24 hours).");
         mCooldownDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
       } else {
-        mCooldownDelayPreference.setTitle("⏱️ Cooldown Delay: " + formatMinutesLabel(delayMin));
+        if (mDelayCategory != null) {
+          mDelayCategory.setTitle("🛡️ Self-Control Protection Status");
+        }
+        mCooldownDelayPreference.setTitle("🛡️ Cooldown Delay: " + formatMinutesLabel(delayMin) + " (Active)");
+        int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
+        String floorText = floorMin > 0 ? (" • Floor: " + formatMinutesLabel(floorMin)) : "";
         mCooldownDelayPreference.setSummary(
-            "ACTIVE PROTECTION — Relaxing policies requires waiting out "
+            "ENFORCED: Any reduction in protection strictly requires waiting out "
                 + formatMinutesLabel(delayMin)
+                + floorText
                 + ". Tap to adjust.");
-        mCooldownDelayPreference.setIcon(null);
+        mCooldownDelayPreference.setIcon(android.R.drawable.ic_lock_lock);
       }
     }
 
@@ -1002,6 +1031,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // Browser & WebView
     mBrowserIncognitoPreference.setChecked(SelfControlManager.isBrowserIncognitoDisabled(context));
     mBrowserSafeSearchPreference.setChecked(SelfControlManager.isBrowserSafeSearchForced(context));
+    if (mSearchEnginePolicyPreference != null) {
+      mSearchEnginePolicyPreference.setSummary(SearchEngineCatalog.getModeSummary(context));
+    }
     if (mYouTubeRestrictedPreference != null) {
       int ytMode = SelfControlManager.getYouTubeRestrictedMode(context);
       String ytSummary;
@@ -1591,6 +1623,139 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           policyKey,
           String.valueOf(enable),
           title);
+    }
+  }
+
+  private void showSearchEnginePolicyDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int currentMode = SearchEngineCatalog.getSearchEngineMode(activity);
+    String[] modes =
+        new String[] {
+          "🌐 Unrestricted (All search engines accessible)",
+          "🛡️ Block Alternative Engines (Blocks 720+ obscure/proxy search engines; major engines allowed)",
+          "🔒 Strict Allowlist (Only selected search engines allowed; all others blocked)"
+        };
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_search_engine_title)
+        .setSingleChoiceItems(
+            modes,
+            currentMode,
+            (dialog, which) -> {
+              dialog.dismiss();
+              if (which != currentMode) {
+                handleSearchEngineModeChange(which);
+              } else if (which == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
+                showAllowedSearchEnginesPicker();
+              }
+            })
+        .setNeutralButton(
+            "Select Allowed Engines",
+            (dialog, which) -> {
+              showAllowedSearchEnginesPicker();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void handleSearchEngineModeChange(int newMode) {
+    Activity activity = getActivity();
+    if (activity == null) return;
+    int currentMode = SearchEngineCatalog.getSearchEngineMode(activity);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE, "");
+
+    // Tightening: higher mode (more restrictive: Unrestricted < Block Alternatives < Strict Allowlist)
+    if ((newMode > currentMode && instantAllowed) || delayMin == 0) {
+      SearchEngineCatalog.setSearchEngineModeDirect(activity, newMode);
+      Toast.makeText(
+              activity, "Search engine policy updated immediately.", Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+      if (newMode == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
+        showAllowedSearchEnginesPicker();
+      }
+    } else {
+      String modeName =
+          newMode == SearchEngineCatalog.MODE_UNRESTRICTED
+              ? "Unrestricted"
+              : (newMode == SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES
+                  ? "Block Alternative Engines"
+                  : "Strict Allowlist");
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE,
+          "",
+          String.valueOf(newMode),
+          "Change Search Engine Mode to " + modeName);
+    }
+  }
+
+  private void showAllowedSearchEnginesPicker() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SearchEngineCatalog.MajorEngine[] engines = SearchEngineCatalog.MAJOR_ENGINES;
+    String[] names = new String[engines.length];
+    boolean[] checked = new boolean[engines.length];
+    Set<String> currentlyAllowed = SearchEngineCatalog.getAllowedMajorEngineIds(activity);
+
+    for (int i = 0; i < engines.length; i++) {
+      names[i] = engines[i].displayName + " (" + engines[i].domains[0] + ")";
+      checked[i] = currentlyAllowed.contains(engines[i].id);
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Approved Search Engines")
+        .setMultiChoiceItems(
+            names,
+            checked,
+            (dialog, which, isChecked) -> {
+              checked[which] = isChecked;
+            })
+        .setPositiveButton(
+            "Save",
+            (dialog, which) -> {
+              Set<String> newAllowed = new HashSet<>();
+              for (int i = 0; i < engines.length; i++) {
+                if (checked[i]) {
+                  newAllowed.add(engines[i].id);
+                }
+              }
+              handleAllowedSearchEnginesChange(newAllowed);
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void handleAllowedSearchEnginesChange(Set<String> newAllowed) {
+    Activity activity = getActivity();
+    if (activity == null) return;
+    Set<String> currentlyAllowed = SearchEngineCatalog.getAllowedMajorEngineIds(activity);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES, "");
+
+    // Tightening: only removing engines (newAllowed is subset of currentlyAllowed)
+    boolean isTightening = currentlyAllowed.containsAll(newAllowed);
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SearchEngineCatalog.setAllowedMajorEngineIdsDirect(activity, newAllowed);
+      Toast.makeText(
+              activity, "Allowed search engines updated immediately.", Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES,
+          "",
+          TextUtils.join(",", newAllowed),
+          "Update Allowed Search Engines (" + newAllowed.size() + " engines allowed)");
     }
   }
 

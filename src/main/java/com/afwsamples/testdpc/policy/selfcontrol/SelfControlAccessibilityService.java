@@ -545,6 +545,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   protected void onServiceConnected() {
     super.onServiceConnected();
     Log.i(TAG, "SelfControlAccessibilityService connected!");
+    SelfControlManager.checkAndNotifyZeroDelay(this);
     // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
     if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
         && !SelfControlManager.hasPendingChange(
@@ -938,6 +939,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           return true;
         }
       }
+
+      // 6. Check Search Engine Domain Restrictions
+      if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED) {
+        String seHit = findBlockedSearchEngineInTree(scanRoot, 0);
+        if (seHit != null) {
+          triggerSmartExit(pkg, "Search Engine restriction triggered", seHit);
+          return true;
+        }
+      }
     } finally {
       if (scanRoot != root && scanRoot != null) {
         scanRoot.recycle();
@@ -1176,6 +1186,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
         String found = findCompiledMatchInTree(child, index, clearEditableOnMatch, depth + 1);
+        child.recycle();
+        if (found != null) {
+          return found;
+        }
+      }
+    }
+    return null;
+  }
+
+  private String findBlockedSearchEngineInTree(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 15) {
+      return null;
+    }
+    if (node.isVisibleToUser()) {
+      CharSequence text = node.getText();
+      if (!TextUtils.isEmpty(text)) {
+        String str = text.toString().trim();
+        if (str.contains(".") && SearchEngineCatalog.isSearchEngineDomainBlocked(this, str)) {
+          if (node.isEditable()) {
+            clearEditableNodeText(node);
+          }
+          return str;
+        }
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        String found = findBlockedSearchEngineInTree(child, depth + 1);
         child.recycle();
         if (found != null) {
           return found;

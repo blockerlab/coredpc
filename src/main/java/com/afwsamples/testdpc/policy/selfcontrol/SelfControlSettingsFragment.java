@@ -622,6 +622,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     if (activity != null) {
       activity.invalidateOptionsMenu();
+      SelfControlManager.checkAndNotifyZeroDelay(activity);
     }
     refreshUi();
   }
@@ -632,6 +633,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     Activity activity = getActivity();
     if (activity != null) {
       activity.invalidateOptionsMenu();
+      SelfControlManager.checkAndNotifyZeroDelay(activity);
     }
   }
 
@@ -680,13 +682,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (mDelayPreference != null) {
       int delayMin = SelfControlManager.getDelayMinutes(context);
       if (delayMin == 0) {
-        mDelayPreference.setTitle("⚠️ " + getString(R.string.self_control_delay_title));
-        mDelayPreference.setSummary("⚠️ 0 minutes (Testing Mode — No cooldown delay active; changes apply immediately)");
+        mDelayPreference.setTitle("🚨 " + getString(R.string.self_control_delay_title) + " (0m Active)");
+        mDelayPreference.setSummary("⚠️ UNPROTECTED: No cooldown delay active. Policy changes apply immediately without friction. Tap to configure an effective delay.");
         mDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
       } else {
-        mDelayPreference.setTitle(R.string.self_control_delay_title);
-        mDelayPreference.setSummary("⏱️ " + formatMinutesLabel(delayMin) + " (Active Protection)");
-        mDelayPreference.setIcon(null);
+        mDelayPreference.setTitle("🛡️ " + getString(R.string.self_control_delay_title));
+        int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
+        String floorText = floorMin > 0 ? (" • Floor: " + formatMinutesLabel(floorMin)) : "";
+        mDelayPreference.setSummary("ENFORCED: " + formatMinutesLabel(delayMin) + floorText + " — Mandatory friction period before any policy can be relaxed or removed.");
+        mDelayPreference.setIcon(android.R.drawable.ic_lock_lock);
       }
     }
     if (mInstantTighteningPreference != null) {

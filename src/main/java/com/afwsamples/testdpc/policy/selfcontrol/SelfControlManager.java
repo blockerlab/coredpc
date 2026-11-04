@@ -58,6 +58,7 @@ import android.widget.Toast;
 import androidx.core.app.NotificationCompat;
 import com.afwsamples.testdpc.BootReceiver;
 import com.afwsamples.testdpc.DeviceAdminReceiver;
+import com.afwsamples.testdpc.PolicyManagementActivity;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.NotificationUtil;
 import com.afwsamples.testdpc.common.Util;
@@ -274,6 +275,8 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_PROTECTED_COMPANIONS = "set_protected_companions";
   public static final String ACTION_TYPE_SET_BASELINE_FLOOR = "set_baseline_floor";
   public static final String ACTION_TYPE_SET_BASELINE_POLICIES = "set_baseline_policies";
+  public static final String ACTION_TYPE_SET_SEARCH_ENGINE_MODE = "set_search_engine_mode";
+  public static final String ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES = "set_allowed_search_engines";
 
   private static JSONObject sCachedPackJson;
   private static List<String> sCachedBuiltinDomains;
@@ -415,7 +418,7 @@ public class SelfControlManager {
     }
   }
 
-  private static SharedPreferences getPrefs(Context context) {
+  static SharedPreferences getPrefs(Context context) {
     Context appContext = context.getApplicationContext();
     if (Util.SDK_INT >= VERSION_CODES.N) {
       Context deviceContext = appContext.createDeviceProtectedStorageContext();
@@ -481,6 +484,7 @@ public class SelfControlManager {
         applyUserRestrictionWithAutoTime(context, UserManager.DISALLOW_CONFIG_DATE_TIME, true);
       }
     }
+    checkAndNotifyZeroDelay(context);
   }
 
   public static boolean isInstantTighteningAllowed(Context context) {
@@ -2958,6 +2962,13 @@ public class SelfControlManager {
       blockedUrls.add("t.me/+*");
       blockedUrls.add("telegram.me/joinchat*");
     }
+    List<String> searchEngineBlocked = SearchEngineCatalog.getBlockedDomainsForPolicy(context);
+    for (String seDomain : searchEngineBlocked) {
+      if (blockedUrls.size() >= 950) {
+        break;
+      }
+      blockedUrls.add(seDomain);
+    }
     if (isBuiltinAdultPackEnabled(context)) {
       for (String d : getBuiltinAdultPackDomains(context)) {
         if (blockedUrls.size() >= 950) {
@@ -3880,6 +3891,55 @@ public class SelfControlManager {
     return false;
   }
 
+  public static final int ZERO_DELAY_NOTIFICATION_ID = 10099;
+
+  public static void checkAndNotifyZeroDelay(Context context) {
+    if (context == null) {
+      return;
+    }
+    NotificationManager nm =
+        (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+    if (nm == null) {
+      return;
+    }
+    int delayMin = getDelayMinutes(context);
+    if (delayMin == 0) {
+      Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+      if (intent == null) {
+        intent = new Intent(context, PolicyManagementActivity.class);
+      }
+      intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      PendingIntent pi =
+          PendingIntent.getActivity(
+              context,
+              0,
+              intent,
+              PendingIntent.FLAG_UPDATE_CURRENT
+                  | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                      ? PendingIntent.FLAG_IMMUTABLE
+                      : 0));
+
+      String title = "⚠️ Cooldown Delay is 0m (Unprotected)";
+      String body =
+          "Your device protection has no cooldown delay. All policies can be disabled immediately without waiting. Tap to set an effective cooldown delay.";
+
+      Notification notification =
+          NotificationUtil.getNotificationBuilder(context)
+              .setSmallIcon(R.drawable.ic_launcher)
+              .setContentTitle(title)
+              .setContentText(body)
+              .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+              .setPriority(NotificationCompat.PRIORITY_HIGH)
+              .setOngoing(true)
+              .setOnlyAlertOnce(true)
+              .setContentIntent(pi)
+              .build();
+      nm.notify(ZERO_DELAY_NOTIFICATION_ID, notification);
+    } else {
+      nm.cancel(ZERO_DELAY_NOTIFICATION_ID);
+    }
+  }
+
   private static void notifySmartSuspended(Context context, String packageName) {
     String label = getAppLabel(context, packageName);
     String title = context.getString(R.string.self_control_smart_suspended_title);
@@ -4373,6 +4433,30 @@ public class SelfControlManager {
         } catch (JSONException e) {
           Log.w(TAG, "Invalid baseline policies targetValue: " + change.targetValue, e);
         }
+        break;
+
+      case ACTION_TYPE_SET_SEARCH_ENGINE_MODE:
+        try {
+          int seMode = Integer.parseInt(change.targetValue);
+          SearchEngineCatalog.setSearchEngineModeDirect(context, seMode);
+          success = true;
+        } catch (NumberFormatException e) {
+          Log.w(TAG, "Invalid search engine mode targetValue: " + change.targetValue, e);
+        }
+        break;
+
+      case ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES:
+        Set<String> allowedEngines = new HashSet<>();
+        if (!TextUtils.isEmpty(change.targetValue)) {
+          for (String s : change.targetValue.split(",")) {
+            String t = s.trim();
+            if (!t.isEmpty()) {
+              allowedEngines.add(t);
+            }
+          }
+        }
+        SearchEngineCatalog.setAllowedMajorEngineIdsDirect(context, allowedEngines);
+        success = true;
         break;
     }
 
