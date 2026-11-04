@@ -1690,10 +1690,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private static final String[] UNIFIED_DNS_PRESET_NAMES = {
-    "CleanBrowsing Family Filter (Default / Recommended)",
-    "CleanBrowsing Adult Filter",
-    "Cloudflare 1.1.1.3 Family (Malware & Adult Block)",
-    "AdGuard Family Protection (Ad & Adult Block)",
+    "CleanBrowsing Family Filter (Adult + SafeSearch + YouTube Moderate)",
+    "CleanBrowsing Adult Filter (Adult Block only — YouTube Unrestricted)",
+    "Cloudflare 1.1.1.3 Family (Malware & Adult — YouTube Unrestricted)",
+    "AdGuard Family Protection (Ad & Adult + YouTube Moderate)",
     "Custom DNS Host & Template…",
     "Off / Unlocked (Disable Enforcement)"
   };
