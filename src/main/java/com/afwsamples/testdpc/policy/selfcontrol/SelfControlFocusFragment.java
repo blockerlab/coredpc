@@ -82,7 +82,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private SelfControlFragment.InfoPreference mKioskSessionPref;
   private SelfControlFragment.InfoPreference mConfigKioskAppsPref;
 
-  private PreferenceCategory mRoutinesCategory;
   private SelfControlFragment.InfoPreference mNamedSchedulesPreference;
   private SelfControlFragment.InfoPreference mDailyQuotasPreference;
 
@@ -97,10 +96,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 1. Immediate Device Lockdown
+    // 1. Immediate App Lockdown
     mPanicCategory = new PreferenceCategory(prefContext);
     mPanicCategory.setKey("panic_category");
-    mPanicCategory.setTitle("🛑 Immediate Device Lockdown");
+    mPanicCategory.setTitle("🛑 Immediate App Lockdown");
     screen.addPreference(mPanicCategory);
 
     mPanicSessionPref =
@@ -126,10 +125,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Lockdown Target Apps",
+                    "Apps Blocked During Lockdown",
                     "Configure which applications and browsers are suspended during an Immediate Device Lockdown session.\n\nUse the Auto-Detect button inside the app picker to automatically select detected games, social media, video, and catalog browsers."));
     mConfigPanicAppsPref.setKey("config_panic_apps_pref");
-    mConfigPanicAppsPref.setTitle("Configure Lockdown Target Apps");
+    mConfigPanicAppsPref.setTitle("Apps Blocked During Lockdown");
     mConfigPanicAppsPref.setOnPreferenceClickListener(
         pref -> {
           showPanicAppsConfigDialog();
@@ -137,10 +136,44 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mPanicCategory.addPreference(mConfigPanicAppsPref);
 
+    mNamedSchedulesPreference =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    getString(R.string.self_control_named_schedules_title),
+                    getString(R.string.self_control_named_schedules_info)));
+    mNamedSchedulesPreference.setTitle("Daily Recurring Schedules");
+    mNamedSchedulesPreference.setKey("named_schedules");
+    mNamedSchedulesPreference.setOnPreferenceClickListener(
+        pref -> {
+          showNamedSchedulesManagerDialog();
+          return true;
+        });
+    mPanicCategory.addPreference(mNamedSchedulesPreference);
+
+    mDailyQuotasPreference =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    getString(R.string.self_control_daily_quotas_title),
+                    getString(R.string.self_control_daily_quotas_info)));
+    mDailyQuotasPreference.setTitle(R.string.self_control_daily_quotas_title);
+    mDailyQuotasPreference.setKey("daily_quotas");
+    mDailyQuotasPreference.setOnPreferenceClickListener(
+        pref -> {
+          showDailyQuotasManagerDialog();
+          return true;
+        });
+    mPanicCategory.addPreference(mDailyQuotasPreference);
+
     // 2. Timed Deep-Focus Kiosk Sessions
     mKioskCategory = new PreferenceCategory(prefContext);
     mKioskCategory.setKey("kiosk_category");
-    mKioskCategory.setTitle("🔒 Timed Deep-Focus Kiosk Mode");
+    mKioskCategory.setTitle("🔒 Deep-Focus Kiosk Mode");
     screen.addPreference(mKioskCategory);
 
     mKioskSessionPref =
@@ -166,56 +199,16 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Allowed Essential Apps",
+                    "Apps Allowed in Kiosk Mode",
                     "Select the specific productivity and utility tools allowed to launch during Deep-Focus Kiosk mode.\n\nUse the Auto-Detect button inside the app picker to instantly include basic device utilities."));
     mConfigKioskAppsPref.setKey("config_kiosk_apps_pref");
-    mConfigKioskAppsPref.setTitle("Configure Allowed Essential Apps");
+    mConfigKioskAppsPref.setTitle("Apps Allowed in Kiosk Mode");
     mConfigKioskAppsPref.setOnPreferenceClickListener(
         pref -> {
           showKioskAppsConfigDialog();
           return true;
         });
     mKioskCategory.addPreference(mConfigKioskAppsPref);
-
-    // 3. Scheduled Routines & Daily Quotas
-    mRoutinesCategory = new PreferenceCategory(prefContext);
-    mRoutinesCategory.setKey("routines_category");
-    mRoutinesCategory.setTitle("📅 Scheduled Routines & Daily Quotas");
-    screen.addPreference(mRoutinesCategory);
-
-    mNamedSchedulesPreference =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    getString(R.string.self_control_named_schedules_title),
-                    getString(R.string.self_control_named_schedules_info)));
-    mNamedSchedulesPreference.setTitle(R.string.self_control_named_schedules_title);
-    mNamedSchedulesPreference.setKey("named_schedules");
-    mNamedSchedulesPreference.setOnPreferenceClickListener(
-        pref -> {
-          showNamedSchedulesManagerDialog();
-          return true;
-        });
-    mRoutinesCategory.addPreference(mNamedSchedulesPreference);
-
-    mDailyQuotasPreference =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    getString(R.string.self_control_daily_quotas_title),
-                    getString(R.string.self_control_daily_quotas_info)));
-    mDailyQuotasPreference.setTitle(R.string.self_control_daily_quotas_title);
-    mDailyQuotasPreference.setKey("daily_quotas");
-    mDailyQuotasPreference.setOnPreferenceClickListener(
-        pref -> {
-          showDailyQuotasManagerDialog();
-          return true;
-        });
-    mRoutinesCategory.addPreference(mDailyQuotasPreference);
 
     refreshAllUi();
   }
