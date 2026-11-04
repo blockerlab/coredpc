@@ -2452,6 +2452,29 @@ public class SelfControlManager {
     }
   }
 
+  public static boolean hasOverlayPermission(Context context, String packageName) {
+    if (Util.SDK_INT < VERSION_CODES.M || TextUtils.isEmpty(packageName)) {
+      return true;
+    }
+    if (context.getPackageName().equals(packageName)) {
+      return Settings.canDrawOverlays(context);
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+      AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+      if (appOps == null) {
+        return false;
+      }
+      int mode =
+          appOps.checkOpNoThrow(
+              AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, ai.uid, packageName);
+      return mode == AppOpsManager.MODE_ALLOWED;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
   public static long getTodayForegroundMinutes(Context context, String packageName) {
     UsageStatsManager usm =
         (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
@@ -3596,6 +3619,19 @@ public class SelfControlManager {
     return result;
   }
 
+  public static boolean hasPendingChange(Context context, String actionType) {
+    if (context == null || TextUtils.isEmpty(actionType)) {
+      return false;
+    }
+    List<PendingChange> changes = getPendingChanges(context);
+    for (PendingChange change : changes) {
+      if (actionType.equals(change.actionType)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public static PendingChange queuePendingChange(
       Context context,
       String actionType,
@@ -4350,6 +4386,68 @@ public class SelfControlManager {
     }
     PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
     return pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName());
+  }
+
+  public static boolean isIgnoringBatteryOptimizations(Context context, String packageName) {
+    if (Util.SDK_INT < VERSION_CODES.M || TextUtils.isEmpty(packageName)) {
+      return true;
+    }
+    PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+    return pm != null && pm.isIgnoringBatteryOptimizations(packageName);
+  }
+
+  public static Intent getOemAutostartIntent(Context context) {
+    String manufacturer = android.os.Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+    Intent intent = new Intent();
+    try {
+      if (manufacturer.contains("xiaomi")
+          || manufacturer.contains("redmi")
+          || manufacturer.contains("poco")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+      } else if (manufacturer.contains("samsung")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.ui.battery.BatteryActivity"));
+      } else if (manufacturer.contains("oppo")
+          || manufacturer.contains("realme")
+          || manufacturer.contains("oneplus")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity"));
+      } else if (manufacturer.contains("huawei") || manufacturer.contains("honor")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControl"));
+      } else if (manufacturer.contains("vivo") || manufacturer.contains("iqoo")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"));
+      } else if (manufacturer.contains("asus")) {
+        intent.setComponent(
+            new ComponentName(
+                "com.asus.mobilemanager",
+                "com.asus.mobilemanager.autostart.AutoStartActivity"));
+      }
+      if (intent.getComponent() != null
+          && context
+                  .getPackageManager()
+                  .resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+              != null) {
+        return intent;
+      }
+    } catch (Exception ignored) {
+    }
+    if (Util.SDK_INT >= VERSION_CODES.M) {
+      return new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+    }
+    return new Intent(Settings.ACTION_SETTINGS);
   }
 
   public static boolean needsActiveBackgroundGuard(Context context) {

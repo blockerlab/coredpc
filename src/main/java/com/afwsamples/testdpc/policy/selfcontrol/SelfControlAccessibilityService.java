@@ -542,6 +542,19 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   }
 
   @Override
+  protected void onServiceConnected() {
+    super.onServiceConnected();
+    Log.i(TAG, "SelfControlAccessibilityService connected!");
+    // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
+    if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
+        && !SelfControlManager.hasPendingChange(
+            this, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
+      SelfControlManager.setLockAccessibilityInSettingsDirect(this, true);
+      Log.i(TAG, "Auto-enabled Lock Accessibility in Settings upon service connection");
+    }
+  }
+
+  @Override
   public void onAccessibilityEvent(AccessibilityEvent event) {
     if (event == null) {
       return;
@@ -639,7 +652,21 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     return "com.android.settings".equals(pkg)
         || pkg.endsWith(".settings")
-        || "com.miui.securitycenter".equals(pkg);
+        || "com.miui.securitycenter".equals(pkg)
+        || "com.miui.securityadd".equals(pkg)
+        || "com.miui.cleanmaster".equals(pkg)
+        || "com.samsung.android.sm".equals(pkg)
+        || "com.samsung.android.lool".equals(pkg)
+        || "com.samsung.android.sm_cn".equals(pkg)
+        || "com.coloros.safecenter".equals(pkg)
+        || "com.oplus.battery".equals(pkg)
+        || "com.oplus.safecenter".equals(pkg)
+        || "com.nearme.safecenter".equals(pkg)
+        || "com.huawei.systemmanager".equals(pkg)
+        || "com.iqoo.secure".equals(pkg)
+        || "com.vivo.permissionmanager".equals(pkg)
+        || "com.transsion.phonemaster".equals(pkg)
+        || "com.asus.mobilemanager".equals(pkg);
   }
 
   /**
@@ -738,6 +765,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               if (isA11yScreen && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
                 triggerHardenedSettingsLockout(
                     root, "Companion Accessibility locked: " + label, compPkg);
+                return true;
+              }
+
+              // Overlay / Appear on top subscreen (prevent revoking)
+              boolean isOverlayScreen =
+                  visibleScreen.contains("display over other apps")
+                      || visibleScreen.contains("appear on top")
+                      || visibleScreen.contains("draw over other apps");
+              if (isOverlayScreen && SelfControlManager.hasOverlayPermission(this, compPkg)) {
+                triggerHardenedSettingsLockout(
+                    root, "Companion Overlay permission locked: " + label, compPkg);
+                return true;
+              }
+
+              // Battery Unrestricted / Background usage subscreen (prevent switching to optimized or restricted)
+              boolean isBatteryScreen =
+                  (visibleScreen.contains("battery") || visibleScreen.contains("power"))
+                      && (visibleScreen.contains("unrestricted")
+                          || visibleScreen.contains("optimize battery")
+                          || visibleScreen.contains("allow background activity")
+                          || visibleScreen.contains("auto-launch"));
+              if (isBatteryScreen
+                  && SelfControlManager.isIgnoringBatteryOptimizations(this, compPkg)) {
+                triggerHardenedSettingsLockout(
+                    root, "Companion Battery settings locked: " + label, compPkg);
                 return true;
               }
             }

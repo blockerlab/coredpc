@@ -1022,6 +1022,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mLockAccessibilityPreference != null) {
       boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(context);
+      boolean serviceActive = SelfControlManager.isAccessibilityGuardServiceEnabled(context);
+      if (serviceActive
+          && !locked
+          && !SelfControlManager.hasPendingChange(
+              context, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
+        SelfControlManager.setLockAccessibilityInSettingsDirect(context, true);
+        locked = true;
+      }
       mLockAccessibilityPreference.setChecked(locked);
       boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(context);
       mLockAccessibilityPreference.setSummary(
@@ -3868,12 +3876,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if (isProt) {
         boolean hasUsage = SelfControlManager.hasUsageStatsPermission(activity, pkg);
         boolean hasA11y = SelfControlManager.isAccessibilityServiceEnabled(activity, pkg);
+        boolean hasOverlay = SelfControlManager.hasOverlayPermission(activity, pkg);
+        boolean hasBatt = SelfControlManager.isIgnoringBatteryOptimizations(activity, pkg);
         labels[i] =
             label
-                + " [Usage: "
-                + (hasUsage ? "✓" : "MISSING")
-                + " | A11y: "
-                + (hasA11y ? "✓" : "OFF")
+                + " ["
+                + (hasUsage ? "Usage✓" : "Usage✗")
+                + " | "
+                + (hasA11y ? "A11y✓" : "A11y-")
+                + " | "
+                + (hasOverlay ? "Overlay✓" : "Overlay-")
+                + " | "
+                + (hasBatt ? "Batt✓" : "Batt-")
                 + "]";
       } else {
         labels[i] = label + " (" + pkg + ")";
@@ -3892,6 +3906,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 currentCompanions.remove(allPkgs.get(which));
               }
             })
+        .setNeutralButton(
+            "⚡ OEM Autostart & Battery",
+            (dialog, which) -> {
+              try {
+                startActivity(SelfControlManager.getOemAutostartIntent(activity));
+              } catch (Exception e) {
+                Toast.makeText(
+                        activity, "Unable to launch OEM manager", Toast.LENGTH_SHORT)
+                    .show();
+              }
+            })
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
@@ -3904,19 +3929,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
               Runnable checkMissingUsageAction =
                   () -> {
-                    List<String> missingUsage = new ArrayList<>();
+                    List<String> missingItems = new ArrayList<>();
                     for (String cp : currentCompanions) {
+                      String appLabel = SelfControlManager.getAppLabel(activity, cp);
                       if (!SelfControlManager.hasUsageStatsPermission(activity, cp)) {
-                        missingUsage.add(SelfControlManager.getAppLabel(activity, cp));
+                        missingItems.add(appLabel + " (Missing Usage Access)");
+                      }
+                      if (!SelfControlManager.hasOverlayPermission(activity, cp)) {
+                        missingItems.add(appLabel + " (Missing Overlay / Appear on top)");
                       }
                     }
-                    if (!missingUsage.isEmpty()) {
+                    if (!missingItems.isEmpty()) {
                       new AlertDialog.Builder(activity)
-                          .setTitle("Grant Companion Usage Access")
+                          .setTitle("Grant Companion Permissions")
                           .setMessage(
-                              "The following companion blocker(s) are missing Usage Access in Android Settings:\n\n• "
-                                  + TextUtils.join("\n• ", missingUsage)
-                                  + "\n\nUsage Access is required for blockers to monitor and restrict apps. Once granted, Anti-Tamper will lock Settings to prevent revoking.")
+                              "The following companion blocker permissions are not yet enabled in Android Settings:\n\n• "
+                                  + TextUtils.join("\n• ", missingItems)
+                                  + "\n\nWithout these, blockers cannot detect apps or show block overlays. Once granted, Anti-Tamper will harden Settings to prevent tampering.")
                           .setPositiveButton(
                               "Open Usage Access Settings",
                               (d, w) -> {

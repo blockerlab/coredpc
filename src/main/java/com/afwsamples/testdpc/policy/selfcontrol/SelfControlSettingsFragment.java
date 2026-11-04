@@ -97,6 +97,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private InfoPreference mManagementStatusPreference;
   private InfoPreference mUsageAccessPreference;
+  private InfoPreference mWriteSecureSettingsPreference;
   private InfoPreference mDelayPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
   private InfoPreference mLeasePreference;
@@ -269,6 +270,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return true;
         });
     statusCategory.addPreference(mUsageAccessPreference);
+
+    mWriteSecureSettingsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () -> showWriteSecureSettingsDialog());
+    mWriteSecureSettingsPreference.setTitle("Secure Settings Authority (ADB Silent Re-Enable)");
+    mWriteSecureSettingsPreference.setKey("write_secure_settings_status");
+    mWriteSecureSettingsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showWriteSecureSettingsDialog();
+          return true;
+        });
+    statusCategory.addPreference(mWriteSecureSettingsPreference);
 
     // 1. Delay & Tightening Settings
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
@@ -610,6 +625,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       } else {
         mUsageAccessPreference.setSummary(
             "⚠️ Missing — Tap to grant Usage Access (Required for Quotas & Auto-Detect)");
+      }
+    }
+
+    if (mWriteSecureSettingsPreference != null) {
+      boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(context);
+      if (granted) {
+        mWriteSecureSettingsPreference.setSummary(
+            "✅ Granted — Silent background auto-re-enable active (Immune to OEM kills)");
+      } else {
+        mWriteSecureSettingsPreference.setSummary(
+            "⚠️ Not Granted — Tap for 1-line ADB command to unlock Silent Auto-Re-Enable");
       }
     }
 
@@ -1233,6 +1259,68 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
             } catch (Exception e) {
               Toast.makeText(activity, "Unable to open Settings", Toast.LENGTH_SHORT).show();
+            }
+          });
+    }
+    b.show();
+  }
+
+  private void showWriteSecureSettingsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    String adbCommand =
+        "adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS";
+    StringBuilder sb = new StringBuilder();
+    sb.append("⚡ WRITE_SECURE_SETTINGS AUTHORITY:\n\n");
+    if (granted) {
+      sb.append("• Status: ✅ Granted (Privileged Auto-Recovery Active)\n\n");
+      sb.append("• Superpowers Unlocked:\n");
+      sb.append(
+          "  1. Instant Silent Auto-Re-Enable: If Samsung Device Care, Xiaomi MIUI, or any task"
+              + " killer shuts down the Accessibility Guard, TestDPC automatically turns it back"
+              + " ON in < 5ms.\n");
+      sb.append(
+          "  2. Permanent Resilience: Survives reboots and eliminates the need for manual user"
+              + " re-enabling.\n\n");
+      sb.append("No further action required!");
+    } else {
+      sb.append("• Status: ⚠️ Not Granted\n\n");
+      sb.append("• Why is this needed?\n");
+      sb.append(
+          "  By default, Android prevents apps (even Device Owners) from silently turning on"
+              + " Accessibility Services in the background to protect user privacy.\n\n");
+      sb.append("• How to grant it (1-line PC command):\n");
+      sb.append("  Connect your phone to your PC with USB debugging enabled, and run:\n\n");
+      sb.append("  ").append(adbCommand).append("\n\n");
+      sb.append("• Tap 'Copy ADB Command' below to copy this command.");
+    }
+
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(activity)
+            .setTitle("Secure Settings Authority (ADB)")
+            .setMessage(sb.toString())
+            .setPositiveButton(android.R.string.ok, null);
+    if (!granted) {
+      b.setNeutralButton(
+          "Copy ADB Command",
+          (dialog, which) -> {
+            try {
+              android.content.ClipboardManager clipboard =
+                  (android.content.ClipboardManager)
+                      activity.getSystemService(Context.CLIPBOARD_SERVICE);
+              android.content.ClipData clip =
+                  android.content.ClipData.newPlainText("ADB Command", adbCommand);
+              if (clipboard != null) {
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(
+                        activity, "ADB command copied to clipboard!", Toast.LENGTH_SHORT)
+                    .show();
+              }
+            } catch (Exception e) {
+              Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
             }
           });
     }
