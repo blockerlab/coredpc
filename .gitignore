@@ -6,3 +6,5 @@ bazel-testlogs
 .idea
 *.lock
 libs/android.jar
+*.apk
+*.idsig
