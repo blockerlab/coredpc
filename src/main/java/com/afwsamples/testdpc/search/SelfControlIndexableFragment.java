@@ -34,10 +34,6 @@ public class SelfControlIndexableFragment extends BaseIndexableFragment {
     indices.add(new PreferenceIndex("private_dns", context.getString(R.string.self_control_dns_title), fragmentName));
     indices.add(new PreferenceIndex("captive_portal_assist", context.getString(R.string.self_control_captive_portal_title), fragmentName));
     indices.add(new PreferenceIndex("accessibility_guard", context.getString(R.string.self_control_accessibility_status_title), fragmentName));
-    indices.add(new PreferenceIndex("shorts_reels", context.getString(R.string.self_control_shorts_reels_title), fragmentName));
-    indices.add(new PreferenceIndex("telegram_adult_shield", context.getString(R.string.self_control_telegram_shield_title), fragmentName));
-    indices.add(new PreferenceIndex("telegram_global_search", context.getString(R.string.self_control_telegram_search_title), fragmentName));
-    indices.add(new PreferenceIndex("telegram_whitelist", context.getString(R.string.self_control_telegram_whitelist_title), fragmentName));
     indices.add(new PreferenceIndex("builtin_adult_pack", context.getString(R.string.self_control_builtin_pack_title), fragmentName));
     indices.add(new PreferenceIndex("customize_pack", context.getString(R.string.self_control_pack_customize_title), fragmentName));
     indices.add(new PreferenceIndex("pack_exceptions", context.getString(R.string.self_control_pack_exceptions_title), fragmentName));

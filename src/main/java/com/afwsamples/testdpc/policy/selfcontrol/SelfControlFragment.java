@@ -139,8 +139,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private InfoPreference mProtectionPresetPreference;
   private InfoPreference mAccessibilityGuardPreference;
-  private InfoSwitchPreference mShortsReelsPreference;
-  private InfoPreference mTelegramGuardPreference;
   private InfoSwitchPreference mLockAccessibilityPreference;
   private InfoPreference mKeywordExemptAppsPreference;
   private InfoPreference mProtectedCompanionsPreference;
@@ -282,16 +280,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 1. Pending Changes Category
-    mPendingCategory = new PreferenceCategory(prefContext);
-    mPendingCategory.setKey("pending_category");
-    mPendingCategory.setTitle(R.string.self_control_pending_category);
-    screen.addPreference(mPendingCategory);
-
-    // 2. Quick Setup & App Control
-    PreferenceCategory appCategory = new PreferenceCategory(prefContext);
-    appCategory.setTitle("⚡ Quick Setup & App Control");
-    screen.addPreference(appCategory);
+    // 1. Cooldown Delay Shield (Master Governor)
+    PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
+    delayCategory.setTitle("⏱️ Cooldown Delay Shield");
+    screen.addPreference(delayCategory);
 
     mCooldownDelayPreference =
         new InfoPreference(
@@ -307,7 +299,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showDelaySelectionDialog();
           return true;
         });
-    appCategory.addPreference(mCooldownDelayPreference);
+    delayCategory.addPreference(mCooldownDelayPreference);
+
+    // 2. Pending Changes Category
+    mPendingCategory = new PreferenceCategory(prefContext);
+    mPendingCategory.setKey("pending_category");
+    mPendingCategory.setTitle(R.string.self_control_pending_category);
+    screen.addPreference(mPendingCategory);
+
+    // 3. Quick Setup
+    PreferenceCategory quickSetupCategory = new PreferenceCategory(prefContext);
+    quickSetupCategory.setTitle("⚡ Quick Setup");
+    screen.addPreference(quickSetupCategory);
 
     mProtectionPresetPreference =
         new InfoPreference(
@@ -324,7 +327,268 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showModifiablePresetDialog();
           return true;
         });
-    appCategory.addPreference(mProtectionPresetPreference);
+    quickSetupCategory.addPreference(mProtectionPresetPreference);
+
+    // 4. Core Defense Shields (Tier 1 - Essential)
+    PreferenceCategory coreCategory = new PreferenceCategory(prefContext);
+    coreCategory.setTitle("🛡️ Core Defense Shields (Essential)");
+    screen.addPreference(coreCategory);
+
+    mLockDefaultAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_lock_browser_title,
+                    R.string.self_control_lock_browser_info));
+    mLockDefaultAppsPreference.setTitle("🔒 Lock Default Browser & Link Handlers");
+    mLockDefaultAppsPreference.setKey("lock_default_apps");
+    mLockDefaultAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showLockDefaultAppsDialog();
+          return true;
+        });
+    coreCategory.addPreference(mLockDefaultAppsPreference);
+
+    mBrowserBlocklistPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_browser_blocklist_title,
+                    R.string.self_control_browser_blocklist_info));
+    mBrowserBlocklistPreference.setTitle(R.string.self_control_browser_blocklist_title);
+    mBrowserBlocklistPreference.setKey("browser_blocklist");
+    mBrowserBlocklistPreference.setOnPreferenceClickListener(
+        pref -> {
+          showUrlBlocklistDialog();
+          return true;
+        });
+    coreCategory.addPreference(mBrowserBlocklistPreference);
+
+    mBuiltinContentFilterPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_builtin_pack_title,
+                    R.string.self_control_builtin_pack_info));
+    mBuiltinContentFilterPreference.setTitle(R.string.self_control_builtin_pack_title);
+    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
+    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBuiltinContentFilterHubDialog();
+          return true;
+        });
+    coreCategory.addPreference(mBuiltinContentFilterPreference);
+
+    mPrivateDnsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_dns_title, R.string.self_control_dns_info));
+    mPrivateDnsPreference.setTitle("Unified DNS Filtering (DoT & Browser DoH)");
+    mPrivateDnsPreference.setKey("private_dns");
+    mPrivateDnsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showUnifiedDnsDialog();
+          return true;
+        });
+    coreCategory.addPreference(mPrivateDnsPreference);
+
+    mBrowserSafeSearchPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getBrowserSafeSearchKey(),
+            R.string.self_control_browser_safesearch_title,
+            R.string.self_control_browser_safesearch_summary,
+            R.string.self_control_browser_safesearch_info);
+    coreCategory.addPreference(mBrowserSafeSearchPreference);
+
+    mBrowserIncognitoPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getBrowserIncognitoKey(),
+            R.string.self_control_browser_incognito_title,
+            R.string.self_control_browser_incognito_summary,
+            R.string.self_control_browser_incognito_info);
+    coreCategory.addPreference(mBrowserIncognitoPreference);
+
+    mBrowserHistoryPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getBrowserLockHistoryKey(),
+            R.string.self_control_browser_history_title,
+            R.string.self_control_browser_history_summary,
+            R.string.self_control_browser_history_info);
+    coreCategory.addPreference(mBrowserHistoryPreference);
+
+    mYouTubeRestrictedPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_browser_youtube_restrict_title,
+                    R.string.self_control_browser_youtube_restrict_info));
+    mYouTubeRestrictedPreference.setTitle(R.string.self_control_browser_youtube_restrict_title);
+    mYouTubeRestrictedPreference.setKey("browser_youtube_restrict");
+    mYouTubeRestrictedPreference.setOnPreferenceClickListener(
+        pref -> {
+          showYouTubeRestrictedModeDialog();
+          return true;
+        });
+    coreCategory.addPreference(mYouTubeRestrictedPreference);
+
+    // 5. System Armor & Anti-Tamper (Tier 2 - Recommended)
+    PreferenceCategory armorCategory = new PreferenceCategory(prefContext);
+    armorCategory.setTitle("⚙️ System Armor & Anti-Tamper (Recommended)");
+    screen.addPreference(armorCategory);
+
+    mSmartWebViewPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getSmartWebViewEnforcementKey(),
+            R.string.self_control_smart_webview_title,
+            R.string.self_control_smart_webview_summary,
+            R.string.self_control_smart_webview_info);
+    armorCategory.addPreference(mSmartWebViewPreference);
+
+    mDisallowSetTimePreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_CONFIG_DATE_TIME,
+            R.string.self_control_disallow_set_time_title,
+            R.string.self_control_disallow_set_time_summary,
+            R.string.self_control_disallow_set_time_info,
+            false);
+    armorCategory.addPreference(mDisallowSetTimePreference);
+
+    mDisallowAppsControlPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_APPS_CONTROL,
+            R.string.self_control_disallow_apps_control_title,
+            R.string.self_control_disallow_apps_control_summary,
+            R.string.self_control_disallow_apps_control_info,
+            false);
+    armorCategory.addPreference(mDisallowAppsControlPreference);
+
+    mLockAccessibilityPreference =
+        new InfoSwitchPreference(
+            prefContext,
+            false,
+            () -> showWriteSecureSettingsDialog());
+    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
+    mLockAccessibilityPreference.setKey("lock_accessibility");
+    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
+    mLockAccessibilityPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleLockAccessibilityToggle((Boolean) newValue);
+          return false;
+        });
+    armorCategory.addPreference(mLockAccessibilityPreference);
+
+    mDisallowSafeBootPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_SAFE_BOOT,
+            R.string.self_control_disallow_safe_boot_title,
+            R.string.self_control_disallow_safe_boot_summary,
+            R.string.self_control_disallow_safe_boot_info,
+            false);
+    armorCategory.addPreference(mDisallowSafeBootPreference);
+
+    mDisallowUnknownSourcesPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+            R.string.self_control_disallow_unknown_sources_title,
+            R.string.self_control_disallow_unknown_sources_summary,
+            R.string.self_control_disallow_unknown_sources_info,
+            false);
+    armorCategory.addPreference(mDisallowUnknownSourcesPreference);
+
+    mBlockUnmanagedBrowsersPreference =
+        new InfoSwitchPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_block_unmanaged_browsers_title,
+                    R.string.self_control_block_unmanaged_browsers_info));
+    mBlockUnmanagedBrowsersPreference.setTitle(
+        R.string.self_control_block_unmanaged_browsers_title);
+    mBlockUnmanagedBrowsersPreference.setKey("block_unmanaged_browsers");
+    mBlockUnmanagedBrowsersPreference.setSummary(
+        R.string.self_control_block_unmanaged_browsers_summary);
+    mBlockUnmanagedBrowsersPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleBlockUnmanagedBrowsersToggle((Boolean) newValue);
+          return false;
+        });
+    armorCategory.addPreference(mBlockUnmanagedBrowsersPreference);
+
+    mVpnSecurityPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_vpn_guard_title,
+                    R.string.self_control_vpn_guard_info));
+    mVpnSecurityPreference.setTitle(R.string.self_control_vpn_guard_title);
+    mVpnSecurityPreference.setKey("vpn_security_guard");
+    mVpnSecurityPreference.setOnPreferenceClickListener(
+        pref -> {
+          showVpnGuardDialog();
+          return true;
+        });
+    armorCategory.addPreference(mVpnSecurityPreference);
+
+    mProtectedCompanionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_companion_guardian_title,
+                    R.string.self_control_companion_guardian_info));
+    mProtectedCompanionsPreference.setTitle(R.string.self_control_companion_guardian_title);
+    mProtectedCompanionsPreference.setKey("protected_companions");
+    mProtectedCompanionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showProtectedCompanionsPicker();
+          return true;
+        });
+    armorCategory.addPreference(mProtectedCompanionsPreference);
+
+    mBlockedSettingsSectionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_settings_sections_title,
+                    R.string.self_control_settings_sections_info));
+    mBlockedSettingsSectionsPreference.setTitle(R.string.self_control_settings_sections_title);
+    mBlockedSettingsSectionsPreference.setKey("blocked_settings_sections");
+    mBlockedSettingsSectionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockedSettingsSectionsDialog();
+          return true;
+        });
+    armorCategory.addPreference(mBlockedSettingsSectionsPreference);
+
+    // 6. Application Management & Installation
+    PreferenceCategory appCategory = new PreferenceCategory(prefContext);
+    appCategory.setTitle("📱 Application Controls & Installation");
+    screen.addPreference(appCategory);
 
     mInstallModePreference =
         new InfoPreference(
@@ -377,223 +641,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     appCategory.addPreference(mManageHiddenAppsPreference);
 
-    mBlockUnmanagedBrowsersPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_block_unmanaged_browsers_title,
-                    R.string.self_control_block_unmanaged_browsers_info));
-    mBlockUnmanagedBrowsersPreference.setTitle(
-        R.string.self_control_block_unmanaged_browsers_title);
-    mBlockUnmanagedBrowsersPreference.setKey("block_unmanaged_browsers");
-    mBlockUnmanagedBrowsersPreference.setSummary(
-        R.string.self_control_block_unmanaged_browsers_summary);
-    mBlockUnmanagedBrowsersPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleBlockUnmanagedBrowsersToggle((Boolean) newValue);
-          return false;
-        });
-    appCategory.addPreference(mBlockUnmanagedBrowsersPreference);
-
-    // 3. Network, DNS & VPN Security
-    PreferenceCategory dnsCategory = new PreferenceCategory(prefContext);
-    dnsCategory.setTitle("🌐 Network, DNS & VPN Security");
-    screen.addPreference(dnsCategory);
-
-    mPrivateDnsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_dns_title, R.string.self_control_dns_info));
-    mPrivateDnsPreference.setTitle("Unified DNS Filtering (DoT & Browser DoH)");
-    mPrivateDnsPreference.setKey("private_dns");
-    mPrivateDnsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showUnifiedDnsDialog();
-          return true;
-        });
-    dnsCategory.addPreference(mPrivateDnsPreference);
-
-    if (Util.SDK_INT >= VERSION_CODES.Q) {
-      mCaptivePortalAssistPreference =
-          new InfoPreference(
-              prefContext,
-              false,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_captive_portal_title,
-                      R.string.self_control_captive_portal_info));
-      mCaptivePortalAssistPreference.setTitle(R.string.self_control_captive_portal_title);
-      mCaptivePortalAssistPreference.setKey("captive_portal_assist");
-      mCaptivePortalAssistPreference.setOnPreferenceClickListener(
-          pref -> {
-            SelfControlManager.startManualCaptivePortalAssist(getActivity());
-            refreshAllUi();
-            return true;
-          });
-      dnsCategory.addPreference(mCaptivePortalAssistPreference);
-    }
-
-    mVpnSecurityPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_vpn_guard_title,
-                    R.string.self_control_vpn_guard_info));
-    mVpnSecurityPreference.setTitle(R.string.self_control_vpn_guard_title);
-    mVpnSecurityPreference.setKey("vpn_security_guard");
-    mVpnSecurityPreference.setOnPreferenceClickListener(
-        pref -> {
-          showVpnGuardDialog();
-          return true;
-        });
-    dnsCategory.addPreference(mVpnSecurityPreference);
-
-    // 4. Browser & WebView Hardening
-    PreferenceCategory browserCategory = new PreferenceCategory(prefContext);
-    browserCategory.setTitle("🧭 Browser & WebView Hardening");
-    screen.addPreference(browserCategory);
-
-    InfoPreference browserGuidePref =
-        new InfoPreference(
-            prefContext,
-            false,
-            () -> showBrowserHelpDialog());
-    browserGuidePref.setTitle(R.string.self_control_browser_guide_title);
-    browserGuidePref.setSummary(R.string.self_control_browser_guide_summary);
-    browserGuidePref.setOnPreferenceClickListener(
-        pref -> {
-          showBrowserHelpDialog();
-          return true;
-        });
-    browserCategory.addPreference(browserGuidePref);
-
-    mBrowserIncognitoPreference =
-        createBrowserSwitch(
-            prefContext,
-            SelfControlManager.getBrowserIncognitoKey(),
-            R.string.self_control_browser_incognito_title,
-            R.string.self_control_browser_incognito_summary,
-            R.string.self_control_browser_incognito_info);
-    browserCategory.addPreference(mBrowserIncognitoPreference);
-
-    mBrowserSafeSearchPreference =
-        createBrowserSwitch(
-            prefContext,
-            SelfControlManager.getBrowserSafeSearchKey(),
-            R.string.self_control_browser_safesearch_title,
-            R.string.self_control_browser_safesearch_summary,
-            R.string.self_control_browser_safesearch_info);
-    browserCategory.addPreference(mBrowserSafeSearchPreference);
-
-    mYouTubeRestrictedPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_youtube_restrict_title,
-                    R.string.self_control_browser_youtube_restrict_info));
-    mYouTubeRestrictedPreference.setTitle(R.string.self_control_browser_youtube_restrict_title);
-    mYouTubeRestrictedPreference.setKey("browser_youtube_restrict");
-    mYouTubeRestrictedPreference.setOnPreferenceClickListener(
-        pref -> {
-          showYouTubeRestrictedModeDialog();
-          return true;
-        });
-    browserCategory.addPreference(mYouTubeRestrictedPreference);
-
-    mBrowserHistoryPreference =
-        createBrowserSwitch(
-            prefContext,
-            SelfControlManager.getBrowserLockHistoryKey(),
-            R.string.self_control_browser_history_title,
-            R.string.self_control_browser_history_summary,
-            R.string.self_control_browser_history_info);
-    browserCategory.addPreference(mBrowserHistoryPreference);
-
-    mBrowserBlocklistPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_blocklist_title,
-                    R.string.self_control_browser_blocklist_info));
-    mBrowserBlocklistPreference.setTitle(R.string.self_control_browser_blocklist_title);
-    mBrowserBlocklistPreference.setKey("browser_blocklist");
-    mBrowserBlocklistPreference.setOnPreferenceClickListener(
-        pref -> {
-          showUrlBlocklistDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBrowserBlocklistPreference);
-
-    mBuiltinContentFilterPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_builtin_pack_title,
-                    R.string.self_control_builtin_pack_info));
-    mBuiltinContentFilterPreference.setTitle(R.string.self_control_builtin_pack_title);
-    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
-    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBuiltinContentFilterHubDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBuiltinContentFilterPreference);
-
-    mLockDefaultAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lock_browser_title,
-                    R.string.self_control_lock_browser_info));
-    mLockDefaultAppsPreference.setTitle(R.string.self_control_lock_browser_title);
-    mLockDefaultAppsPreference.setKey("lock_default_apps");
-    mLockDefaultAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showLockDefaultAppsDialog();
-          return true;
-        });
-    browserCategory.addPreference(mLockDefaultAppsPreference);
-
-    mBrowserExtensionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_extensions_title,
-                    R.string.self_control_browser_extensions_info));
-    mBrowserExtensionsPreference.setTitle(R.string.self_control_browser_extensions_title);
-    mBrowserExtensionsPreference.setKey("browser_extensions");
-    mBrowserExtensionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBrowserExtensionsDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBrowserExtensionsPreference);
-
-    mSmartWebViewPreference =
-        createBrowserSwitch(
-            prefContext,
-            SelfControlManager.getSmartWebViewEnforcementKey(),
-            R.string.self_control_smart_webview_title,
-            R.string.self_control_smart_webview_summary,
-            R.string.self_control_smart_webview_info);
-    browserCategory.addPreference(mSmartWebViewPreference);
+    // 7. Optional Content & Screen Filters (Tier 3 - Niche)
+    PreferenceCategory optionalCategory = new PreferenceCategory(prefContext);
+    optionalCategory.setTitle("⚡ Optional Content & Screen Filters");
+    screen.addPreference(optionalCategory);
 
     mBlockInAppBrowsersPreference =
         createBrowserSwitch(
@@ -602,7 +653,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_block_in_app_browsers_title,
             R.string.self_control_block_in_app_browsers_summary,
             R.string.self_control_block_in_app_browsers_info);
-    browserCategory.addPreference(mBlockInAppBrowsersPreference);
+    optionalCategory.addPreference(mBlockInAppBrowsersPreference);
 
     mBlockedInAppWebViewAppsPreference =
         new InfoPreference(
@@ -619,12 +670,44 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showBlockedInAppWebViewAppsPicker();
           return true;
         });
-    browserCategory.addPreference(mBlockedInAppWebViewAppsPreference);
+    optionalCategory.addPreference(mBlockedInAppWebViewAppsPreference);
 
-    // 6. In-App Screen & Content Guard
-    PreferenceCategory screenGuardCategory = new PreferenceCategory(prefContext);
-    screenGuardCategory.setTitle(R.string.self_control_screen_guard_category);
-    screen.addPreference(screenGuardCategory);
+    mBrowserExtensionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_browser_extensions_title,
+                    R.string.self_control_browser_extensions_info));
+    mBrowserExtensionsPreference.setTitle(R.string.self_control_browser_extensions_title);
+    mBrowserExtensionsPreference.setKey("browser_extensions");
+    mBrowserExtensionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBrowserExtensionsDialog();
+          return true;
+        });
+    optionalCategory.addPreference(mBrowserExtensionsPreference);
+
+    if (Util.SDK_INT >= VERSION_CODES.Q) {
+      mCaptivePortalAssistPreference =
+          new InfoPreference(
+              prefContext,
+              false,
+              () ->
+                showInfoDialog(
+                    R.string.self_control_captive_portal_title,
+                    R.string.self_control_captive_portal_info));
+      mCaptivePortalAssistPreference.setTitle(R.string.self_control_captive_portal_title);
+      mCaptivePortalAssistPreference.setKey("captive_portal_assist");
+      mCaptivePortalAssistPreference.setOnPreferenceClickListener(
+          pref -> {
+            SelfControlManager.startManualCaptivePortalAssist(getActivity());
+            refreshAllUi();
+            return true;
+          });
+      optionalCategory.addPreference(mCaptivePortalAssistPreference);
+    }
 
     mAccessibilityGuardPreference =
         new InfoPreference(
@@ -657,40 +740,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
           return true;
         });
-    screenGuardCategory.addPreference(mAccessibilityGuardPreference);
-
-    mLockAccessibilityPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () -> showWriteSecureSettingsDialog());
-    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
-    mLockAccessibilityPreference.setKey("lock_accessibility");
-    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
-    mLockAccessibilityPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleLockAccessibilityToggle((Boolean) newValue);
-          return false;
-        });
-    screenGuardCategory.addPreference(mLockAccessibilityPreference);
-
-    mShortsReelsPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_shorts_reels_title,
-                    R.string.self_control_shorts_reels_info));
-    mShortsReelsPreference.setTitle(R.string.self_control_shorts_reels_title);
-    mShortsReelsPreference.setKey("shorts_reels");
-    mShortsReelsPreference.setSummary(R.string.self_control_shorts_reels_summary);
-    mShortsReelsPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleShortsReelsToggle((Boolean) newValue);
-          return false;
-        });
-    screenGuardCategory.addPreference(mShortsReelsPreference);
+    optionalCategory.addPreference(mAccessibilityGuardPreference);
 
     mBlockedKeywordsPreference =
         new InfoPreference(
@@ -706,7 +756,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showBlockedKeywordsDialog();
           return true;
         });
-    screenGuardCategory.addPreference(mBlockedKeywordsPreference);
+    optionalCategory.addPreference(mBlockedKeywordsPreference);
 
     mKeywordExemptAppsPreference =
         new InfoPreference(
@@ -723,24 +773,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showKeywordExemptAppsPicker();
           return true;
         });
-    screenGuardCategory.addPreference(mKeywordExemptAppsPreference);
-
-    mTelegramGuardPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_telegram_shield_title,
-                    R.string.self_control_telegram_shield_info));
-    mTelegramGuardPreference.setTitle(R.string.self_control_telegram_shield_title);
-    mTelegramGuardPreference.setKey("telegram_content_guard");
-    mTelegramGuardPreference.setOnPreferenceClickListener(
-        pref -> {
-          showTelegramGuardHubDialog();
-          return true;
-        });
-    screenGuardCategory.addPreference(mTelegramGuardPreference);
+    optionalCategory.addPreference(mKeywordExemptAppsPreference);
 
     mBlockedEventsLogPreference =
         new InfoPreference(
@@ -757,86 +790,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showBlockActionFeedbackAndAuditLogDialog();
           return true;
         });
-    screenGuardCategory.addPreference(mBlockedEventsLogPreference);
-
-    // 7. System Integrity & Bypass Prevention (Anti-Tamper)
-    PreferenceCategory tamperCategory = new PreferenceCategory(prefContext);
-    tamperCategory.setTitle(R.string.self_control_tamper_category);
-    screen.addPreference(tamperCategory);
-
-    mBlockedSettingsSectionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_settings_sections_title,
-                    R.string.self_control_settings_sections_info));
-    mBlockedSettingsSectionsPreference.setTitle(R.string.self_control_settings_sections_title);
-    mBlockedSettingsSectionsPreference.setKey("blocked_settings_sections");
-    mBlockedSettingsSectionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockedSettingsSectionsDialog();
-          return true;
-        });
-    tamperCategory.addPreference(mBlockedSettingsSectionsPreference);
-
-    mProtectedCompanionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_companion_guardian_title,
-                    R.string.self_control_companion_guardian_info));
-    mProtectedCompanionsPreference.setTitle(R.string.self_control_companion_guardian_title);
-    mProtectedCompanionsPreference.setKey("protected_companions");
-    mProtectedCompanionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showProtectedCompanionsPicker();
-          return true;
-        });
-    tamperCategory.addPreference(mProtectedCompanionsPreference);
-
-    mDisallowSetTimePreference =
-        createRestrictionSwitch(
-            prefContext,
-            UserManager.DISALLOW_CONFIG_DATE_TIME,
-            R.string.self_control_disallow_set_time_title,
-            R.string.self_control_disallow_set_time_summary,
-            R.string.self_control_disallow_set_time_info,
-            false);
-    tamperCategory.addPreference(mDisallowSetTimePreference);
-
-    mDisallowSafeBootPreference =
-        createRestrictionSwitch(
-            prefContext,
-            UserManager.DISALLOW_SAFE_BOOT,
-            R.string.self_control_disallow_safe_boot_title,
-            R.string.self_control_disallow_safe_boot_summary,
-            R.string.self_control_disallow_safe_boot_info,
-            false);
-    tamperCategory.addPreference(mDisallowSafeBootPreference);
-
-    mDisallowUnknownSourcesPreference =
-        createRestrictionSwitch(
-            prefContext,
-            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-            R.string.self_control_disallow_unknown_sources_title,
-            R.string.self_control_disallow_unknown_sources_summary,
-            R.string.self_control_disallow_unknown_sources_info,
-            false);
-    tamperCategory.addPreference(mDisallowUnknownSourcesPreference);
-
-    mDisallowAppsControlPreference =
-        createRestrictionSwitch(
-            prefContext,
-            UserManager.DISALLOW_APPS_CONTROL,
-            R.string.self_control_disallow_apps_control_title,
-            R.string.self_control_disallow_apps_control_summary,
-            R.string.self_control_disallow_apps_control_info,
-            false);
-    tamperCategory.addPreference(mDisallowAppsControlPreference);
+    optionalCategory.addPreference(mBlockedEventsLogPreference);
   }
 
   private InfoSwitchPreference createBrowserSwitch(
@@ -1185,25 +1139,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           hasAutoReEnable
               ? "Silent Auto-Re-Enable active (WRITE_SECURE_SETTINGS granted) + Multi-Window UI Lock"
               : getString(R.string.self_control_lock_accessibility_summary));
-    }
-    if (mShortsReelsPreference != null) {
-      mShortsReelsPreference.setChecked(SelfControlManager.isShortsAndReelsBlocked(context));
-    }
-    if (mTelegramGuardPreference != null) {
-      boolean adultShield = SelfControlManager.isTelegramAdultShieldEnabled(context);
-      boolean blockSearch = SelfControlManager.isTelegramGlobalSearchBlocked(context);
-      List<String> wl = SelfControlManager.getTelegramWhitelist(context);
-      List<String> activeFeatures = new ArrayList<>();
-      if (adultShield) activeFeatures.add("18+ Shield");
-      if (blockSearch) activeFeatures.add("Search Lock");
-      if (!wl.isEmpty()) activeFeatures.add(wl.size() + " Whitelisted Channels");
-
-      if (activeFeatures.isEmpty()) {
-        mTelegramGuardPreference.setSummary("Disabled. Tap to configure Telegram protection layers.");
-      } else {
-        mTelegramGuardPreference.setSummary(
-            "Active: " + TextUtils.join(", ", activeFeatures) + ". Tap to manage.");
-      }
     }
     if (mBlockedKeywordsPreference != null) {
       List<String> kws = SelfControlManager.getBlockedKeywords(context);
@@ -3227,9 +3162,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       "Disable Browser Incognito / Private Mode",
       "Smart Android System WebView Filter",
       "Lock Browser History Deletion",
-      "Block VPN Bypass (DISALLOW_CONFIG_VPN)",
-      "Telegram Adult & NSFW Shield (Optional)",
-      "Block YouTube Shorts & Instagram Reels (Optional)"
+      "Block VPN Bypass (DISALLOW_CONFIG_VPN)"
     };
     boolean[] checked = {
       true,
@@ -3238,9 +3171,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       true,
       true,
       true,
-      true,
-      SelfControlManager.isTelegramAdultShieldEnabled(activity),
-      SelfControlManager.isShortsAndReelsBlocked(activity)
+      true
     };
 
     new AlertDialog.Builder(activity)
@@ -3279,12 +3210,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (checked[6]) {
                 SelfControlManager.applyUserRestrictionWithAutoTime(
                     activity, UserManager.DISALLOW_CONFIG_VPN, true);
-              }
-              if (checked[7]) {
-                SelfControlManager.setTelegramAdultShieldEnabledDirect(activity, true);
-              }
-              if (checked[8]) {
-                SelfControlManager.setShortsAndReelsBlockedDirect(activity, true);
               }
               Toast.makeText(
                       activity,
