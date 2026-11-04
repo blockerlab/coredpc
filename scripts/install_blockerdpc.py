@@ -333,7 +333,7 @@ def main():
         else:
             log_warn("Continuing without removing secondary users. (Note: Device Owner may fail unless removed).")
 
-    # 6. Account Check & Interactive Removal Prompt
+    # 6. Account Check & Guided Removal
     log_step("Checking for Existing Accounts...")
     while True:
         accounts = get_device_accounts(adb_cmd, serial)
@@ -345,22 +345,19 @@ def main():
         for name, atype in accounts:
             print(f"    • {Colors.BOLD}{name}{Colors.RESET} ({atype})")
             
-        print(f"\n{Colors.YELLOW}Android security prevents setting Device Owner if accounts exist on the phone.{Colors.RESET}")
-        print("You can:")
-        print("  [1] Open phone's Accounts screen to remove them manually.")
-        print("  [2] Skip to Profile Owner mode (User 0) — does NOT require removing accounts!")
-        print("  [3] Re-scan after removing accounts.")
+        print(f"\n{Colors.YELLOW}Android security requires removing existing accounts before Device Owner can be enabled.{Colors.RESET}")
+        print("Once Device Owner is active, you can re-add your Google and other accounts immediately.")
+        print("\nOptions:")
+        print("  [1] Open phone's Accounts settings to remove them.")
+        print("  [2] Re-scan accounts after removing them.")
         
-        choice = safe_input("\nEnter choice [1, 2, or 3] (default 1): ", "1")
-        if choice == "2":
-            log_info("Skipping account removal. Will proceed directly to Profile Owner (User 0) mode.")
-            break
-        elif choice == "1" or choice == "":
+        choice = safe_input("\nEnter choice [1 or 2] (default 1): ", "1")
+        if choice == "1":
             log_info("Opening Accounts settings on your phone screen...")
             run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
-            safe_input("\nRemove accounts on your phone, then press [Enter] to re-scan...")
+            safe_input("\nRemove the accounts on your phone, then press [Enter] to re-scan...")
             continue
-        elif choice == "3":
+        elif choice == "2":
             continue
 
     # 7. Install APK
@@ -411,22 +408,28 @@ def main():
             
             # Diagnose specific causes
             if "already some accounts" in (out + err):
-                log_error("Failed because accounts still exist on the phone.")
+                log_error("Device Owner failed because accounts still exist on the phone.")
+                print("  Tip: Check 'Settings -> Accounts' or run 'adb shell dumpsys account' to see remaining accounts.")
             elif "already some users" in (out + err):
-                log_error("Failed because secondary users (Dual Messenger / Secure Folder) still exist.")
-            
-            print(f"\n{Colors.CYAN}{Colors.BOLD}Attempting Profile Owner (Primary User 0) Fallback...{Colors.RESET}")
-            log_info("Profile Owner on User 0 provides ~90% of protections (app suspending, hiding, browser & WebView URLBlocklist, install mode, accessibility guard) without needing Device Owner or account removal!")
-            
-            po_out, po_err, po_code = run_adb(adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT])
-            if po_code == 0 and "Success" in po_out:
-                log_success(f"{Colors.BOLD}PROFILE OWNER (USER 0) PROVISIONED SUCCESSFULLY!{Colors.RESET}")
+                log_error("Device Owner failed because secondary users exist (e.g. Dual Messenger / Secure Folder).")
+                print("  Tip: Turn off Dual Messenger in Settings -> Advanced features, then re-run.")
             else:
-                log_error(f"Profile Owner also failed: {po_out or po_err}")
-                print("\nTroubleshooting options:")
-                print("1. If using Samsung, make sure Dual Messenger is disabled in Settings -> Advanced Features.")
-                print("2. Ensure no work profile already exists.")
-                print("3. Try restarting the phone and running this script again.")
+                log_info("Device Owner may be restricted by carrier or OEM/Knox security firmware.")
+
+            print(f"\n{Colors.BOLD}Troubleshooting Options:{Colors.RESET}")
+            print("  • Preferred: Resolve the item above and re-run to get full Device Owner authority.")
+            print("  • Advanced Fallback: For permanently restricted/Knox-tripped devices, Profile Owner (User 0) can be used.")
+            
+            fallback = safe_input("\nWould you like to try Profile Owner (User 0) fallback as a troubleshooting alternative? [y/N]: ", "n").lower()
+            if fallback in ('y', 'yes'):
+                log_info("Attempting Profile Owner (User 0) fallback...")
+                po_out, po_err, po_code = run_adb(adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT])
+                if po_code == 0 and "Success" in po_out:
+                    log_success(f"{Colors.BOLD}PROFILE OWNER (USER 0) PROVISIONED!{Colors.RESET}")
+                else:
+                    log_error(f"Profile Owner also failed: {po_out or po_err}")
+            else:
+                log_info("Skipping fallback. Please resolve accounts/users and re-run for full Device Owner.")
 
     # 10. Launch BlockerDPC
     log_step("Launching BlockerDPC...")

@@ -122,7 +122,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mBuiltinContentFilterPreference;
   private InfoPreference mLockDefaultAppsPreference;
   private InfoPreference mBrowserExtensionsPreference;
-  private InfoPreference mInAppWebViewGuardPreference;
+  private InfoSwitchPreference mSmartWebViewPreference;
+  private InfoSwitchPreference mBlockInAppBrowsersPreference;
+  private InfoPreference mBlockedInAppWebViewAppsPreference;
 
   // Network, DNS & VPN Security
   private InfoPreference mPrivateDnsPreference;
@@ -584,22 +586,40 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBrowserExtensionsPreference);
 
-    mInAppWebViewGuardPreference =
+    mSmartWebViewPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getSmartWebViewEnforcementKey(),
+            R.string.self_control_smart_webview_title,
+            R.string.self_control_smart_webview_summary,
+            R.string.self_control_smart_webview_info);
+    browserCategory.addPreference(mSmartWebViewPreference);
+
+    mBlockInAppBrowsersPreference =
+        createBrowserSwitch(
+            prefContext,
+            SelfControlManager.getBlockInAppBrowsersKey(),
+            R.string.self_control_block_in_app_browsers_title,
+            R.string.self_control_block_in_app_browsers_summary,
+            R.string.self_control_block_in_app_browsers_info);
+    browserCategory.addPreference(mBlockInAppBrowsersPreference);
+
+    mBlockedInAppWebViewAppsPreference =
         new InfoPreference(
             prefContext,
             false,
             () ->
                 showInfoDialog(
-                    R.string.self_control_smart_webview_title,
-                    R.string.self_control_smart_webview_info));
-    mInAppWebViewGuardPreference.setTitle(R.string.self_control_smart_webview_title);
-    mInAppWebViewGuardPreference.setKey("in_app_webview_guard");
-    mInAppWebViewGuardPreference.setOnPreferenceClickListener(
+                    R.string.self_control_blocked_in_app_webview_apps_title,
+                    R.string.self_control_blocked_in_app_webview_apps_info));
+    mBlockedInAppWebViewAppsPreference.setTitle("Block WebView Per-App");
+    mBlockedInAppWebViewAppsPreference.setKey("blocked_in_app_webview_apps");
+    mBlockedInAppWebViewAppsPreference.setOnPreferenceClickListener(
         pref -> {
-          showInAppWebViewGuardDialog();
+          showBlockedInAppWebViewAppsPicker();
           return true;
         });
-    browserCategory.addPreference(mInAppWebViewGuardPreference);
+    browserCategory.addPreference(mBlockedInAppWebViewAppsPreference);
 
     // 6. In-App Screen & Content Guard
     PreferenceCategory screenGuardCategory = new PreferenceCategory(prefContext);
@@ -1062,21 +1082,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Disabled. Built-in cloud threat & adult database filter. Tap to configure.");
       }
     }
-    if (mInAppWebViewGuardPreference != null) {
-      boolean smartWebView = SelfControlManager.isSmartWebViewEnforcementEnabled(context);
+    if (mSmartWebViewPreference != null) {
+      mSmartWebViewPreference.setChecked(
+          SelfControlManager.isSmartWebViewEnforcementEnabled(context));
+    }
+    if (mBlockInAppBrowsersPreference != null) {
       boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(context);
-      Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
-      List<String> items = new ArrayList<>();
-      if (smartWebView) items.add("Smart Intercept");
-      if (blockInApp) items.add("Block Custom Tabs");
-      if (!targeted.isEmpty()) items.add(targeted.size() + " Apps Restricted");
-
-      if (items.isEmpty()) {
-        mInAppWebViewGuardPreference.setSummary(
-            "Disabled. Tap to protect in-app browsers across your apps (Reddit, news, social feeds).");
-      } else {
-        mInAppWebViewGuardPreference.setSummary(
-            "Active: " + TextUtils.join(", ", items) + ". In-app browsers protected.");
+      mBlockInAppBrowsersPreference.setChecked(blockInApp);
+      if (mBlockedInAppWebViewAppsPreference != null) {
+        mBlockedInAppWebViewAppsPreference.setEnabled(blockInApp);
+        Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
+        if (targeted.isEmpty()) {
+          mBlockedInAppWebViewAppsPreference.setSummary(
+              R.string.self_control_blocked_in_app_webview_apps_summary_all);
+        } else {
+          mBlockedInAppWebViewAppsPreference.setSummary(
+              getString(
+                  R.string.self_control_blocked_in_app_webview_apps_summary_count, targeted.size()));
+        }
       }
     }
     if (mLockDefaultAppsPreference != null) {
