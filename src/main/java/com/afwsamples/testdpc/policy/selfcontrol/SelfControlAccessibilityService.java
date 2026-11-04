@@ -738,6 +738,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
+        // B1.6. Private DNS Anti-Tamper Guard (Hardens OEM Settings such as Xiaomi/MIUI that ignore DISALLOW_CONFIG_PRIVATE_DNS)
+        String lockedDns = SelfControlManager.getLockedPrivateDnsHost(this);
+        if (!TextUtils.isEmpty(lockedDns)) {
+          boolean isPrivateDnsScreen =
+              visibleScreen.contains("private dns")
+                  || visibleScreen.contains("private_dns")
+                  || (visibleScreen.contains("dns")
+                      && (visibleScreen.contains("hostname")
+                          || visibleScreen.contains("provider")
+                          || visibleScreen.contains("opportunistic")));
+          if (isPrivateDnsScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Private DNS settings locked to prevent tamper", "private_dns_lock");
+            return true;
+          }
+        }
+
         // B2. Protected Companion Apps (Guardian Mode: block App Info, Usage Access, and Accessibility disabling)
         Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
         if (!companions.isEmpty()) {
