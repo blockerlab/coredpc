@@ -123,8 +123,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mLockDefaultAppsPreference;
   private InfoPreference mBrowserExtensionsPreference;
   private InfoSwitchPreference mSmartWebViewPreference;
-  private InfoSwitchPreference mBlockInAppBrowsersPreference;
-  private InfoPreference mBlockedInAppWebViewAppsPreference;
+  private InfoPreference mBlockInAppBrowsersPreference;
 
   // Network, DNS & VPN Security
   private InfoPreference mPrivateDnsPreference;
@@ -647,30 +646,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     screen.addPreference(optionalCategory);
 
     mBlockInAppBrowsersPreference =
-        createBrowserSwitch(
-            prefContext,
-            SelfControlManager.getBlockInAppBrowsersKey(),
-            R.string.self_control_block_in_app_browsers_title,
-            R.string.self_control_block_in_app_browsers_summary,
-            R.string.self_control_block_in_app_browsers_info);
-    optionalCategory.addPreference(mBlockInAppBrowsersPreference);
-
-    mBlockedInAppWebViewAppsPreference =
         new InfoPreference(
             prefContext,
             false,
             () ->
                 showInfoDialog(
-                    R.string.self_control_blocked_in_app_webview_apps_title,
-                    R.string.self_control_blocked_in_app_webview_apps_info));
-    mBlockedInAppWebViewAppsPreference.setTitle("Block WebView Per-App");
-    mBlockedInAppWebViewAppsPreference.setKey("blocked_in_app_webview_apps");
-    mBlockedInAppWebViewAppsPreference.setOnPreferenceClickListener(
+                    R.string.self_control_block_in_app_browsers_title,
+                    R.string.self_control_block_in_app_browsers_info));
+    mBlockInAppBrowsersPreference.setTitle(R.string.self_control_block_in_app_browsers_title);
+    mBlockInAppBrowsersPreference.setKey("block_in_app_browsers");
+    mBlockInAppBrowsersPreference.setOnPreferenceClickListener(
         pref -> {
-          showBlockedInAppWebViewAppsPicker();
+          showInAppWebViewShieldDialog();
           return true;
         });
-    optionalCategory.addPreference(mBlockedInAppWebViewAppsPreference);
+    optionalCategory.addPreference(mBlockInAppBrowsersPreference);
 
     mBrowserExtensionsPreference =
         new InfoPreference(
@@ -1042,18 +1032,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mBlockInAppBrowsersPreference != null) {
       boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(context);
-      mBlockInAppBrowsersPreference.setChecked(blockInApp);
-      if (mBlockedInAppWebViewAppsPreference != null) {
-        mBlockedInAppWebViewAppsPreference.setEnabled(blockInApp);
-        Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
-        if (targeted.isEmpty()) {
-          mBlockedInAppWebViewAppsPreference.setSummary(
-              R.string.self_control_blocked_in_app_webview_apps_summary_all);
-        } else {
-          mBlockedInAppWebViewAppsPreference.setSummary(
-              getString(
-                  R.string.self_control_blocked_in_app_webview_apps_summary_count, targeted.size()));
-        }
+      Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
+      if (!blockInApp) {
+        mBlockInAppBrowsersPreference.setSummary(
+            "Disabled. Tap to configure runtime in-app browser blocking.");
+      } else if (targeted.isEmpty()) {
+        mBlockInAppBrowsersPreference.setSummary(
+            "Active across all unmanaged apps (Tap to target specific apps)");
+      } else {
+        mBlockInAppBrowsersPreference.setSummary(
+            "Active on " + targeted.size() + " specific apps (Tap to manage)");
       }
     }
     if (mLockDefaultAppsPreference != null) {
@@ -3716,70 +3704,31 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private void showInAppWebViewGuardDialog() {
+  private void showInAppWebViewShieldDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    boolean smartWebView = SelfControlManager.isSmartWebViewEnforcementEnabled(activity);
     boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(activity);
     Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(activity);
 
     String[] options = {
-      (smartWebView ? "☑ " : "☐ ") + "Smart WebView Policy Injection (In-app browsers obey URLBlocklist)",
-      (blockInApp ? "☑ " : "☐ ") + "Block In-App Custom Tabs (Optional — Usually unnecessary with Smart Injection)",
-      "📱 Block WebView Per-App (" + (targeted.isEmpty() ? "All apps" : targeted.size() + " apps") + ")"
+      (blockInApp ? "☑ " : "☐ ") + "Enable Runtime In-App WebView Exit Shield",
+      "📱 Configure Target Apps (" + (targeted.isEmpty() ? "All unmanaged apps" : targeted.size() + " specific apps targeted") + ")"
     };
 
     new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_smart_webview_title)
+        .setTitle(R.string.self_control_block_in_app_browsers_title)
         .setItems(
             options,
             (dialog, which) -> {
               if (which == 0) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getSmartWebViewEnforcementKey(),
-                    getString(R.string.self_control_smart_webview_title),
-                    !smartWebView);
-              } else if (which == 1) {
                 handleBrowserPolicyToggle(
                     SelfControlManager.getBlockInAppBrowsersKey(),
                     getString(R.string.self_control_block_in_app_browsers_title),
                     !blockInApp);
-              } else if (which == 2) {
-                showBlockedInAppWebViewAppsPicker();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void showTelegramGuardHubDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    boolean adultShield = SelfControlManager.isTelegramAdultShieldEnabled(activity);
-    boolean blockSearch = SelfControlManager.isTelegramGlobalSearchBlocked(activity);
-    List<String> wl = SelfControlManager.getTelegramWhitelist(activity);
-
-    String[] options = {
-      (adultShield ? "☑ " : "☐ ") + "18+ Adult & NSFW Channel Shield",
-      (blockSearch ? "☑ " : "☐ ") + "Block Global Public Channel Search",
-      "📋 Manage Approved Whitelist Channels (" + wl.size() + " channels allowed)"
-    };
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_telegram_shield_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                handleTelegramAdultShieldToggle(!adultShield);
               } else if (which == 1) {
-                handleTelegramGlobalSearchToggle(!blockSearch);
-              } else if (which == 2) {
-                showTelegramWhitelistDialog();
+                showBlockedInAppWebViewAppsPicker();
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
