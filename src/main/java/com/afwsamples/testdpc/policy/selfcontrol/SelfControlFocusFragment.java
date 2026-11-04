@@ -74,29 +74,22 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         }
       };
 
-  private PreferenceCategory mActiveCategory;
-  private SelfControlFragment.InfoPreference mActivePanicPref;
-  private SelfControlFragment.InfoPreference mActiveKioskPref;
-
   private PreferenceCategory mPanicCategory;
-  private SelfControlFragment.InfoPreference mStartPanicPref;
+  private SelfControlFragment.InfoPreference mPanicSessionPref;
   private SelfControlFragment.InfoPreference mConfigPanicAppsPref;
-  private SelfControlFragment.InfoPreference mAutoDetectPanicPref;
 
   private PreferenceCategory mKioskCategory;
-  private SelfControlFragment.InfoPreference mStartKioskPref;
+  private SelfControlFragment.InfoPreference mKioskSessionPref;
   private SelfControlFragment.InfoPreference mConfigKioskAppsPref;
-  private SelfControlFragment.InfoPreference mAutoDetectKioskPref;
-  private SelfControlFragment.InfoPreference mExitKioskPref;
-
-  private PreferenceCategory mAccountabilityCategory;
-  private SelfControlFragment.InfoPreference mCooldownDelayPref;
-  private SelfControlFragment.InfoPreference mPartnerPasscodePref;
 
   private PreferenceCategory mRoutinesCategory;
   private SelfControlFragment.InfoPreference mNamedSchedulesPreference;
   private SelfControlFragment.InfoPreference mDailyQuotasPreference;
   private SelfControlFragment.InfoPreference mLeasePreference;
+
+  private PreferenceCategory mAccountabilityCategory;
+  private SelfControlFragment.InfoPreference mCooldownDelayPref;
+  private SelfControlFragment.InfoPreference mPartnerPasscodePref;
 
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 240, 480};
 
@@ -111,69 +104,28 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 1. Active Focus Sessions Cockpit
-    mActiveCategory = new PreferenceCategory(prefContext);
-    mActiveCategory.setKey("active_sessions_category");
-    mActiveCategory.setTitle("⚡ Active Focus Sessions");
-    screen.addPreference(mActiveCategory);
+    // 1. Immediate Device Lockdown
+    mPanicCategory = new PreferenceCategory(prefContext);
+    mPanicCategory.setKey("panic_category");
+    mPanicCategory.setTitle("🛑 Immediate Device Lockdown");
+    screen.addPreference(mPanicCategory);
 
-    mActivePanicPref =
+    mPanicSessionPref =
         new SelfControlFragment.InfoPreference(
             prefContext,
             false,
             () ->
                 showInfoDialog(
                     "Immediate Device Lockdown Session",
-                    "Provides rapid session-based app suspension:\n\n• Instantly suspends configured target applications (browsers, social media, games, entertainment) at the OS level.\n• Launcher icons are grayed out and cannot be opened.\n• Early exit requires waiting out your cooldown delay or entering your Accountability Partner Passcode.\n\nTap this row to extend the session or request early unlock."));
-    mActivePanicPref.setKey("active_panic_pref");
-    mActivePanicPref.setIcon(android.R.drawable.ic_lock_power_off);
-    mActivePanicPref.setOnPreferenceClickListener(
+                    "Provides rapid session-based app suspension:\n\n• Instantly suspends configured target applications (browsers, social media, games, entertainment) at the OS level.\n• Launcher icons are grayed out and cannot be opened.\n• Early exit requires waiting out your cooldown delay or entering your Accountability Partner Passcode.\n\nTap this row to start a session, extend an active timer, or request early unlock."));
+    mPanicSessionPref.setKey("panic_session_pref");
+    mPanicSessionPref.setIcon(android.R.drawable.ic_lock_power_off);
+    mPanicSessionPref.setOnPreferenceClickListener(
         pref -> {
           showPanicLockDialog();
           return true;
         });
-    mActiveCategory.addPreference(mActivePanicPref);
-
-    mActiveKioskPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Deep-Focus Kiosk Mode",
-                    "Provides hardware-level device lockdown using Android Enterprise Lock-Task pinning:\n\n• Locks the device into a dedicated distraction-free environment showing only essential tools.\n• Restricts system navigation, notification shade, and status bar access.\n• Exiting early requires your Accountability Partner Passcode or waiting out the session timer.\n\nTap this row to exit early with your passcode."));
-    mActiveKioskPref.setKey("active_kiosk_pref");
-    mActiveKioskPref.setIcon(android.R.drawable.ic_lock_idle_lock);
-    mActiveKioskPref.setOnPreferenceClickListener(
-        pref -> {
-          tryStopKioskSession();
-          return true;
-        });
-    mActiveCategory.addPreference(mActiveKioskPref);
-
-    // 2. Immediate Device Lockdown
-    mPanicCategory = new PreferenceCategory(prefContext);
-    mPanicCategory.setKey("panic_category");
-    mPanicCategory.setTitle("🛑 Immediate Device Lockdown");
-    screen.addPreference(mPanicCategory);
-
-    mStartPanicPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Start Immediate Lockdown",
-                    "Immediately suspends all designated distraction applications for your selected focus duration (15m to 24h or custom).\n\nOnce active, target applications cannot be launched until the timer expires or early unlock cooldown finishes."));
-    mStartPanicPref.setKey("start_panic_pref");
-    mStartPanicPref.setTitle("Start Immediate Lockdown Session…");
-    mStartPanicPref.setSummary("Instantly grays out and suspends target distraction apps for a set focus time.");
-    mStartPanicPref.setOnPreferenceClickListener(
-        pref -> {
-          showPanicLockDialog();
-          return true;
-        });
-    mPanicCategory.addPreference(mStartPanicPref);
+    mPanicCategory.addPreference(mPanicSessionPref);
 
     mConfigPanicAppsPref =
         new SelfControlFragment.InfoPreference(
@@ -182,7 +134,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             () ->
                 showInfoDialog(
                     "Lockdown Target Apps",
-                    "Configure which applications and browsers are suspended during an Immediate Device Lockdown session.\n\nUse the Auto-Detect button to automatically select detected games, social media, video, and catalog browsers."));
+                    "Configure which applications and browsers are suspended during an Immediate Device Lockdown session.\n\nUse the Auto-Detect button inside the app picker to automatically select detected games, social media, video, and catalog browsers."));
     mConfigPanicAppsPref.setKey("config_panic_apps_pref");
     mConfigPanicAppsPref.setTitle("Configure Lockdown Target Apps");
     mConfigPanicAppsPref.setOnPreferenceClickListener(
@@ -192,47 +144,28 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mPanicCategory.addPreference(mConfigPanicAppsPref);
 
-    mAutoDetectPanicPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Auto-Detect Distraction Apps",
-                    "Automatically scans your installed applications against Android OS categories (Games, Social, Video, News) and all 1,267 curated catalog browsers, populating your lockdown list in one tap."));
-    mAutoDetectPanicPref.setKey("autodetect_panic_pref");
-    mAutoDetectPanicPref.setTitle("⚡ Auto-Detect & Populate Distraction Apps");
-    mAutoDetectPanicPref.setSummary("Scans for games, social media, video, news, and all 1,267+ catalog browsers.");
-    mAutoDetectPanicPref.setOnPreferenceClickListener(
-        pref -> {
-          runAutoDetectDistractions();
-          return true;
-        });
-    mPanicCategory.addPreference(mAutoDetectPanicPref);
-
-    // 3. Timed Deep-Focus Kiosk Sessions
+    // 2. Timed Deep-Focus Kiosk Sessions
     mKioskCategory = new PreferenceCategory(prefContext);
     mKioskCategory.setKey("kiosk_category");
     mKioskCategory.setTitle("🔒 Timed Deep-Focus Kiosk Mode");
     screen.addPreference(mKioskCategory);
 
-    mStartKioskPref =
+    mKioskSessionPref =
         new SelfControlFragment.InfoPreference(
             prefContext,
             false,
             () ->
                 showInfoDialog(
-                    "Start Deep-Focus Kiosk",
-                    "Engages enterprise hardware lock-task pinning to restrict the device solely to designated essential tools (such as Phone, Calculator, Calendar, and Maps).\n\nAll other applications and settings are completely unreachable."));
-    mStartKioskPref.setKey("start_kiosk_pref");
-    mStartKioskPref.setTitle("Start Deep-Focus Kiosk Session…");
-    mStartKioskPref.setSummary("Locks the device into a distraction-free environment showing only essential tools.");
-    mStartKioskPref.setOnPreferenceClickListener(
+                    "Deep-Focus Kiosk Mode",
+                    "Provides hardware-level device lockdown using Android Enterprise Lock-Task pinning:\n\n• Locks the device into a dedicated distraction-free environment showing only essential tools.\n• Restricts system navigation, notification shade, and status bar access.\n• Exiting early requires your Accountability Partner Passcode or waiting out the session timer.\n\nTap this row to start a session, extend an active timer, or exit early."));
+    mKioskSessionPref.setKey("kiosk_session_pref");
+    mKioskSessionPref.setIcon(android.R.drawable.ic_lock_idle_lock);
+    mKioskSessionPref.setOnPreferenceClickListener(
         pref -> {
-          showStartKioskSessionDialog();
+          handleKioskSessionClick();
           return true;
         });
-    mKioskCategory.addPreference(mStartKioskPref);
+    mKioskCategory.addPreference(mKioskSessionPref);
 
     mConfigKioskAppsPref =
         new SelfControlFragment.InfoPreference(
@@ -241,7 +174,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             () ->
                 showInfoDialog(
                     "Allowed Essential Apps",
-                    "Select the specific productivity and utility tools allowed to launch during Deep-Focus Kiosk mode.\n\nUse Auto-Detect Essentials to instantly include basic device utilities."));
+                    "Select the specific productivity and utility tools allowed to launch during Deep-Focus Kiosk mode.\n\nUse the Auto-Detect button inside the app picker to instantly include basic device utilities."));
     mConfigKioskAppsPref.setKey("config_kiosk_apps_pref");
     mConfigKioskAppsPref.setTitle("Configure Allowed Essential Apps");
     mConfigKioskAppsPref.setOnPreferenceClickListener(
@@ -251,73 +184,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mKioskCategory.addPreference(mConfigKioskAppsPref);
 
-    mAutoDetectKioskPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Auto-Detect Essential Tools",
-                    "Scans your device for core system intents: Default Phone Dialer, Default SMS, Clock/Alarm, Calculator, Calendar, Camera, and Maps, and automatically adds them to the kiosk whitelist."));
-    mAutoDetectKioskPref.setKey("autodetect_kiosk_pref");
-    mAutoDetectKioskPref.setTitle("⚡ Auto-Detect & Populate Essential Tools");
-    mAutoDetectKioskPref.setSummary("Scans for default Phone, SMS, Clock/Alarm, Calculator, Calendar, Camera, and Maps.");
-    mAutoDetectKioskPref.setOnPreferenceClickListener(
-        pref -> {
-          runAutoDetectEssentials();
-          return true;
-        });
-    mKioskCategory.addPreference(mAutoDetectKioskPref);
-
-    mExitKioskPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Exit Deep-Focus Kiosk",
-                    "Terminates active hardware lock-task kiosk mode.\n\nIf an Accountability Partner Passcode is configured, entering the passcode is required to exit before the session timer expires."));
-    mExitKioskPref.setKey("exit_kiosk_pref");
-    mExitKioskPref.setTitle("Exit Deep-Focus Kiosk Early");
-    mExitKioskPref.setSummary("Requires your Accountability Partner Passcode if active.");
-    mExitKioskPref.setOnPreferenceClickListener(
-        pref -> {
-          tryStopKioskSession();
-          return true;
-        });
-    mKioskCategory.addPreference(mExitKioskPref);
-
-    // 4. Accountability & Early Exit Safety
-    mAccountabilityCategory = new PreferenceCategory(prefContext);
-    mAccountabilityCategory.setKey("accountability_category");
-    mAccountabilityCategory.setTitle("🛡️ Accountability & Early Unlock Protection");
-    screen.addPreference(mAccountabilityCategory);
-
-    mCooldownDelayPref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Cooldown Delay Protection",
-                    "Sets the mandatory cooling-off waiting period required to exit or shorten an active lockdown session early.\n\nIncreasing this delay can take effect immediately; reducing it requires waiting out your current delay."));
-    mCooldownDelayPref.setKey("cooldown_delay_pref");
-    mCooldownDelayPref.setTitle("Emergency Cooldown Delay");
-    mAccountabilityCategory.addPreference(mCooldownDelayPref);
-
-    mPartnerPasscodePref =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    "Accountability Partner Passcode",
-                    "A secondary authorization PIN that can instantly unlock an active lockdown or kiosk session without waiting out the cooldown timer.\n\nShare this passcode with an accountability partner or family member."));
-    mPartnerPasscodePref.setKey("partner_passcode_pref");
-    mPartnerPasscodePref.setTitle("Accountability Partner Passcode");
-    mAccountabilityCategory.addPreference(mPartnerPasscodePref);
-
-    // 5. Scheduled Routines, Daily Quotas & Auto-Relock Leases
+    // 3. Scheduled Routines & Daily Quotas
     mRoutinesCategory = new PreferenceCategory(prefContext);
     mRoutinesCategory.setKey("routines_category");
     mRoutinesCategory.setTitle("📅 Scheduled Routines & Daily Quotas");
@@ -374,7 +241,59 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mRoutinesCategory.addPreference(mLeasePreference);
 
+    // 4. Accountability & Early Exit Safety
+    mAccountabilityCategory = new PreferenceCategory(prefContext);
+    mAccountabilityCategory.setKey("accountability_category");
+    mAccountabilityCategory.setTitle("🛡️ Accountability & Protection");
+    screen.addPreference(mAccountabilityCategory);
+
+    mCooldownDelayPref =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "Cooldown Delay Protection",
+                    "Sets the mandatory cooling-off waiting period required to exit or shorten an active lockdown session early.\n\nIncreasing this delay can take effect immediately; reducing it requires waiting out your current delay.\n\nTap to configure in Settings."));
+    mCooldownDelayPref.setKey("cooldown_delay_pref");
+    mCooldownDelayPref.setTitle("Emergency Cooldown Delay");
+    mCooldownDelayPref.setOnPreferenceClickListener(
+        pref -> {
+          openSettingsFragment();
+          return true;
+        });
+    mAccountabilityCategory.addPreference(mCooldownDelayPref);
+
+    mPartnerPasscodePref =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "Accountability Partner Passcode",
+                    "A secondary authorization PIN that can instantly unlock an active lockdown or kiosk session without waiting out the cooldown timer.\n\nShare this passcode with an accountability partner or family member.\n\nTap to configure in Settings."));
+    mPartnerPasscodePref.setKey("partner_passcode_pref");
+    mPartnerPasscodePref.setTitle("Accountability Partner Passcode");
+    mPartnerPasscodePref.setOnPreferenceClickListener(
+        pref -> {
+          openSettingsFragment();
+          return true;
+        });
+    mAccountabilityCategory.addPreference(mPartnerPasscodePref);
+
     refreshAllUi();
+  }
+
+  private void openSettingsFragment() {
+    Activity activity = getActivity();
+    if (activity != null && !activity.isFinishing()) {
+      activity
+          .getFragmentManager()
+          .beginTransaction()
+          .addToBackStack(SelfControlSettingsFragment.FRAGMENT_TAG)
+          .replace(R.id.container, new SelfControlSettingsFragment())
+          .commit();
+    }
   }
 
   private void showInfoDialog(String title, String message) {
@@ -412,10 +331,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
 
     // Target counts
     Set<String> panicTargets = SelfControlManager.getPanicLockPackages(context);
-    mConfigPanicAppsPref.setSummary(panicTargets.size() + " distraction apps designated for suspension.");
+    mConfigPanicAppsPref.setSummary(
+        panicTargets.size()
+            + " distraction apps designated for suspension. (Auto-Detect available inside)");
 
     Set<String> kioskTargets = SelfControlManager.getKioskAllowedPackages(context);
-    mConfigKioskAppsPref.setSummary(kioskTargets.size() + " essential tools permitted in Kiosk mode.");
+    mConfigKioskAppsPref.setSummary(
+        kioskTargets.size()
+            + " essential tools permitted in Kiosk mode. (Auto-Detect available inside)");
 
     // Cooldown Delay
     int delayMin = SelfControlManager.getDelayMinutes(context);
@@ -423,16 +346,19 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       mCooldownDelayPref.setSummary(
           "Configured: "
               + SelfControlManager.formatDuration(TimeUnit.MINUTES.toMillis(delayMin))
-              + " delay required for early unlock.");
+              + " delay required for early unlock. (Tap to manage in Settings)");
     } else {
-      mCooldownDelayPref.setSummary("No delay configured in Settings (15m safety cooldown applies).");
+      mCooldownDelayPref.setSummary(
+          "No delay configured (15m safety cooldown applies). Tap to configure in Settings.");
     }
 
     // Partner Passcode
     if (SelfControlManager.hasPartnerPasscode(context)) {
-      mPartnerPasscodePref.setSummary("Configured and armed. Partner can unlock instantly anytime.");
+      mPartnerPasscodePref.setSummary(
+          "Configured and armed. Partner can unlock instantly anytime. (Tap to manage in Settings)");
     } else {
-      mPartnerPasscodePref.setSummary("Not configured. Tap Settings gear at top right to set partner passcode.");
+      mPartnerPasscodePref.setSummary(
+          "Not configured. Tap to set partner passcode in Settings.");
     }
 
     // Leases & Routines
@@ -484,23 +410,92 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     long panicEnd = SelfControlManager.getPanicLockEndMillis(context);
     if (panicEnd > now) {
       String remaining = SelfControlManager.formatDuration(panicEnd - now);
-      mActivePanicPref.setTitle("🛑 Immediate Lockdown ACTIVE (" + remaining + " left)");
-      mActivePanicPref.setSummary("Distraction apps are suspended. Tap to extend session or request early unlock.");
+      mPanicSessionPref.setTitle("🛑 Immediate Lockdown ACTIVE (" + remaining + " left)");
+      mPanicSessionPref.setSummary(
+          "Distraction apps are suspended. Tap to extend session or request early unlock.");
     } else {
-      mActivePanicPref.setTitle("Immediate Lockdown: Inactive");
-      mActivePanicPref.setSummary("No active lockdown session. Tap below to start an immediate lockdown session.");
+      mPanicSessionPref.setTitle("Start Immediate Lockdown Session…");
+      mPanicSessionPref.setSummary(
+          "Instantly grays out and suspends target distraction apps for a set focus time.");
     }
 
     // 2. Kiosk Status
     long kioskEnd = SelfControlManager.getKioskEndMillis(context);
     if (kioskEnd > now) {
       String remaining = SelfControlManager.formatDuration(kioskEnd - now);
-      mActiveKioskPref.setTitle("🔒 Deep Focus Kiosk ACTIVE (" + remaining + " left)");
-      mActiveKioskPref.setSummary("Single-purpose kiosk mode active. Tap to exit.");
+      mKioskSessionPref.setTitle("🔒 Deep Focus Kiosk ACTIVE (" + remaining + " left)");
+      mKioskSessionPref.setSummary("Single-purpose kiosk mode active. Tap to extend or exit early.");
     } else {
-      mActiveKioskPref.setTitle("Deep Focus Kiosk: Inactive");
-      mActiveKioskPref.setSummary("Device is in normal launcher mode. Tap below to enter Deep Focus.");
+      mKioskSessionPref.setTitle("Start Deep-Focus Kiosk Session…");
+      mKioskSessionPref.setSummary(
+          "Locks the device into a distraction-free environment showing only essential tools.");
     }
+  }
+
+  private void handleKioskSessionClick() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (SelfControlManager.isKioskSessionActive(activity)) {
+      long remaining = SelfControlManager.getKioskEndMillis(activity) - System.currentTimeMillis();
+      String remainingStr = SelfControlManager.formatDuration(remaining);
+      List<String> options = new ArrayList<>();
+      List<Runnable> actions = new ArrayList<>();
+
+      options.add("Extend Session… (Add More Time)");
+      actions.add(this::showExtendKioskDialog);
+
+      options.add("Exit Deep-Focus Kiosk Early…");
+      actions.add(this::tryStopKioskSession);
+
+      new AlertDialog.Builder(activity)
+          .setTitle("Deep-Focus Kiosk ACTIVE (" + remainingStr + " left)")
+          .setMessage(
+              "Hardware Lock-Task Kiosk Mode is currently pinning the device.\n\n"
+                  + "• Only permitted essential tools can run.\n"
+                  + "• Select an action below:")
+          .setItems(
+              options.toArray(new String[0]),
+              (dialog, which) -> {
+                if (which >= 0 && which < actions.size()) {
+                  actions.get(which).run();
+                }
+              })
+          .setNegativeButton("Keep Pinned", null)
+          .show();
+    } else {
+      showStartKioskSessionDialog();
+    }
+  }
+
+  private void showExtendKioskDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String[] options = {
+      "Add 15 minutes",
+      "Add 30 minutes",
+      "Add 1 hour",
+      "Add 2 hours"
+    };
+    int[] extraMin = {15, 30, 60, 120};
+    new AlertDialog.Builder(activity)
+        .setTitle("Extend Deep-Focus Kiosk")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              SelfControlManager.extendKioskSession(activity, extraMin[which]);
+              Toast.makeText(
+                      activity,
+                      "Kiosk extended by " + options[which],
+                      Toast.LENGTH_SHORT)
+                  .show();
+              refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
   private void runAutoDetectDistractions() {

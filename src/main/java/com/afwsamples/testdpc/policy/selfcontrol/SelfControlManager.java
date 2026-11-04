@@ -3159,6 +3159,13 @@ public class SelfControlManager {
     getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, 0L).apply();
   }
 
+  public static void extendKioskSession(Context context, int extraMinutes) {
+    long currentEnd = getKioskEndMillis(context);
+    long base = Math.max(System.currentTimeMillis(), currentEnd);
+    long endMillis = base + TimeUnit.MINUTES.toMillis(extraMinutes);
+    getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, endMillis).apply();
+  }
+
   // --- Break-Glass Emergency Recovery & Accountability Partner Passcode ---
 
   public static boolean hasPartnerPasscode(Context context) {

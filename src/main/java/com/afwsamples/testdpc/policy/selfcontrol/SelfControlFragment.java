@@ -95,31 +95,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private static final String TAG = "SelfControlFragment";
 
-  private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
-  private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
   private static final int REQUEST_CODE_IMPORT_KEYWORDS_FILE = 9103;
   private static final int REQUEST_CODE_IMPORT_URLS_FILE = 9104;
-
-  private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 120, 180, 1440};
-  private static final int[] PRESET_KIOSK_MINUTES = {15, 30, 60, 120, 240};
-
-  private static final String[] DNS_PRESET_LABELS = {
-    "CleanBrowsing Family Filter (family-filter-dns.cleanbrowsing.org)",
-    "CleanBrowsing Adult Filter (adult-filter-dns.cleanbrowsing.org)",
-    "Cloudflare Family (1.1.1.3 — Malware & Adult Block)",
-    "AdGuard Family Protection (Ad & Adult Block)",
-    "Custom Private DNS Hostname (e.g. NextDNS)…",
-    "Unlocked / Automatic"
-  };
-
-  private static final String[] DNS_PRESET_HOSTS = {
-    "family-filter-dns.cleanbrowsing.org",
-    "adult-filter-dns.cleanbrowsing.org",
-    "family.cloudflare-dns.com",
-    "family.adguard-dns.com",
-    "CUSTOM",
-    ""
-  };
 
   public static final String FRAGMENT_TAG = "SelfControlFragment";
   private static final String KEY_EMPTY_PENDING_PREF = "empty_pending_pref";
@@ -144,12 +121,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoSwitchPreference mBlockInAppBrowsersPreference;
   private InfoPreference mBlockedInAppWebViewAppsPreference;
   private InfoSwitchPreference mLockDefaultBrowserPreference;
-  private InfoPreference mBrowserDohPreference;
   private InfoPreference mBrowserExtensionsPreference;
 
-  // Locked Private DNS
+  // Network, DNS & VPN Security
   private InfoPreference mPrivateDnsPreference;
   private InfoPreference mCaptivePortalAssistPreference;
+  private InfoPreference mVpnSecurityPreference;
 
   // Integrity & Bypass Prevention
   private InfoSwitchPreference mDisallowSetTimePreference;
@@ -158,7 +135,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoSwitchPreference mDisallowAppsControlPreference;
 
   private InfoPreference mProtectionPresetPreference;
-  private InfoPreference mVpnSecurityPreference;
   private InfoPreference mAccessibilityGuardPreference;
   private InfoSwitchPreference mShortsReelsPreference;
   private InfoSwitchPreference mTelegramAdultShieldPreference;
@@ -471,6 +447,58 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBrowserBlocklistPreference);
 
+    mBuiltinAdultPackPreference =
+        new InfoSwitchPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_builtin_pack_title,
+                    R.string.self_control_builtin_pack_info));
+    mBuiltinAdultPackPreference.setTitle(R.string.self_control_builtin_pack_title);
+    mBuiltinAdultPackPreference.setKey("builtin_adult_pack");
+    mBuiltinAdultPackPreference.setSummary(R.string.self_control_builtin_pack_summary);
+    mBuiltinAdultPackPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleBuiltinAdultPackToggle((Boolean) newValue);
+          return false;
+        });
+    browserCategory.addPreference(mBuiltinAdultPackPreference);
+
+    mCustomizePackPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_pack_customize_title,
+                    R.string.self_control_pack_customize_info));
+    mCustomizePackPreference.setTitle(R.string.self_control_pack_customize_title);
+    mCustomizePackPreference.setKey("customize_pack");
+    mCustomizePackPreference.setOnPreferenceClickListener(
+        pref -> {
+          showCustomizeBuiltinPackDialog();
+          return true;
+        });
+    browserCategory.addPreference(mCustomizePackPreference);
+
+    mPackExceptionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_pack_exceptions_title,
+                    R.string.self_control_pack_exceptions_info));
+    mPackExceptionsPreference.setTitle(R.string.self_control_pack_exceptions_title);
+    mPackExceptionsPreference.setKey("pack_exceptions");
+    mPackExceptionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBuiltinPackExceptionsDialog();
+          return true;
+        });
+    browserCategory.addPreference(mPackExceptionsPreference);
+
     mSmartWebViewPreference =
         createBrowserSwitch(
             prefContext,
@@ -536,23 +564,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBlockUnmanagedBrowsersPreference);
 
-    mBrowserDohPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_doh_title,
-                    R.string.self_control_browser_doh_info));
-    mBrowserDohPreference.setTitle(R.string.self_control_browser_doh_title);
-    mBrowserDohPreference.setKey("browser_doh");
-    mBrowserDohPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBrowserDohDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBrowserDohPreference);
-
     mBrowserExtensionsPreference =
         new InfoPreference(
             prefContext,
@@ -570,28 +581,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBrowserExtensionsPreference);
 
-    // 7. Locked Private DNS (System & WebView Network Filter)
+    // 5. Network, DNS & VPN Security
+    PreferenceCategory dnsCategory = new PreferenceCategory(prefContext);
+    dnsCategory.setTitle("Network, DNS & VPN Security");
+    screen.addPreference(dnsCategory);
+
+    mPrivateDnsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_dns_title, R.string.self_control_dns_info));
+    mPrivateDnsPreference.setTitle("Unified DNS Filtering (DoT & Browser DoH)");
+    mPrivateDnsPreference.setKey("private_dns");
+    mPrivateDnsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showUnifiedDnsDialog();
+          return true;
+        });
+    dnsCategory.addPreference(mPrivateDnsPreference);
+
     if (Util.SDK_INT >= VERSION_CODES.Q) {
-      PreferenceCategory dnsCategory = new PreferenceCategory(prefContext);
-      dnsCategory.setTitle(R.string.self_control_dns_category);
-      screen.addPreference(dnsCategory);
-
-      mPrivateDnsPreference =
-          new InfoPreference(
-              prefContext,
-              false,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_dns_title, R.string.self_control_dns_info));
-      mPrivateDnsPreference.setTitle(R.string.self_control_dns_title);
-      mPrivateDnsPreference.setKey("private_dns");
-      mPrivateDnsPreference.setOnPreferenceClickListener(
-          pref -> {
-            showPrivateDnsDialog();
-            return true;
-          });
-      dnsCategory.addPreference(mPrivateDnsPreference);
-
       mCaptivePortalAssistPreference =
           new InfoPreference(
               prefContext,
@@ -609,26 +620,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             return true;
           });
       dnsCategory.addPreference(mCaptivePortalAssistPreference);
-
-      mVpnSecurityPreference =
-          new InfoPreference(
-              prefContext,
-              false,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_vpn_guard_title,
-                      R.string.self_control_vpn_guard_info));
-      mVpnSecurityPreference.setTitle(R.string.self_control_vpn_guard_title);
-      mVpnSecurityPreference.setKey("vpn_security_guard");
-      mVpnSecurityPreference.setOnPreferenceClickListener(
-          pref -> {
-            showVpnGuardDialog();
-            return true;
-          });
-      dnsCategory.addPreference(mVpnSecurityPreference);
     }
 
-    // 7b. Optional In-App Shorts/Reels, Keywords & Settings Section Guard (All OFF by default)
+    mVpnSecurityPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_vpn_guard_title,
+                    R.string.self_control_vpn_guard_info));
+    mVpnSecurityPreference.setTitle(R.string.self_control_vpn_guard_title);
+    mVpnSecurityPreference.setKey("vpn_security_guard");
+    mVpnSecurityPreference.setOnPreferenceClickListener(
+        pref -> {
+          showVpnGuardDialog();
+          return true;
+        });
+    dnsCategory.addPreference(mVpnSecurityPreference);
+
+    // 6. In-App Screen & Content Guard
     PreferenceCategory screenGuardCategory = new PreferenceCategory(prefContext);
     screenGuardCategory.setTitle(R.string.self_control_screen_guard_category);
     screen.addPreference(screenGuardCategory);
@@ -684,6 +695,39 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     screenGuardCategory.addPreference(mShortsReelsPreference);
 
+    mBlockedKeywordsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
+    mBlockedKeywordsPreference.setTitle(R.string.self_control_keywords_title);
+    mBlockedKeywordsPreference.setKey("blocked_keywords");
+    mBlockedKeywordsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockedKeywordsDialog();
+          return true;
+        });
+    screenGuardCategory.addPreference(mBlockedKeywordsPreference);
+
+    mKeywordExemptAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keyword_exempt_title,
+                    R.string.self_control_keyword_exempt_info));
+    mKeywordExemptAppsPreference.setTitle(R.string.self_control_keyword_exempt_title);
+    mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
+    mKeywordExemptAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showKeywordExemptAppsPicker();
+          return true;
+        });
+    screenGuardCategory.addPreference(mKeywordExemptAppsPreference);
+
     mTelegramAdultShieldPreference =
         new InfoSwitchPreference(
             prefContext,
@@ -737,110 +781,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     screenGuardCategory.addPreference(mTelegramWhitelistPreference);
 
-    mBuiltinAdultPackPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_builtin_pack_title,
-                    R.string.self_control_builtin_pack_info));
-    mBuiltinAdultPackPreference.setTitle(R.string.self_control_builtin_pack_title);
-    mBuiltinAdultPackPreference.setKey("builtin_adult_pack");
-    mBuiltinAdultPackPreference.setSummary(R.string.self_control_builtin_pack_summary);
-    mBuiltinAdultPackPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleBuiltinAdultPackToggle((Boolean) newValue);
-          return false;
-        });
-    screenGuardCategory.addPreference(mBuiltinAdultPackPreference);
-
-    mCustomizePackPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_pack_customize_title,
-                    R.string.self_control_pack_customize_info));
-    mCustomizePackPreference.setTitle(R.string.self_control_pack_customize_title);
-    mCustomizePackPreference.setKey("customize_pack");
-    mCustomizePackPreference.setOnPreferenceClickListener(
-        pref -> {
-          showCustomizeBuiltinPackDialog();
-          return true;
-        });
-    screenGuardCategory.addPreference(mCustomizePackPreference);
-
-    mPackExceptionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_pack_exceptions_title,
-                    R.string.self_control_pack_exceptions_info));
-    mPackExceptionsPreference.setTitle(R.string.self_control_pack_exceptions_title);
-    mPackExceptionsPreference.setKey("pack_exceptions");
-    mPackExceptionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBuiltinPackExceptionsDialog();
-          return true;
-        });
-    screenGuardCategory.addPreference(mPackExceptionsPreference);
-
-    mLockAccessibilityPreference =
-        new InfoSwitchPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lock_accessibility_title,
-                    R.string.self_control_lock_accessibility_info));
-    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
-    mLockAccessibilityPreference.setKey("lock_accessibility");
-    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
-    mLockAccessibilityPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleLockAccessibilityToggle((Boolean) newValue);
-          return false;
-        });
-    screenGuardCategory.addPreference(mLockAccessibilityPreference);
-
-    mKeywordExemptAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_keyword_exempt_title,
-                    R.string.self_control_keyword_exempt_info));
-    mKeywordExemptAppsPreference.setTitle(R.string.self_control_keyword_exempt_title);
-    mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
-    mKeywordExemptAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showKeywordExemptAppsPicker();
-          return true;
-        });
-    screenGuardCategory.addPreference(mKeywordExemptAppsPreference);
-
-    mProtectedCompanionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_companion_guardian_title,
-                    R.string.self_control_companion_guardian_info));
-    mProtectedCompanionsPreference.setTitle(R.string.self_control_companion_guardian_title);
-    mProtectedCompanionsPreference.setKey("protected_companions");
-    mProtectedCompanionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showProtectedCompanionsPicker();
-          return true;
-        });
-    screenGuardCategory.addPreference(mProtectedCompanionsPreference);
-
     mToastModePreference =
         new InfoPreference(
             prefContext,
@@ -875,21 +815,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     screenGuardCategory.addPreference(mBlockedEventsLogPreference);
 
-    mBlockedKeywordsPreference =
-        new InfoPreference(
+    // 7. System Integrity & Bypass Prevention (Anti-Tamper)
+    PreferenceCategory tamperCategory = new PreferenceCategory(prefContext);
+    tamperCategory.setTitle(R.string.self_control_tamper_category);
+    screen.addPreference(tamperCategory);
+
+    mLockAccessibilityPreference =
+        new InfoSwitchPreference(
             prefContext,
             false,
             () ->
                 showInfoDialog(
-                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
-    mBlockedKeywordsPreference.setTitle(R.string.self_control_keywords_title);
-    mBlockedKeywordsPreference.setKey("blocked_keywords");
-    mBlockedKeywordsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockedKeywordsDialog();
-          return true;
+                    R.string.self_control_lock_accessibility_title,
+                    R.string.self_control_lock_accessibility_info));
+    mLockAccessibilityPreference.setTitle(R.string.self_control_lock_accessibility_title);
+    mLockAccessibilityPreference.setKey("lock_accessibility");
+    mLockAccessibilityPreference.setSummary(R.string.self_control_lock_accessibility_summary);
+    mLockAccessibilityPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          handleLockAccessibilityToggle((Boolean) newValue);
+          return false;
         });
-    screenGuardCategory.addPreference(mBlockedKeywordsPreference);
+    tamperCategory.addPreference(mLockAccessibilityPreference);
 
     mBlockedSettingsSectionsPreference =
         new InfoPreference(
@@ -906,12 +853,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showBlockedSettingsSectionsDialog();
           return true;
         });
-    screenGuardCategory.addPreference(mBlockedSettingsSectionsPreference);
+    tamperCategory.addPreference(mBlockedSettingsSectionsPreference);
 
-    // 8. Integrity & Bypass Prevention (Non-spoiler info dialogs)
-    PreferenceCategory tamperCategory = new PreferenceCategory(prefContext);
-    tamperCategory.setTitle(R.string.self_control_tamper_category);
-    screen.addPreference(tamperCategory);
+    mProtectedCompanionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_companion_guardian_title,
+                    R.string.self_control_companion_guardian_info));
+    mProtectedCompanionsPreference.setTitle(R.string.self_control_companion_guardian_title);
+    mProtectedCompanionsPreference.setKey("protected_companions");
+    mProtectedCompanionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showProtectedCompanionsPicker();
+          return true;
+        });
+    tamperCategory.addPreference(mProtectedCompanionsPreference);
 
     mDisallowSetTimePreference =
         createRestrictionSwitch(
@@ -1131,14 +1090,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         blockedUrls.isEmpty()
             ? getString(R.string.self_control_browser_blocklist_empty)
             : TextUtils.join(", ", blockedUrls));
-    if (mBrowserDohPreference != null) {
-      String mode = SelfControlManager.getBrowserDohMode(context);
-      String template = SelfControlManager.getBrowserDohTemplate(context);
-      mBrowserDohPreference.setSummary(
-          "off".equalsIgnoreCase(mode)
-              ? "Off (Plaintext DNS fallback allowed)"
-              : ("Mode: " + mode + (TextUtils.isEmpty(template) ? "" : " (" + template + ")")));
-    }
     if (mBrowserExtensionsPreference != null) {
       List<String> customExts = SelfControlManager.getCustomBrowserExtensions(context);
       boolean plucky = SelfControlManager.isEdgePluckyEnforced(context);
@@ -1526,97 +1477,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  // --- Delay Selection ---
-
-  private void showDelaySelectionDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-
-    String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
-    for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
-      options[i] = formatMinutesLabel(PRESET_DELAY_MINUTES[i]);
-    }
-    options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_delay_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which < PRESET_DELAY_MINUTES.length) {
-                requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
-              } else {
-                showCustomDelayPrompt();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void showCustomDelayPrompt() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-
-    final EditText input = new EditText(activity);
-    input.setInputType(InputType.TYPE_CLASS_NUMBER);
-    input.setHint(R.string.self_control_delay_custom_hint);
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_delay_custom_option)
-        .setView(input)
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              try {
-                int minutes = Integer.parseInt(input.getText().toString().trim());
-                if (minutes >= 0) {
-                  requestSetDelayMinutes(minutes);
-                }
-              } catch (NumberFormatException ignored) {
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void requestSetDelayMinutes(int newMinutes) {
-    Context context = getActivity();
-    int currentMinutes = SelfControlManager.getDelayMinutes(context);
-    if (newMinutes == currentMinutes) {
-      SelfControlManager.removePendingChange(context, SelfControlManager.ACTION_TYPE_SET_DELAY);
-      refreshAllUi();
-      return;
-    }
-
-    boolean isTightening = newMinutes > currentMinutes;
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-
-    if ((isTightening && instantAllowed) || currentMinutes == 0) {
-      SelfControlManager.setDelayMinutesDirect(context, newMinutes);
-      Toast.makeText(
-              context,
-              getString(R.string.self_control_delay_updated_toast, formatMinutesLabel(newMinutes)),
-              Toast.LENGTH_SHORT)
-          .show();
-    } else {
-      String title =
-          getString(R.string.self_control_pending_set_delay_title, formatMinutesLabel(newMinutes));
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_DELAY,
-          SelfControlManager.ACTION_TYPE_SET_DELAY,
-          "",
-          String.valueOf(newMinutes),
-          title);
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
-    }
-    refreshAllUi();
-  }
-
   private void confirmAndQueuePendingChange(
       String actionType,
       String targetKey,
@@ -1664,22 +1524,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               refreshAllUi();
             })
         .show();
-  }
-
-  private void handleInstantTighteningToggle(boolean newAllowed) {
-    Context context = getActivity();
-    int currentDelay = SelfControlManager.getDelayMinutes(context);
-    if (newAllowed || currentDelay == 0) {
-      SelfControlManager.setInstantTighteningAllowedDirect(context, newAllowed);
-      refreshAllUi();
-    } else {
-      String title = getString(R.string.self_control_pending_disable_instant_tightening);
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_INSTANT_TIGHTENING,
-          "",
-          String.valueOf(false),
-          title);
-    }
   }
 
   // --- Installation Control Mode (Off / Smart / Hard) ---
@@ -2036,10 +1880,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private void showBrowserDohDialog() {
-    showUnifiedDnsDialog();
-  }
-
   private void requestSetBrowserDoh(String mode, String template) {
     Context context = getActivity();
     int delayMin = SelfControlManager.getDelayMinutes(context);
@@ -2213,11 +2053,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   // --- Locked Private DNS ---
 
   @TargetApi(VERSION_CODES.Q)
-  private void showPrivateDnsDialog() {
-    showUnifiedDnsDialog();
-  }
-
-  @TargetApi(VERSION_CODES.Q)
   private void requestSetPrivateDnsHost(String newHost) {
     Context context = getActivity();
     String currentHost = SelfControlManager.getLockedPrivateDnsHost(context);
@@ -2259,184 +2094,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     refreshAllUi();
   }
 
-  // --- Break-Glass Emergency Recovery & Partner Passcode ---
 
-  private void showPartnerPasscodeDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-
-    if (!SelfControlManager.hasPartnerPasscode(activity)) {
-      final EditText input = new EditText(activity);
-      input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-      input.setHint("Enter new Partner Passcode");
-
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_passcode_title)
-          .setMessage(
-              "Have your trusted friend or accountability partner enter a passcode. Only its SHA-256 hash is saved.")
-          .setView(input)
-          .setPositiveButton(
-              android.R.string.ok,
-              (dialog, which) -> {
-                String code = input.getText().toString().trim();
-                if (!code.isEmpty()) {
-                  SelfControlManager.setPartnerPasscode(activity, code);
-                  Toast.makeText(activity, "Partner Passcode set", Toast.LENGTH_SHORT).show();
-                  refreshAllUi();
-                }
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    } else {
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_passcode_title)
-          .setMessage("A Partner Passcode is currently active. Would you like to queue clearing it?")
-          .setPositiveButton(
-              "Queue Clear (Delayed)",
-              (dialog, which) -> {
-                if (SelfControlManager.getDelayMinutes(activity) == 0) {
-                  SelfControlManager.setPartnerPasscode(activity, "");
-                } else {
-                  SelfControlManager.queuePendingChange(
-                      activity,
-                      SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE,
-                      SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE,
-                      "",
-                      "",
-                      getString(R.string.self_control_pending_clear_passcode));
-                  Toast.makeText(
-                          activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                      .show();
-                }
-                refreshAllUi();
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    }
-  }
-
-  private void scrollToPendingChanges() {
-    try {
-      if (getListView() != null) {
-        getListView().smoothScrollToPosition(0);
-      }
-    } catch (Exception ignored) {
-    }
-  }
-
-  private void queueBreakGlassEmergencyReset() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    long fortyEightHoursMs = TimeUnit.HOURS.toMillis(48);
-    long delayMs = Math.min(SelfControlManager.getDelayMillis(activity), fortyEightHoursMs);
-    if (delayMs == 0) {
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_emergency_reset_title)
-          .setMessage(
-              "Are you sure you want to execute Break-Glass Emergency Reset? This will immediately unsuspend all applications, clear installation restrictions, and restore default policies.")
-          .setPositiveButton(
-              "Reset Now",
-              (dialog, which) -> {
-                SelfControlManager.executeEmergencyBreakGlassReset(activity);
-                try {
-                  activity.stopLockTask();
-                } catch (IllegalStateException ignored) {
-                }
-                Toast.makeText(
-                        activity, "Break-Glass Emergency Reset executed", Toast.LENGTH_SHORT)
-                    .show();
-                refreshAllUi();
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    } else {
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_emergency_reset_title)
-          .setMessage(
-              "Queueing this will start a "
-                  + SelfControlManager.formatDuration(delayMs)
-                  + " countdown before policies can be reset.\n\nOnce queued, the countdown will appear in Pending Changes at the top of the screen, where you can tap to view or cancel the request at any time.\n\nProceed?")
-          .setPositiveButton(
-              "Queue Reset",
-              (dialog, which) -> {
-                SelfControlManager.queuePendingChangeWithCustomDelay(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
-                    SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
-                    "",
-                    "",
-                    getString(R.string.self_control_pending_emergency_reset),
-                    delayMs);
-                Toast.makeText(
-                        activity,
-                        "Emergency reset queued. See Pending Changes at the top.",
-                        Toast.LENGTH_LONG)
-                    .show();
-                refreshAllUi();
-                scrollToPendingChanges();
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    }
-  }
-
-  private void requestRemoveDeviceOwner() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
-    if (delayMin == 0) {
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_remove_do_title)
-          .setMessage(
-              "Are you sure you want to remove Device Owner? This will reset all self-control policies and unregister TestDPC as Device Owner.")
-          .setPositiveButton(
-              "Remove Now",
-              (dialog, which) -> {
-                SelfControlManager.executeEmergencyBreakGlassReset(activity);
-                if (Util.isDeviceOwner(activity)) {
-                  mDpm.clearDeviceOwnerApp(activity.getPackageName());
-                  Toast.makeText(activity, R.string.device_owner_removed, Toast.LENGTH_SHORT)
-                      .show();
-                }
-                refreshAllUi();
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    } else {
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_remove_do_title)
-          .setMessage(
-              "Queueing this will start your "
-                  + formatMinutesLabel(delayMin)
-                  + " cooldown delay. You can cancel this request at any time in Pending Changes at the top of the screen.\n\nProceed?")
-          .setPositiveButton(
-              "Queue Removal",
-              (dialog, which) -> {
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
-                    SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
-                    "",
-                    "",
-                    getString(R.string.self_control_pending_remove_do));
-                Toast.makeText(
-                        activity,
-                        "Removal queued. See Pending Changes at the top.",
-                        Toast.LENGTH_LONG)
-                    .show();
-                refreshAllUi();
-                scrollToPendingChanges();
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    }
-  }
 
   // --- App Suspend / Unsuspend & Hide / Unhide ---
 
@@ -4332,85 +3990,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private void startLinkGoogleDriveBackupFlow() {
-    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-    intent.addCategory(Intent.CATEGORY_OPENABLE);
-    intent.setType("application/json");
-    intent.putExtra(Intent.EXTRA_TITLE, "self_control_backup.json");
-    startActivityForResult(intent, REQUEST_CODE_LINK_GDRIVE_BACKUP);
-  }
-
-  private void showRestoreBackupOptionsDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(activity);
-    if (!TextUtils.isEmpty(linkedUri)) {
-      String[] options = {
-        "Restore from currently linked Google Drive backup",
-        "Pick another backup file from Google Drive…"
-      };
-      new AlertDialog.Builder(activity)
-          .setTitle(R.string.self_control_restore_title)
-          .setItems(
-              options,
-              (dialog, which) -> {
-                if (which == 0) {
-                  String json =
-                      SelfControlManager.readBackupFromUri(activity, Uri.parse(linkedUri));
-                  handleRestoredBackupJson(json);
-                } else {
-                  launchOpenGoogleDriveBackupPicker();
-                }
-              })
-          .setNegativeButton(android.R.string.cancel, null)
-          .show();
-    } else {
-      launchOpenGoogleDriveBackupPicker();
-    }
-  }
-
-  private void launchOpenGoogleDriveBackupPicker() {
-    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-    intent.addCategory(Intent.CATEGORY_OPENABLE);
-    intent.setType("*/*");
-    startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-  }
-
-  private void handleRestoredBackupJson(String json) {
-    Activity activity = getActivity();
-    if (activity == null) {
-      return;
-    }
-    if (TextUtils.isEmpty(json)) {
-      Toast.makeText(activity, "Could not read backup file", Toast.LENGTH_SHORT).show();
-      return;
-    }
-
-    if (SelfControlManager.getDelayMinutes(activity) == 0) {
-      if (SelfControlManager.applyImportedConfigJsonDirect(activity, json)) {
-        Toast.makeText(
-                activity,
-                "Backup restored immediately (Delay was 0 min)",
-                Toast.LENGTH_LONG)
-            .show();
-      } else {
-        Toast.makeText(activity, "Invalid backup file format", Toast.LENGTH_SHORT).show();
-      }
-    } else {
-      SelfControlManager.queuePendingChange(
-          activity,
-          SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
-          SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
-          "",
-          json,
-          getString(R.string.self_control_pending_restore_backup));
-      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
-    }
-    refreshAllUi();
-  }
-
   @Override
   public void onActivityResult(int requestCode, int resultCode, Intent data) {
     super.onActivityResult(requestCode, resultCode, data);
@@ -4431,19 +4010,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       Log.w(TAG, "Failed taking persistable URI permission for " + uri, e);
     }
 
-    if (requestCode == REQUEST_CODE_LINK_GDRIVE_BACKUP) {
-      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
-      Toast.makeText(
-              activity,
-              "Google Drive Auto-Sync linked & backed up!",
-              Toast.LENGTH_SHORT)
-          .show();
-      refreshAllUi();
-    } else if (requestCode == REQUEST_CODE_RESTORE_GDRIVE_BACKUP) {
-      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
-      String json = SelfControlManager.readBackupFromUri(activity, uri);
-      handleRestoredBackupJson(json);
-    } else if (requestCode == REQUEST_CODE_IMPORT_KEYWORDS_FILE) {
+    if (requestCode == REQUEST_CODE_IMPORT_KEYWORDS_FILE) {
       String importedText = SelfControlManager.readBackupFromUri(activity, uri);
       if (!TextUtils.isEmpty(importedText)) {
         String existing = SelfControlManager.getBlockedKeywordsRaw(activity);
