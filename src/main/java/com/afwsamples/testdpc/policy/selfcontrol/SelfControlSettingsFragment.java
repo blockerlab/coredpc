@@ -681,7 +681,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       int delayMin = SelfControlManager.getDelayMinutes(context);
       if (delayMin == 0) {
         mDelayPreference.setTitle("⚠️ " + getString(R.string.self_control_delay_title));
-        mDelayPreference.setSummary("⚠️ 0 minutes (Testing Mode — No shield against impulses!)");
+        mDelayPreference.setSummary("⚠️ 0 minutes (Testing Mode — No cooldown delay active; changes apply immediately)");
         mDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
       } else {
         mDelayPreference.setTitle(R.string.self_control_delay_title);
@@ -903,7 +903,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     } else if (minutes == 15) {
       return "15 minutes (Beginner Calibration)";
     } else if (minutes == 30) {
-      return "30 minutes (Craving Interruption)";
+      return "30 minutes (Standard Cooldown)";
     } else if (minutes == 60) {
       return "1 hour (Daily Sweet Spot - Recommended)";
     } else if (minutes == 120) {

@@ -4564,7 +4564,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     } else if (minutes == 15) {
       return "15 minutes (Beginner Calibration)";
     } else if (minutes == 30) {
-      return "30 minutes (Craving Interruption)";
+      return "30 minutes (Standard Cooldown)";
     } else if (minutes == 60) {
       return "1 hour (Daily Sweet Spot - Recommended)";
     } else if (minutes == 120) {

@@ -76,7 +76,10 @@ public class FactoryResetProtectionPolicyFragment extends Fragment
         (DevicePolicyManager) getActivity().getSystemService(Context.DEVICE_POLICY_SERVICE);
     mAdminComponentName = DeviceAdminReceiver.getComponentName(getActivity());
     super.onCreate(savedInstanceState);
-    getActivity().getActionBar().setTitle(R.string.factory_reset_protection_policy);
+    Activity activity = getActivity();
+    if (activity != null && activity.getActionBar() != null) {
+      activity.getActionBar().setTitle(R.string.factory_reset_protection_policy);
+    }
   }
 
   @Override
