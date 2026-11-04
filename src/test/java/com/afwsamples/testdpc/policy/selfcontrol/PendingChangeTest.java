@@ -221,12 +221,19 @@ public class PendingChangeTest {
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_PRIVATE_DNS);
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_DATE_TIME);
+    assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_SAFE_BOOT);
 
     assertThat(
             SelfControlManager.getBaselinePolicyKeyForAction(
                 SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
                 android.os.UserManager.DISALLOW_CONFIG_DATE_TIME))
         .isEqualTo(SelfControlManager.BASELINE_POLICY_DATE_TIME);
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+                android.os.UserManager.DISALLOW_SAFE_BOOT))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_SAFE_BOOT);
 
     assertThat(
             SelfControlManager.getBaselinePolicyKeyForAction(

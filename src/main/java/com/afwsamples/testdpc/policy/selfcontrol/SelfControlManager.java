@@ -209,6 +209,7 @@ public class SelfControlManager {
   public static final String BASELINE_POLICY_UNKNOWN_SOURCES = "baseline_unknown_sources";
   public static final String BASELINE_POLICY_TELEGRAM_SHIELD = "baseline_telegram_shield";
   public static final String BASELINE_POLICY_DATE_TIME = "baseline_date_time";
+  public static final String BASELINE_POLICY_SAFE_BOOT = "baseline_safe_boot";
 
   public static final int TOAST_MODE_CHECK_LOGS = 0;
   public static final int TOAST_MODE_CUSTOM = 1;
@@ -512,6 +513,7 @@ public class SelfControlManager {
     defaults.add(BASELINE_POLICY_PRIVATE_DNS);
     defaults.add(BASELINE_POLICY_LOCK_ACCESSIBILITY);
     defaults.add(BASELINE_POLICY_DATE_TIME);
+    defaults.add(BASELINE_POLICY_SAFE_BOOT);
     return defaults;
   }
 
@@ -570,6 +572,8 @@ public class SelfControlManager {
           return BASELINE_POLICY_UNKNOWN_SOURCES;
         } else if (UserManager.DISALLOW_CONFIG_DATE_TIME.equals(targetKey)) {
           return BASELINE_POLICY_DATE_TIME;
+        } else if (UserManager.DISALLOW_SAFE_BOOT.equals(targetKey)) {
+          return BASELINE_POLICY_SAFE_BOOT;
         }
         return null;
 

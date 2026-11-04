@@ -78,7 +78,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     SelfControlManager.BASELINE_POLICY_YOUTUBE_RESTRICT,
     SelfControlManager.BASELINE_POLICY_TELEGRAM_SHIELD,
     SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES,
-    SelfControlManager.BASELINE_POLICY_DATE_TIME
+    SelfControlManager.BASELINE_POLICY_DATE_TIME,
+    SelfControlManager.BASELINE_POLICY_SAFE_BOOT
   };
 
   private static final String[] BASELINE_POLICY_LABELS = {
@@ -90,7 +91,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     "Strict Safe YouTube Restricted Mode",
     "Telegram Content Guard (NSFW & Global Search)",
     "Disallow Installing from Unknown Sources (APKs)",
-    "Disallow Date & Time Changes (Anti-Clock-Rollback)"
+    "Disallow Date & Time Changes (Anti-Clock-Rollback)",
+    "Disallow Safe Boot Mode (Anti-Bypass Safe Mode)"
   };
 
   private DevicePolicyManager mDpm;
@@ -127,7 +129,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       mInfoClickAction = infoClickAction;
       if (isDangerAlert) {
         setIcon(android.R.drawable.ic_dialog_alert);
-      } else if (infoClickAction != null) {
+      }
+      if (infoClickAction != null) {
         setWidgetLayoutResource(R.layout.pref_widget_info);
       }
     }
@@ -189,11 +192,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       if (isDangerAlert) {
         setIcon(android.R.drawable.ic_dialog_alert);
       }
+      if (infoClickAction != null) {
+        setWidgetLayoutResource(R.layout.pref_widget_switch_info);
+      }
     }
 
     @Override
     public void onBindViewHolder(PreferenceViewHolder holder) {
       super.onBindViewHolder(holder);
+      View widgetInfo = holder.findViewById(R.id.widget_info_icon);
+      if (widgetInfo != null && mInfoClickAction != null) {
+        widgetInfo.setOnClickListener(v -> mInfoClickAction.run());
+      }
       if (mInfoClickAction != null) {
         holder.itemView.setOnLongClickListener(
             v -> {

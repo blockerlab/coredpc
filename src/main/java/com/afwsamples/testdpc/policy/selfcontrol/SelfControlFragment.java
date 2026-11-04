@@ -165,7 +165,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       mInfoClickAction = infoClickAction;
       if (isDangerAlert) {
         setIcon(android.R.drawable.ic_dialog_alert);
-      } else if (infoClickAction != null) {
+      }
+      if (infoClickAction != null) {
         setWidgetLayoutResource(R.layout.pref_widget_info);
       }
     }
@@ -228,11 +229,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if (isDangerAlert) {
         setIcon(android.R.drawable.ic_dialog_alert);
       }
+      if (infoClickAction != null) {
+        setWidgetLayoutResource(R.layout.pref_widget_switch_info);
+      }
     }
 
     @Override
     public void onBindViewHolder(PreferenceViewHolder holder) {
       super.onBindViewHolder(holder);
+      View widgetInfo = holder.findViewById(R.id.widget_info_icon);
+      if (widgetInfo != null && mInfoClickAction != null) {
+        widgetInfo.setOnClickListener(v -> mInfoClickAction.run());
+      }
       if (mInfoClickAction != null) {
         holder.itemView.setOnLongClickListener(
             v -> {
