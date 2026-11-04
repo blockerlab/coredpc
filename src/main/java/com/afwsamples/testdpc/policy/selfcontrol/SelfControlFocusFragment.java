@@ -281,7 +281,13 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       if (quotas.isEmpty()) {
         mDailyQuotasPreference.setSummary(R.string.self_control_daily_quotas_summary);
       } else {
-        mDailyQuotasPreference.setSummary(quotas.size() + " app quota limit(s) configured");
+        boolean hasUsage = SelfControlManager.hasUsageStatsPermission(context);
+        if (!hasUsage) {
+          mDailyQuotasPreference.setSummary(
+              "⚠️ " + quotas.size() + " app quota limit(s) — Usage Access MISSING (Tap to grant)");
+        } else {
+          mDailyQuotasPreference.setSummary(quotas.size() + " app quota limit(s) configured");
+        }
       }
     }
   }

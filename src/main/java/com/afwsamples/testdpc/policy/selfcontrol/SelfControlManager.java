@@ -1743,7 +1743,27 @@ public class SelfControlManager {
         }
       }
 
-      // 3. AppOps: Grant Usage Stats (43) & System Alert Window / Overlay (24)
+      // 3. Grant all declared runtime permissions requested by companion blocker
+      try {
+        PackageInfo pi = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS);
+        if (pi.requestedPermissions != null) {
+          for (String perm : pi.requestedPermissions) {
+            try {
+              dpm.setPermissionGrantState(
+                  admin,
+                  pkg,
+                  perm,
+                  DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED);
+            } catch (Exception ignored) {
+              // Non-runtime or restricted permissions are skipped
+            }
+          }
+        }
+      } catch (Exception e) {
+        Log.w(TAG, "Failed granting declared permissions to companion " + pkg, e);
+      }
+
+      // 4. AppOps: Best-effort attempt to grant Usage Stats (43) & System Alert Window / Overlay (24)
       try {
         AppOpsManager appOps = context.getSystemService(AppOpsManager.class);
         ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
@@ -2394,6 +2414,44 @@ public class SelfControlManager {
     return mode == AppOpsManager.MODE_ALLOWED;
   }
 
+  public static boolean hasUsageStatsPermission(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return false;
+    }
+    if (context.getPackageName().equals(packageName)) {
+      return hasUsageStatsPermission(context);
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+      AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+      if (appOps == null) {
+        return false;
+      }
+      int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, ai.uid, packageName);
+      return mode == AppOpsManager.MODE_ALLOWED;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  public static boolean isAccessibilityServiceEnabled(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return false;
+    }
+    try {
+      String enabledServices =
+          Settings.Secure.getString(
+              context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+      if (TextUtils.isEmpty(enabledServices)) {
+        return false;
+      }
+      return enabledServices.contains(packageName);
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
   public static long getTodayForegroundMinutes(Context context, String packageName) {
     UsageStatsManager usm =
         (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
@@ -2433,13 +2491,21 @@ public class SelfControlManager {
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
-    if (quotas.isEmpty() || !hasUsageStatsPermission(context)) {
+    if (quotas.isEmpty()) {
       if (!suspendedByQuota.isEmpty()) {
         for (String pkg : suspendedByQuota) {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
         }
         prefs.edit().putStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()).apply();
       }
+      return;
+    }
+
+    if (!hasUsageStatsPermission(context)) {
+      Log.w(
+          TAG,
+          "Daily Quotas active but Usage Access permission is missing! "
+              + "Retaining suspensions to prevent quota bypass.");
       return;
     }
 

@@ -659,14 +659,89 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return false;
     }
 
-    // 1. Check Android Settings Section Guard & Accessibility Self-Lock (0ms cooldown, multi-window hardened)
+    // 1. Check Android Settings Section Guard & Anti-Tamper Hardening (0ms cooldown, multi-window hardened)
     if (isSettingsPackage(pkg) || "android".equals(pkg)) {
       if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
+        // A. Accessibility Guard Self-Lock
         String selfHit =
             findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
         if (selfHit != null) {
           triggerHardenedSettingsLockout(root, "Accessibility Guard locked in Settings", selfHit);
           return true;
+        }
+
+        // B. Usage Access Guard & Companion Guardian Active Defense
+        StringBuilder sb = new StringBuilder(512);
+        collectVisibleTextInTree(root, sb, 0);
+        String visibleScreen = sb.toString().toLowerCase(Locale.ROOT);
+        Log.d(TAG, "Settings inspect: visibleScreen=[" + visibleScreen + "], hasUsage=" + SelfControlManager.hasUsageStatsPermission(this));
+
+        // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
+        if (SelfControlManager.hasUsageStatsPermission(this)) {
+          boolean isUsageScreen =
+              visibleScreen.contains("permit usage access")
+                  || visibleScreen.contains("allow usage tracking")
+                  || visibleScreen.contains("track what other apps")
+                  || visibleScreen.contains("allows an app to track");
+          boolean isTestDpc =
+              visibleScreen.contains("testdpc") || visibleScreen.contains("testdpc policy");
+          if (isUsageScreen && isTestDpc) {
+            triggerHardenedSettingsLockout(
+                root, "Usage Access locked to prevent tamper", "testdpc_usage_access");
+            return true;
+          }
+        }
+
+        // B2. Protected Companion Apps (Guardian Mode: block App Info, Usage Access, and Accessibility disabling)
+        Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
+        if (!companions.isEmpty()) {
+          for (String compPkg : companions) {
+            String label = SelfControlManager.getAppLabel(this, compPkg).toLowerCase(Locale.ROOT);
+            if (label.length() < 3) {
+              label = compPkg.toLowerCase(Locale.ROOT);
+            }
+            if (visibleScreen.contains(label)) {
+              // App Info Screen (Force stop, Clear storage, Clear data, App Info)
+              boolean isAppInfo =
+                  visibleScreen.contains("force stop")
+                      || visibleScreen.contains("clear storage")
+                      || visibleScreen.contains("clear data")
+                      || (visibleScreen.contains("app info")
+                          && (visibleScreen.contains("uninstall")
+                              || visibleScreen.contains("permissions")
+                              || visibleScreen.contains("storage & cache")));
+              if (isAppInfo) {
+                triggerHardenedSettingsLockout(
+                    root, "Companion Blocker settings locked: " + label, compPkg);
+                return true;
+              }
+
+              // Usage Access subscreen (prevent revoking)
+              boolean isUsageScreen =
+                  visibleScreen.contains("permit usage access")
+                      || visibleScreen.contains("allow usage tracking")
+                      || visibleScreen.contains("track what other apps")
+                      || visibleScreen.contains("allows an app to track");
+              if (isUsageScreen && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
+                triggerHardenedSettingsLockout(
+                    root, "Companion Usage Access locked: " + label, compPkg);
+                return true;
+              }
+
+              // Accessibility subscreen (prevent disabling)
+              boolean isA11yScreen =
+                  visibleScreen.contains("use " + label)
+                      || visibleScreen.contains("turn off " + label)
+                      || visibleScreen.contains("stop " + label)
+                      || (visibleScreen.contains("accessibility")
+                          && visibleScreen.contains("shortcut"));
+              if (isA11yScreen && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
+                triggerHardenedSettingsLockout(
+                    root, "Companion Accessibility locked: " + label, compPkg);
+                return true;
+              }
+            }
+          }
         }
       }
       if (isSettingsPackage(pkg)) {
@@ -956,6 +1031,28 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     return false;
+  }
+
+  private void collectVisibleTextInTree(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
+    if (node == null || depth > 25) {
+      return;
+    }
+    CharSequence text = node.getText();
+    if (!TextUtils.isEmpty(text)) {
+      sb.append(text).append(' ');
+    }
+    CharSequence desc = node.getContentDescription();
+    if (!TextUtils.isEmpty(desc)) {
+      sb.append(desc).append(' ');
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        collectVisibleTextInTree(child, sb, depth + 1);
+        child.recycle();
+      }
+    }
   }
 
   private String findCompiledMatchInTree(

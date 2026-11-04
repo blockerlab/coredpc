@@ -96,6 +96,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private ComponentName mAdminComponent;
 
   private InfoPreference mManagementStatusPreference;
+  private InfoPreference mUsageAccessPreference;
   private InfoPreference mDelayPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
   private InfoPreference mLeasePreference;
@@ -246,6 +247,28 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return true;
         });
     statusCategory.addPreference(mManagementStatusPreference);
+
+    mUsageAccessPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () -> showUsageAccessInfoDialog());
+    mUsageAccessPreference.setTitle("Usage Access Authority");
+    mUsageAccessPreference.setKey("usage_access_status");
+    mUsageAccessPreference.setOnPreferenceClickListener(
+        pref -> {
+          if (!SelfControlManager.hasUsageStatsPermission(prefContext)) {
+            try {
+              startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            } catch (Exception e) {
+              Toast.makeText(prefContext, "Unable to open Usage Access Settings", Toast.LENGTH_SHORT).show();
+            }
+          } else {
+            showUsageAccessInfoDialog();
+          }
+          return true;
+        });
+    statusCategory.addPreference(mUsageAccessPreference);
 
     // 1. Delay & Tightening Settings
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
@@ -577,6 +600,16 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             "Device Admin (DA) — Basic admin only (Tap to inspect privileges)");
       } else {
         mManagementStatusPreference.setSummary("Unmanaged / Not Provisioned (Tap for details)");
+      }
+    }
+
+    if (mUsageAccessPreference != null) {
+      boolean granted = SelfControlManager.hasUsageStatsPermission(context);
+      if (granted) {
+        mUsageAccessPreference.setSummary("Granted (Enforced & Protected from tampering in Settings)");
+      } else {
+        mUsageAccessPreference.setSummary(
+            "⚠️ Missing — Tap to grant Usage Access (Required for Quotas & Auto-Detect)");
       }
     }
 
@@ -1162,6 +1195,48 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .setMessage(sb.toString())
         .setPositiveButton(android.R.string.ok, null)
         .show();
+  }
+
+  private void showUsageAccessInfoDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean granted = SelfControlManager.hasUsageStatsPermission(activity);
+    StringBuilder sb = new StringBuilder();
+    sb.append("📊 USAGE ACCESS AUTHORITY:\n\n");
+    if (granted) {
+      sb.append("• Status: ✅ Granted & Enforced\n\n");
+      sb.append("• Purpose:\n");
+      sb.append("  1. Daily App Quotas: Tracks daily app screen time to enforce daily usage limits.\n");
+      sb.append("  2. Focus Sessions: Powers ⚡ Auto-Detect to automatically identify high-distraction apps based on your real usage.\n\n");
+      sb.append("• Tamper Protection:\n");
+      sb.append("  When Anti-Tamper is active, Android Settings is hardened so Usage Access cannot be revoked or tampered with.");
+    } else {
+      sb.append("• Status: ⚠️ Not Granted\n\n");
+      sb.append("• Usage Access is required for:\n");
+      sb.append("  1. Daily App Quotas: Cannot monitor app screen time without this permission.\n");
+      sb.append("  2. Focus Session Auto-Detect: Cannot calculate real distraction usage without this permission.\n\n");
+      sb.append("Tap 'Grant in Settings' to open Android Special App Access.");
+    }
+
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(activity)
+            .setTitle("Usage Access Authority")
+            .setMessage(sb.toString())
+            .setPositiveButton(android.R.string.ok, null);
+    if (!granted) {
+      b.setNeutralButton(
+          "Grant in Settings",
+          (dialog, which) -> {
+            try {
+              startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            } catch (Exception e) {
+              Toast.makeText(activity, "Unable to open Settings", Toast.LENGTH_SHORT).show();
+            }
+          });
+    }
+    b.show();
   }
 
   private void requestRemoveDeviceOwner() {

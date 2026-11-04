@@ -1071,10 +1071,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mProtectedCompanionsPreference != null) {
       Set<String> companions = SelfControlManager.getProtectedCompanionApps(context);
-      mProtectedCompanionsPreference.setSummary(
-          companions.isEmpty()
-              ? "No companion blockers armored (Tap to protect AppBlock, StayFree, etc.)"
-              : companions.size() + " companion blocker(s) armored against uninstallation and force-stop");
+      if (companions.isEmpty()) {
+        mProtectedCompanionsPreference.setSummary(
+            "No companion blockers armored (Tap to protect AppBlock, StayFree, etc.)");
+      } else {
+        int missingUsage = 0;
+        for (String compPkg : companions) {
+          if (!SelfControlManager.hasUsageStatsPermission(context, compPkg)) {
+            missingUsage++;
+          }
+        }
+        if (missingUsage > 0) {
+          mProtectedCompanionsPreference.setSummary(
+              companions.size()
+                  + " companion blocker(s) armored ("
+                  + missingUsage
+                  + " missing Usage Access — tap to review)");
+        } else {
+          mProtectedCompanionsPreference.setSummary(
+              companions.size()
+                  + " companion blocker(s) armored against uninstallation, force-stop & tamper");
+        }
+      }
     }
     if (mBlockedEventsLogPreference != null) {
       List<SelfControlManager.BlockedEvent> logs =
@@ -3844,8 +3862,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean[] checked = new boolean[allPkgs.size()];
     for (int i = 0; i < allPkgs.size(); i++) {
       String pkg = allPkgs.get(i);
-      labels[i] = SelfControlManager.getAppLabel(activity, pkg) + " (" + pkg + ")";
-      checked[i] = currentCompanions.contains(pkg);
+      String label = SelfControlManager.getAppLabel(activity, pkg);
+      boolean isProt = currentCompanions.contains(pkg);
+      checked[i] = isProt;
+      if (isProt) {
+        boolean hasUsage = SelfControlManager.hasUsageStatsPermission(activity, pkg);
+        boolean hasA11y = SelfControlManager.isAccessibilityServiceEnabled(activity, pkg);
+        labels[i] =
+            label
+                + " [Usage: "
+                + (hasUsage ? "✓" : "MISSING")
+                + " | A11y: "
+                + (hasA11y ? "✓" : "OFF")
+                + "]";
+      } else {
+        labels[i] = label + " (" + pkg + ")";
+      }
     }
 
     new AlertDialog.Builder(activity)
@@ -3870,6 +3902,37 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
               String raw = TextUtils.join(",", currentCompanions);
 
+              Runnable checkMissingUsageAction =
+                  () -> {
+                    List<String> missingUsage = new ArrayList<>();
+                    for (String cp : currentCompanions) {
+                      if (!SelfControlManager.hasUsageStatsPermission(activity, cp)) {
+                        missingUsage.add(SelfControlManager.getAppLabel(activity, cp));
+                      }
+                    }
+                    if (!missingUsage.isEmpty()) {
+                      new AlertDialog.Builder(activity)
+                          .setTitle("Grant Companion Usage Access")
+                          .setMessage(
+                              "The following companion blocker(s) are missing Usage Access in Android Settings:\n\n• "
+                                  + TextUtils.join("\n• ", missingUsage)
+                                  + "\n\nUsage Access is required for blockers to monitor and restrict apps. Once granted, Anti-Tamper will lock Settings to prevent revoking.")
+                          .setPositiveButton(
+                              "Open Usage Access Settings",
+                              (d, w) -> {
+                                try {
+                                  startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                                } catch (Exception e) {
+                                  Toast.makeText(
+                                          activity, "Unable to open Settings", Toast.LENGTH_SHORT)
+                                      .show();
+                                }
+                              })
+                          .setNegativeButton(android.R.string.ok, null)
+                          .show();
+                    }
+                  };
+
               if ((!isRelaxing && instantAllowed) || delayMin == 0) {
                 SelfControlManager.setProtectedCompanionAppsDirect(activity, currentCompanions);
                 Toast.makeText(
@@ -3878,6 +3941,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                         Toast.LENGTH_SHORT)
                     .show();
                 refreshAllUi();
+                checkMissingUsageAction.run();
               } else {
                 confirmAndQueuePendingChange(
                     SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
