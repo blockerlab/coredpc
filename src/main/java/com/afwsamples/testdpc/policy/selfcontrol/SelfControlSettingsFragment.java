@@ -123,6 +123,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private InfoSwitchPreference mDisallowFactoryResetPreference;
   private InfoPreference mFrpPolicyPreference;
 
+  // GitHub Updates & Releases
+  private InfoPreference mGithubRepoPreference;
+  private SwitchPreference mAutoUpdateCheckPreference;
+  private InfoPreference mCheckUpdateNowPreference;
+
   private static class InfoPreference extends Preference {
     private final Runnable mInfoClickAction;
 
@@ -611,6 +616,56 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           });
       frpCategory.addPreference(mFrpPolicyPreference);
     }
+
+    // 7. App Updates & Maintenance
+    PreferenceCategory updateCategory = new PreferenceCategory(prefContext);
+    updateCategory.setTitle("🚀 App Updates & GitHub Maintenance");
+    screen.addPreference(updateCategory);
+
+    mGithubRepoPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_github_repo_title,
+                    R.string.self_control_github_repo_info));
+    mGithubRepoPreference.setTitle(R.string.self_control_github_repo_title);
+    mGithubRepoPreference.setKey("pref_github_repo_slug");
+    mGithubRepoPreference.setOnPreferenceClickListener(
+        pref -> {
+          showConfigureRepoDialog();
+          return true;
+        });
+    updateCategory.addPreference(mGithubRepoPreference);
+
+    mAutoUpdateCheckPreference = new SwitchPreference(prefContext);
+    mAutoUpdateCheckPreference.setTitle(R.string.self_control_auto_update_title);
+    mAutoUpdateCheckPreference.setSummary(R.string.self_control_auto_update_summary);
+    mAutoUpdateCheckPreference.setKey("pref_auto_update_checks");
+    mAutoUpdateCheckPreference.setOnPreferenceChangeListener(
+        (pref, newValue) -> {
+          GitHubUpdateManager.setAutoCheckEnabledDirect(getActivity(), (Boolean) newValue);
+          return true;
+        });
+    updateCategory.addPreference(mAutoUpdateCheckPreference);
+
+    mCheckUpdateNowPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_check_update_title,
+                    R.string.self_control_check_update_info));
+    mCheckUpdateNowPreference.setTitle(R.string.self_control_check_update_title);
+    mCheckUpdateNowPreference.setKey("pref_check_update_now");
+    mCheckUpdateNowPreference.setOnPreferenceClickListener(
+        pref -> {
+          checkGithubUpdateNow();
+          return true;
+        });
+    updateCategory.addPreference(mCheckUpdateNowPreference);
   }
 
   @Override
@@ -756,6 +811,24 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       } else {
         mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
       }
+    }
+    if (mGithubRepoPreference != null) {
+      String slug = GitHubUpdateManager.getRepoSlug(context);
+      mGithubRepoPreference.setSummary(
+          TextUtils.isEmpty(slug)
+              ? "Not configured — Tap to set anonymous GitHub repository (e.g. org/repo)"
+              : "Source: https://github.com/" + slug);
+    }
+    if (mAutoUpdateCheckPreference != null) {
+      mAutoUpdateCheckPreference.setChecked(GitHubUpdateManager.isAutoCheckEnabled(context));
+    }
+    if (mCheckUpdateNowPreference != null) {
+      mCheckUpdateNowPreference.setSummary(
+          "Installed: v"
+              + GitHubUpdateManager.getCurrentVersionName(context)
+              + " (Build "
+              + GitHubUpdateManager.getCurrentVersionCode(context)
+              + ") — Tap to check for updates");
     }
   }
 
@@ -1754,5 +1827,176 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     } else {
       return minutes == 1 ? "1 minute" : minutes + " minutes";
     }
+  }
+
+  private void showConfigureRepoDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) return;
+    final EditText input = new EditText(activity);
+    input.setHint("e.g. anonymous-org/testdpc-selfcontrol");
+    input.setText(GitHubUpdateManager.getRepoSlug(activity));
+    new AlertDialog.Builder(activity)
+        .setTitle("GitHub Repository Source")
+        .setMessage(
+            "Enter your anonymous GitHub repository in the format 'owner/repo' (or paste the GitHub repository URL):\n\n"
+                + "TestDPC will query the latest releases from this repository and can install updates silently in the background.")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (dialog, which) -> {
+              String slug = input.getText().toString().trim();
+              GitHubUpdateManager.setRepoSlugDirect(activity, slug);
+              Toast.makeText(activity, "GitHub repository updated.", Toast.LENGTH_SHORT).show();
+              refreshUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void checkGithubUpdateNow() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) return;
+    String slug = GitHubUpdateManager.getRepoSlug(activity);
+    if (TextUtils.isEmpty(slug)) {
+      showConfigureRepoDialog();
+      return;
+    }
+
+    final android.app.ProgressDialog progress = new android.app.ProgressDialog(activity);
+    progress.setMessage("Checking GitHub for latest release…");
+    progress.setCancelable(false);
+    progress.show();
+
+    GitHubUpdateManager.checkForUpdate(
+        activity,
+        new GitHubUpdateManager.CheckCallback() {
+          @Override
+          public void onSuccess(GitHubUpdateManager.ReleaseInfo release) {
+            if (activity.isFinishing()) return;
+            progress.dismiss();
+            if (release.isNewer) {
+              String sizeMb =
+                  release.sizeBytes > 0
+                      ? String.format(
+                          java.util.Locale.ROOT, " • %.1f MB", release.sizeBytes / (1024.0 * 1024.0))
+                      : "";
+              new AlertDialog.Builder(activity)
+                  .setTitle("🚀 Update Available: " + release.tagName)
+                  .setIcon(android.R.drawable.ic_dialog_info)
+                  .setMessage(
+                      "A new production release is available on GitHub!\n\n"
+                          + "• Version: " + release.tagName + sizeMb + "\n"
+                          + "• Title: " + release.title + "\n\n"
+                          + "Release Notes:\n"
+                          + (TextUtils.isEmpty(release.changelog) ? "No changelog provided." : release.changelog)
+                          + "\n\nWould you like to download and install this update silently now?")
+                  .setPositiveButton(
+                      "Download & Install",
+                      (dialog, which) -> {
+                        startUpdateDownloadAndInstall(activity, release);
+                      })
+                  .setNegativeButton("Later", null)
+                  .show();
+            } else {
+              new AlertDialog.Builder(activity)
+                  .setTitle("Up to Date")
+                  .setIcon(android.R.drawable.ic_dialog_info)
+                  .setMessage(
+                      "You are already running the latest version of TestDPC.\n\n"
+                          + "• Installed Version: v"
+                          + GitHubUpdateManager.getCurrentVersionName(activity)
+                          + "\n"
+                          + "• Latest GitHub Release: "
+                          + release.tagName)
+                  .setPositiveButton(android.R.string.ok, null)
+                  .show();
+            }
+          }
+
+          @Override
+          public void onError(String error) {
+            if (activity.isFinishing()) return;
+            progress.dismiss();
+            new AlertDialog.Builder(activity)
+                .setTitle("Update Check Failed")
+                .setIcon(android.R.drawable.ic_dialog_alert)
+                .setMessage("Could not check for updates:\n\n" + error)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+          }
+        });
+  }
+
+  private void startUpdateDownloadAndInstall(
+      Activity activity, GitHubUpdateManager.ReleaseInfo release) {
+    final android.app.ProgressDialog downloadProgress = new android.app.ProgressDialog(activity);
+    downloadProgress.setTitle("Downloading Update");
+    downloadProgress.setMessage("Connecting to GitHub CDN…");
+    downloadProgress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+    downloadProgress.setMax(100);
+    downloadProgress.setCancelable(false);
+    downloadProgress.show();
+
+    GitHubUpdateManager.downloadUpdate(
+        activity,
+        release.downloadUrl,
+        new GitHubUpdateManager.DownloadCallback() {
+          @Override
+          public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+            downloadProgress.setProgress(percent);
+            String mbText =
+                String.format(
+                    java.util.Locale.ROOT,
+                    "%.1f MB / %.1f MB (%d%%)",
+                    downloadedBytes / (1024.0 * 1024.0),
+                    totalBytes / (1024.0 * 1024.0),
+                    percent);
+            downloadProgress.setMessage(mbText);
+          }
+
+          @Override
+          public void onSuccess(java.io.File downloadedApk) {
+            downloadProgress.setMessage("Applying silent update via Device Owner…");
+            GitHubUpdateManager.installUpdateSilently(
+                activity,
+                downloadedApk,
+                new GitHubUpdateManager.InstallCallback() {
+                  @Override
+                  public void onSuccess() {
+                    downloadProgress.dismiss();
+                    Toast.makeText(
+                            activity,
+                            "Update committed! The app will reload momentarily.",
+                            Toast.LENGTH_LONG)
+                        .show();
+                  }
+
+                  @Override
+                  public void onError(String error) {
+                    downloadProgress.dismiss();
+                    new AlertDialog.Builder(activity)
+                        .setTitle("Silent Install Failed")
+                        .setIcon(android.R.drawable.ic_dialog_alert)
+                        .setMessage(
+                            "The update downloaded successfully, but the system could not apply it:\n\n"
+                                + error
+                                + "\n\nEnsure the new APK is signed with the same release key.")
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show();
+                  }
+                });
+          }
+
+          @Override
+          public void onError(String error) {
+            downloadProgress.dismiss();
+            new AlertDialog.Builder(activity)
+                .setTitle("Download Failed")
+                .setIcon(android.R.drawable.ic_dialog_alert)
+                .setMessage("Failed downloading update:\n\n" + error)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+          }
+        });
   }
 }
