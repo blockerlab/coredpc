@@ -322,6 +322,19 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       mKioskSessionPref.setTitle("Start Deep-Focus Kiosk Session…");
       mKioskSessionPref.setSummary(
           "Locks the device into a distraction-free environment showing only essential tools.");
+      Activity activity = getActivity();
+      if (activity != null) {
+        try {
+          android.app.ActivityManager am =
+              (android.app.ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+              && am != null
+              && am.getLockTaskModeState() != android.app.ActivityManager.LOCK_TASK_MODE_NONE) {
+            activity.stopLockTask();
+            SelfControlManager.clearKioskSession(activity);
+          }
+        } catch (Exception ignored) {}
+      }
     }
   }
 
@@ -862,6 +875,12 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
               int durationMin = PRESET_KIOSK_MINUTES[which];
               SelfControlManager.startTimedKioskSession(activity, durationMin);
               activity.startLockTask();
+              try {
+                Intent goHome = new Intent(Intent.ACTION_MAIN);
+                goHome.addCategory(Intent.CATEGORY_HOME);
+                goHome.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(goHome);
+              } catch (Exception ignored) {}
               refreshAllUi();
             })
         .setNegativeButton(android.R.string.cancel, null)
@@ -881,7 +900,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         input.setHint("Partner Passcode");
         new AlertDialog.Builder(activity)
             .setTitle("Exit Deep-Focus Session Early")
-            .setMessage("Deep Focus session is active (" + SelfControlManager.formatDuration(remaining) + " remaining).\nEnter Partner Passcode to exit:")
+            .setMessage("Deep-Focus session is active (" + SelfControlManager.formatDuration(remaining) + " remaining).\nEnter Partner Passcode to exit:")
             .setView(input)
             .setPositiveButton(
                 android.R.string.ok,
@@ -901,12 +920,21 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             .setNegativeButton(android.R.string.cancel, null)
             .show();
       } else {
-        Toast.makeText(
-                activity,
-                "Deep-Focus session is locked for another "
-                    + SelfControlManager.formatDuration(remaining)
-                    + "!",
-                Toast.LENGTH_LONG)
+        new AlertDialog.Builder(activity)
+            .setTitle("End Deep-Focus Session")
+            .setMessage("Deep-Focus session is active (" + SelfControlManager.formatDuration(remaining) + " remaining).\n\nAre you sure you want to exit Deep-Focus mode?")
+            .setPositiveButton(
+                "End Session",
+                (dialog, which) -> {
+                  SelfControlManager.clearKioskSession(activity);
+                  try {
+                    activity.stopLockTask();
+                  } catch (Exception ignored) {
+                  }
+                  Toast.makeText(activity, "Deep-Focus session ended", Toast.LENGTH_SHORT).show();
+                  refreshAllUi();
+                })
+            .setNegativeButton(android.R.string.cancel, null)
             .show();
       }
     } else {

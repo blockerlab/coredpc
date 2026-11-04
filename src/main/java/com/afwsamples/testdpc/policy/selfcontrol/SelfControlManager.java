@@ -3667,13 +3667,34 @@ public class SelfControlManager {
   public static void startTimedKioskSession(Context context, int durationMinutes) {
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-    Set<String> allowed = getKioskAllowedPackages(context);
+    Set<String> allowed = new HashSet<>(getKioskAllowedPackages(context));
+    allowed.add(context.getPackageName());
+
+    // CRITICAL: Include the Home Launcher package so the user can navigate to allowed focus apps
+    String currentHome = getCurrentHomeLauncherPackage(context);
+    if (!TextUtils.isEmpty(currentHome)) {
+      allowed.add(currentHome);
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      Intent homeProbe = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+      List<ResolveInfo> allHomes = pm.queryIntentActivities(homeProbe, PackageManager.MATCH_ALL);
+      for (ResolveInfo ri : allHomes) {
+        if (ri.activityInfo != null && !TextUtils.isEmpty(ri.activityInfo.packageName)) {
+          allowed.add(ri.activityInfo.packageName);
+        }
+      }
+    } catch (Exception ignored) {}
+
     dpm.setLockTaskPackages(admin, allowed.toArray(new String[0]));
     if (Util.SDK_INT >= VERSION_CODES.P) {
       dpm.setLockTaskFeatures(
           admin,
           DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO
-              | DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD);
+              | DevicePolicyManager.LOCK_TASK_FEATURE_KEYGUARD
+              | DevicePolicyManager.LOCK_TASK_FEATURE_HOME
+              | DevicePolicyManager.LOCK_TASK_FEATURE_OVERVIEW
+              | DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS);
     }
     long endMillis = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(durationMinutes);
     getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, endMillis).apply();
@@ -3681,6 +3702,16 @@ public class SelfControlManager {
 
   public static void clearKioskSession(Context context) {
     getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, 0L).apply();
+    if (Util.isDeviceOwner(context)) {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      try {
+        dpm.setLockTaskPackages(admin, new String[0]);
+        if (Util.SDK_INT >= VERSION_CODES.P) {
+          dpm.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE);
+        }
+      } catch (Exception ignored) {}
+    }
   }
 
   public static void extendKioskSession(Context context, int extraMinutes) {
