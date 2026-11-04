@@ -3456,7 +3456,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       "Developer options",
       "Reset options",
       "Private DNS",
-      "VPN"
+      "VPN",
+      "Proxy",
+      "IP settings"
     };
     Set<String> currentLower = new HashSet<>(SelfControlManager.getBlockedSettingsSections(activity));
     boolean[] checked = new boolean[commonSections.length];

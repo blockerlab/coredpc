@@ -1584,7 +1584,7 @@
 
     <string name="self_control_settings_sections_title">Block Specific Android Settings Sections</string>
     <string name="self_control_settings_sections_empty">No Settings sections blocked (Wi-Fi, Bluetooth &amp; all Settings accessible)</string>
-    <string name="self_control_settings_sections_info">Instead of locking the entire Android Settings app (which would block Wi-Fi, Bluetooth, and Sound), this lets you block only specific sub-screens inside Settings (e.g. \"Device admin apps\", \"Developer options\", \"Reset options\") when the Screen Accessibility Guard is active.\n\nRemoving a blocked Settings section requires waiting out your cooldown delay.</string>
+    <string name="self_control_settings_sections_info">Instead of locking the entire Android Settings app (which would block Wi-Fi, Bluetooth, and Sound), this lets you block only specific sub-screens inside Settings (e.g. \"Device admin apps\", \"Developer options\", \"Reset options\", \"Proxy\", \"IP settings\") when the Screen Accessibility Guard is active.\n\nThis allows you to prevent Wi-Fi proxy and static DNS alterations without having to block the entire Wi-Fi system.\n\nRemoving a blocked Settings section requires waiting out your cooldown delay.</string>
     <string name="self_control_pending_settings_sections">Update Blocked Android Settings Sections</string>
 
     <string name="self_control_builtin_pack_title">Built-in Adult &amp; Keyword Pack (22,300+ Rules Compressed)</string>
