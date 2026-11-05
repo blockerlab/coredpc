@@ -13,7 +13,7 @@ import java.util.List;
 // TODO(b/203757850): Restore cached search index in release
 public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
   private static final String DATABASE_NAME = "preference_index.db";
-  private static final int DATABASE_VERSION = 1;
+  private static final int DATABASE_VERSION = 3;
   private static final String CREATE_TABLE_PREFERENCE_INDEX =
       "CREATE TABLE "
           + PreferenceIndexTable.TABLE_NAME
@@ -78,7 +78,11 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
   }
 
   @Override
-  public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {}
+  public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+    db.execSQL("DROP TABLE IF EXISTS " + PreferenceIndexTable.TABLE_NAME);
+    db.execSQL("DROP TABLE IF EXISTS " + PreferenceIndexFtsTable.TABLE_NAME);
+    onCreate(db);
+  }
 
   private void clearDatabase() {
     getWritableDatabase().delete(PreferenceIndexTable.TABLE_NAME, null, null);

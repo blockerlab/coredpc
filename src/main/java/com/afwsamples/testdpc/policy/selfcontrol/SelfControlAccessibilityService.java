@@ -498,7 +498,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sAccessibilitySelfLockIndex == null) {
       sAccessibilitySelfLockIndex =
           CompiledKeywordIndex.compile(
-              "use aegis policy guard,turn off aegis policy guard,stop aegis policy guard,"
+              "use blockerdpc guard,turn off blockerdpc guard,stop blockerdpc guard,"
+                  + "use blockerdpc,turn off blockerdpc,stop blockerdpc,"
+                  + "use blocker dpc,turn off blocker dpc,stop blocker dpc,"
+                  + "use aegis policy guard,turn off aegis policy guard,stop aegis policy guard,"
                   + "use aegis guard,turn off aegis guard,stop aegis guard,"
                   + "use testdpc policy guard,turn off testdpc policy guard,stop testdpc policy guard,"
                   + "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard,"
@@ -714,7 +717,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("track what other apps")
                   || visibleScreen.contains("allows an app to track");
           boolean isTestDpc =
-              visibleScreen.contains("aegis guard")
+              visibleScreen.contains("blockerdpc")
+                  || visibleScreen.contains("blocker dpc")
+                  || visibleScreen.contains("aegis guard")
                   || visibleScreen.contains("aegis policy")
                   || visibleScreen.contains("testdpc")
                   || visibleScreen.contains("testdpc policy");

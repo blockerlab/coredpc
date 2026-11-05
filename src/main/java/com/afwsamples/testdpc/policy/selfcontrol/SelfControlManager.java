@@ -213,6 +213,9 @@ public class SelfControlManager {
   public static final String BASELINE_POLICY_DATE_TIME = "baseline_date_time";
   public static final String BASELINE_POLICY_SAFE_BOOT = "baseline_safe_boot";
   public static final String BASELINE_POLICY_UNMANAGED_BROWSERS = "baseline_unmanaged_browsers";
+  public static final String BASELINE_POLICY_URL_BLOCKLIST = "baseline_url_blocklist";
+  public static final String BASELINE_POLICY_BROWSER_INCOGNITO = "baseline_browser_incognito";
+  public static final String BASELINE_POLICY_VPN_GUARD = "baseline_vpn_guard";
 
   public static final int TOAST_MODE_CHECK_LOGS = 0;
   public static final int TOAST_MODE_CUSTOM = 1;
@@ -556,10 +559,19 @@ public class SelfControlManager {
         return BASELINE_POLICY_ADULT_PACK;
 
       case ACTION_TYPE_SET_BROWSER_POLICY:
-        if ("ForceGoogleSafeSearch".equals(targetKey)) {
+        if (KEY_BROWSER_SAFE_SEARCH.equals(targetKey)
+            || "ForceGoogleSafeSearch".equals(targetKey)) {
           return BASELINE_POLICY_SAFESEARCH;
+        } else if (KEY_BROWSER_DISABLE_INCOGNITO.equals(targetKey)) {
+          return BASELINE_POLICY_BROWSER_INCOGNITO;
         }
         return null;
+
+      case ACTION_TYPE_SET_URL_BLOCKLIST:
+        return BASELINE_POLICY_URL_BLOCKLIST;
+
+      case ACTION_TYPE_SET_VPN_GUARD:
+        return BASELINE_POLICY_VPN_GUARD;
 
       case ACTION_TYPE_SET_SEARCH_ENGINE_MODE:
       case ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES:
@@ -585,6 +597,8 @@ public class SelfControlManager {
           return BASELINE_POLICY_DATE_TIME;
         } else if (UserManager.DISALLOW_SAFE_BOOT.equals(targetKey)) {
           return BASELINE_POLICY_SAFE_BOOT;
+        } else if (UserManager.DISALLOW_CONFIG_VPN.equals(targetKey)) {
+          return BASELINE_POLICY_VPN_GUARD;
         }
         return null;
 

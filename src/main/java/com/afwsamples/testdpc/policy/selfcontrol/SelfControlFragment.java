@@ -146,7 +146,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mKeywordExemptAppsPreference;
   private InfoPreference mProtectedCompanionsPreference;
   private InfoPreference mBlockedEventsLogPreference;
-  private InfoSwitchPreference mBlockUnmanagedBrowsersPreference;
+  private InfoPreference mBlockUnmanagedBrowsersPreference;
   private InfoPreference mBlockedKeywordsPreference;
   private InfoPreference mBlockedSettingsSectionsPreference;
 
@@ -492,7 +492,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     browserCategory.addPreference(mSmartWebViewPreference);
 
     mBlockUnmanagedBrowsersPreference =
-        new InfoSwitchPreference(
+        new InfoPreference(
             prefContext,
             false,
             () ->
@@ -502,12 +502,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mBlockUnmanagedBrowsersPreference.setTitle(
         R.string.self_control_block_unmanaged_browsers_title);
     mBlockUnmanagedBrowsersPreference.setKey("block_unmanaged_browsers");
-    mBlockUnmanagedBrowsersPreference.setSummary(
-        R.string.self_control_block_unmanaged_browsers_summary);
-    mBlockUnmanagedBrowsersPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          handleBlockUnmanagedBrowsersToggle((Boolean) newValue);
-          return false;
+    mBlockUnmanagedBrowsersPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockUnmanagedBrowsersHubDialog();
+          return true;
         });
     browserCategory.addPreference(mBlockUnmanagedBrowsersPreference);
 
@@ -1136,8 +1134,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
     if (mBlockUnmanagedBrowsersPreference != null) {
-      mBlockUnmanagedBrowsersPreference.setChecked(
-          SelfControlManager.isBlockUnmanagedBrowsersEnabled(context));
+      boolean unmanagedBlocked = SelfControlManager.isBlockUnmanagedBrowsersEnabled(context);
+      Set<String> allowedEx = SelfControlManager.getAllowedUnmanagedBrowsers(context);
+      if (unmanagedBlocked) {
+        mBlockUnmanagedBrowsersPreference.setSummary(
+            "Active ("
+                + allowedEx.size()
+                + " browser exception(s) allowed) — Tap to manage");
+      } else {
+        mBlockUnmanagedBrowsersPreference.setSummary(
+            "Disabled — Tap to auto-suspend browsers that ignore policy rules");
+      }
     }
     List<String> blockedUrls = SelfControlManager.getBrowserUrlBlocklist(context);
     mBrowserBlocklistPreference.setSummary(
@@ -3452,46 +3459,41 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     refreshAllUi();
   }
 
-  // --- Google Drive Auto-Sync & Configuration Backup / Restore ---
-
-  private void requestBatteryOptimizationExemption() {
-    Activity activity = getActivity();
-    if (activity == null || Util.SDK_INT < VERSION_CODES.M) {
-      return;
-    }
-    if (SelfControlManager.isIgnoringBatteryOptimizations(activity)) {
-      Toast.makeText(
-              activity, R.string.self_control_battery_shield_active, Toast.LENGTH_SHORT)
-          .show();
-      return;
-    }
-    try {
-      Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-      intent.setData(Uri.parse("package:" + activity.getPackageName()));
-      startActivity(intent);
-    } catch (Exception e) {
-      try {
-        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-      } catch (Exception ignored) {
-      }
-    }
-  }
-
-  // --- Modifiable One-Tap Protection Preset, Shorts/Reels, Keywords & Settings Sections ---
+  // --- Modifiable One-Tap Protection Preset, Keywords & Settings Sections ---
 
   private void showModifiablePresetDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    boolean dnsActive = !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
+    boolean packActive = SelfControlManager.isBuiltinAdultPackEnabled(activity);
+    boolean safeSearchActive =
+        SelfControlManager.isBrowserSafeSearchForced(activity)
+            && SearchEngineCatalog.getSearchEngineMode(activity)
+                != SearchEngineCatalog.MODE_UNRESTRICTED;
+    boolean incognitoActive = SelfControlManager.isBrowserIncognitoDisabled(activity);
+    boolean webViewActive = SelfControlManager.isSmartWebViewEnforcementEnabled(activity);
+    boolean historyActive = SelfControlManager.isBrowserHistoryLocked(activity);
+    boolean vpnActive =
+        SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL.equals(
+            SelfControlManager.getVpnGuardMode(activity));
+
     String[] items = {
-      "CleanBrowsing Family Filter (System DoT + Browser DoH)",
-      "Built-in Adult, Web Proxy & Keyword Pack (22,300+ Rules Compressed)",
-      "Force SafeSearch, Block 720+ Alt Search Engines & YouTube Strict Mode",
-      "Disable Browser Incognito / Private Mode",
-      "Smart Android System WebView Filter",
-      "Lock Browser History Deletion",
-      "Block VPN Bypass (DISALLOW_CONFIG_VPN)"
+      "CleanBrowsing Family Filter (System DoT + Browser DoH)"
+          + (dnsActive ? " [Active]" : ""),
+      "Built-in Adult, Proxy & Threat Filter (22,300+ Rules)"
+          + (packActive ? " [Active]" : ""),
+      "Force SafeSearch, Block 720+ Alt Search Engines & YouTube Restricted"
+          + (safeSearchActive ? " [Active]" : ""),
+      "Disable Browser Incognito / Private Mode"
+          + (incognitoActive ? " [Active]" : ""),
+      "Smart In-App WebView Policy Filter"
+          + (webViewActive ? " [Active]" : ""),
+      "Prevent Deleting Browser History"
+          + (historyActive ? " [Active]" : ""),
+      "Block Third-Party VPN Bypass"
+          + (vpnActive ? " [Active]" : "")
     };
     boolean[] checked = {
       true,
@@ -3528,6 +3530,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   SearchEngineCatalog.setSearchEngineModeDirect(
                       activity, SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES);
                 }
+                if (SelfControlManager.getYouTubeRestrictedMode(activity)
+                    == SelfControlManager.YOUTUBE_RESTRICT_OFF) {
+                  SelfControlManager.requestSetYouTubeRestrictedMode(
+                      activity, SelfControlManager.YOUTUBE_RESTRICT_MODERATE);
+                }
               }
               if (checked[3]) {
                 SelfControlManager.setBrowserPolicyBooleanDirect(
@@ -3542,8 +3549,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     activity, SelfControlManager.getBrowserLockHistoryKey(), true);
               }
               if (checked[6]) {
-                SelfControlManager.applyUserRestrictionWithAutoTime(
-                    activity, UserManager.DISALLOW_CONFIG_VPN, true);
+                SelfControlManager.requestSetVpnGuard(
+                    activity, SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL, null);
               }
               Toast.makeText(
                       activity,
@@ -3551,6 +3558,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       Toast.LENGTH_SHORT)
                   .show();
               refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showBlockUnmanagedBrowsersHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean isEnabled = SelfControlManager.isBlockUnmanagedBrowsersEnabled(activity);
+    Set<String> allowedEx = SelfControlManager.getAllowedUnmanagedBrowsers(activity);
+
+    String[] options = {
+      (isEnabled ? "☑ " : "☐ ") + "Enable Auto-Block Unmanaged Browsers",
+      "🌐 Allowed Browser Exceptions (" + allowedEx.size() + " browser(s) whitelisted)"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_block_unmanaged_browsers_title)
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                handleBlockUnmanagedBrowsersToggle(!isEnabled);
+              } else if (which == 1) {
+                showAllowedUnmanagedBrowsersDialog();
+              }
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -3572,118 +3607,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           "",
           String.valueOf(enable),
           getString(R.string.self_control_pending_disable_builtin_pack));
-    }
-  }
-
-  private void handleTelegramAdultShieldToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "");
-
-    if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setTelegramAdultShieldEnabledDirect(context, enable);
-      refreshAllUi();
-    } else {
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD,
-          "",
-          String.valueOf(enable),
-          getString(R.string.self_control_pending_disable_telegram_shield));
-    }
-  }
-
-  private void handleTelegramGlobalSearchToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH, "");
-
-    if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setTelegramGlobalSearchBlockedDirect(context, enable);
-      refreshAllUi();
-    } else {
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH,
-          "",
-          String.valueOf(enable),
-          getString(R.string.self_control_pending_disable_telegram_search));
-    }
-  }
-
-  private void showTelegramWhitelistDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    final EditText input = new EditText(activity);
-    input.setHint("e.g. CS101 Announcements, @androiddev");
-    input.setText(SelfControlManager.getTelegramWhitelistRaw(activity));
-    input.setMinLines(3);
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_telegram_whitelist_title)
-        .setMessage(
-            "Enter Telegram channel names or @usernames to allow (comma or newline separated):")
-        .setView(input)
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> requestUpdateTelegramWhitelist(input.getText().toString().trim()))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void requestUpdateTelegramWhitelist(String newRaw) {
-    Context context = getActivity();
-    Set<String> oldSet = new HashSet<>(SelfControlManager.getTelegramWhitelist(context));
-    Set<String> newSet = new HashSet<>();
-    for (String part : newRaw.split("[,\\n\\r]+")) {
-      if (!part.trim().isEmpty()) {
-        newSet.add(part.trim().toLowerCase(Locale.ROOT));
-      }
-    }
-
-    // For a whitelist, removing items (newSet is a subset of oldSet) is tightening;
-    // adding new items is loosening and requires waiting out the cooldown if delay > 0.
-    boolean isTightening = oldSet.containsAll(newSet) && newSet.size() <= oldSet.size();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
-
-    if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setTelegramWhitelistDirect(context, newRaw);
-      Toast.makeText(context, "Allowed Telegram channels whitelist updated", Toast.LENGTH_SHORT)
-          .show();
-    } else {
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
-          "",
-          newRaw,
-          getString(R.string.self_control_pending_telegram_whitelist));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
-    }
-    refreshAllUi();
-  }
-
-  private void handleShortsReelsToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_SHORTS_REELS, "");
-
-    if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setShortsAndReelsBlockedDirect(context, enable);
-      refreshAllUi();
-    } else {
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_SHORTS_REELS,
-          "",
-          String.valueOf(enable),
-          getString(R.string.self_control_pending_disable_shorts_reels));
     }
   }
 

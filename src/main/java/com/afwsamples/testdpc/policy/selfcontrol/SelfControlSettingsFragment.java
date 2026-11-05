@@ -66,7 +66,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
   private static final int REQUEST_CODE_EXPORT_STANDALONE_BACKUP = 9103;
 
-  private static final int[] PRESET_DELAY_MINUTES = {0, 15, 30, 60, 120, 240, 480, 720, 1440, 2880};
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
   private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {5, 15, 30, 45, 60, 120, 240};
 
@@ -74,28 +73,30 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     SelfControlManager.BASELINE_POLICY_ADULT_PACK,
     SelfControlManager.BASELINE_POLICY_SAFESEARCH,
     SelfControlManager.BASELINE_POLICY_PRIVATE_DNS,
-    SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY,
-    SelfControlManager.BASELINE_POLICY_SHORTS_REELS,
+    SelfControlManager.BASELINE_POLICY_URL_BLOCKLIST,
+    SelfControlManager.BASELINE_POLICY_BROWSER_INCOGNITO,
     SelfControlManager.BASELINE_POLICY_YOUTUBE_RESTRICT,
-    SelfControlManager.BASELINE_POLICY_TELEGRAM_SHIELD,
+    SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS,
+    SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY,
+    SelfControlManager.BASELINE_POLICY_VPN_GUARD,
     SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES,
     SelfControlManager.BASELINE_POLICY_DATE_TIME,
-    SelfControlManager.BASELINE_POLICY_SAFE_BOOT,
-    SelfControlManager.BASELINE_POLICY_UNMANAGED_BROWSERS
+    SelfControlManager.BASELINE_POLICY_SAFE_BOOT
   };
 
   private static final String[] BASELINE_POLICY_LABELS = {
-    "Built-in Adult & NSFW Content Filter Pack",
-    "Force SafeSearch on Search Engines",
-    "Locked Private DNS (DoT / Browser DoH)",
+    "Built-in 22,300+ Adult & Threat Filter Pack",
+    "Force SafeSearch & Search Engine Access Control",
+    "Locked Private DNS (System DoT & Browser DoH)",
+    "Website URL Blocklist",
+    "Disable Browser Incognito / Private Mode",
+    "YouTube Restricted Mode",
+    "Auto-Block Unmanaged Browsers",
     "Lock Accessibility Guard in Android Settings",
-    "Block Short-Form Video (Reels / Shorts / TikTok)",
-    "Strict Safe YouTube Restricted Mode",
-    "Telegram Content Guard (NSFW & Global Search)",
-    "Disallow Installing from Unknown Sources (APKs)",
-    "Disallow Date & Time Changes (Anti-Clock-Rollback)",
-    "Disallow Safe Boot Mode (Anti-Bypass Safe Mode)",
-    "Auto-Block Unmanaged Browsers (Policy Enforcement)"
+    "VPN Security & Lockdown Guard",
+    "Block External App Installers (Unknown Sources)",
+    "Lock System Clock (Auto Time)",
+    "Block Safe Mode Boot"
   };
 
   private DevicePolicyManager mDpm;
@@ -105,7 +106,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private InfoPreference mManagementStatusPreference;
   private InfoPreference mUsageAccessPreference;
   private InfoPreference mWriteSecureSettingsPreference;
-  private InfoPreference mDelayPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
   private InfoPreference mLeasePreference;
   private InfoPreference mBaselineFloorPreference;
@@ -250,9 +250,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 0. Management Status & Privileges
+    // 1. Management Authority & Permissions
     PreferenceCategory statusCategory = new PreferenceCategory(prefContext);
-    statusCategory.setTitle("Management Authority & Active Privileges");
+    statusCategory.setTitle("🔑 Management Authority & Permissions");
     screen.addPreference(statusCategory);
 
     mManagementStatusPreference =
@@ -274,7 +274,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             prefContext,
             false,
             () -> showUsageAccessInfoDialog());
-    mUsageAccessPreference.setTitle("Usage Access Authority");
+    mUsageAccessPreference.setTitle("Usage Access Permission");
     mUsageAccessPreference.setKey("usage_access_status");
     mUsageAccessPreference.setOnPreferenceClickListener(
         pref -> {
@@ -296,7 +296,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             prefContext,
             false,
             () -> showWriteSecureSettingsDialog());
-    mWriteSecureSettingsPreference.setTitle("Secure Settings Authority (ADB Silent Re-Enable)");
+    mWriteSecureSettingsPreference.setTitle("Secure Settings Permission (ADB Silent Re-Enable)");
     mWriteSecureSettingsPreference.setKey("write_secure_settings_status");
     mWriteSecureSettingsPreference.setOnPreferenceClickListener(
         pref -> {
@@ -305,9 +305,26 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     statusCategory.addPreference(mWriteSecureSettingsPreference);
 
-    // 1. Ratchet & Baseline Vault Settings (Cooldown Delay itself lives at the top of Policies)
+    mBatteryShieldPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_battery_shield_title,
+                    R.string.self_control_battery_shield_info));
+    mBatteryShieldPreference.setTitle(R.string.self_control_battery_shield_title);
+    mBatteryShieldPreference.setKey("battery_shield");
+    mBatteryShieldPreference.setOnPreferenceClickListener(
+        pref -> {
+          requestBatteryOptimizationExemption();
+          return true;
+        });
+    statusCategory.addPreference(mBatteryShieldPreference);
+
+    // 2. Ratchet & Baseline Vault Rules (Cooldown Delay itself lives at the top of Policies)
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle(R.string.self_control_delay_category);
+    delayCategory.setTitle("⏱️ Ratchet & Baseline Vault Rules");
     screen.addPreference(delayCategory);
 
     mInstantTighteningPreference =
@@ -378,9 +395,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     delayCategory.addPreference(mBaselinePoliciesPreference);
 
-    // 2. Cloud Backup & Auto-Sync
+    // 3. Configuration Backup, Export & Import
     PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
-    backupCategory.setTitle(R.string.self_control_backup_category);
+    backupCategory.setTitle("💾 Configuration Backup, Export & Import");
     screen.addPreference(backupCategory);
 
     mGoogleDriveLinkPreference =
@@ -417,31 +434,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     backupCategory.addPreference(mRestoreBackupPreference);
 
-    // 3. Battery & System Health
-    PreferenceCategory batteryCategory = new PreferenceCategory(prefContext);
-    batteryCategory.setTitle("Battery & System Health");
-    screen.addPreference(batteryCategory);
-
-    mBatteryShieldPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_battery_shield_title,
-                    R.string.self_control_battery_shield_info));
-    mBatteryShieldPreference.setTitle(R.string.self_control_battery_shield_title);
-    mBatteryShieldPreference.setKey("battery_shield");
-    mBatteryShieldPreference.setOnPreferenceClickListener(
-        pref -> {
-          requestBatteryOptimizationExemption();
-          return true;
-        });
-    batteryCategory.addPreference(mBatteryShieldPreference);
-
-    // 4. Device Administration & Ownership
+    // 4. Recovery, Ownership & Admin Controls
     PreferenceCategory adminCategory = new PreferenceCategory(prefContext);
-    adminCategory.setTitle("Device Administration & Ownership");
+    adminCategory.setTitle("🛡️ Recovery, Ownership & Admin Controls");
     screen.addPreference(adminCategory);
 
     mPartnerPasscodePreference =
@@ -719,20 +714,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       }
     }
 
-    if (mDelayPreference != null) {
-      int delayMin = SelfControlManager.getDelayMinutes(context);
-      if (delayMin == 0) {
-        mDelayPreference.setTitle("🚨 " + getString(R.string.self_control_delay_title) + " (0m Active)");
-        mDelayPreference.setSummary("⚠️ UNPROTECTED: No cooldown delay active. Policy changes apply immediately without friction. Tap to configure an effective delay.");
-        mDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
-      } else {
-        mDelayPreference.setTitle("🛡️ " + getString(R.string.self_control_delay_title));
-        int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
-        String floorText = floorMin > 0 ? (" • Floor: " + formatMinutesLabel(floorMin)) : "";
-        mDelayPreference.setSummary("ENFORCED: " + formatMinutesLabel(delayMin) + floorText + " — Mandatory friction period before any policy can be relaxed or removed.");
-        mDelayPreference.setIcon(android.R.drawable.ic_lock_lock);
-      }
-    }
     if (mInstantTighteningPreference != null) {
       mInstantTighteningPreference.setChecked(
           SelfControlManager.isInstantTighteningAllowed(context));
@@ -901,98 +882,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
   }
 
-  private void showDelaySelectionDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-
-    String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
-    for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
-      options[i] = formatDelayOptionLabel(PRESET_DELAY_MINUTES[i]);
-    }
-    options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_delay_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which < PRESET_DELAY_MINUTES.length) {
-                requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
-              } else {
-                showCustomDelayPrompt();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private void showCustomDelayPrompt() {
-    Activity activity = getActivity();
-    final EditText input = new EditText(activity);
-    input.setInputType(InputType.TYPE_CLASS_NUMBER);
-    input.setHint(R.string.self_control_delay_custom_hint);
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_delay_title)
-        .setMessage(
-            "Recommended starting point: 15 to 30 minutes.\n"
-                + "Recommended daily sweet spot: 30 to 60 minutes.\n"
-                + "Hardcore focus: 2 to 4 hours (120–240 min).\n"
-                + "Behavioral benchmark: 24 hours (1,440 min).\n"
-                + "Maximum safety cap: 2,880 minutes (48 hours).\n\n"
-                + "Enter cooldown duration in minutes:")
-        .setView(input)
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              try {
-                int minutes = Integer.parseInt(input.getText().toString().trim());
-                if (minutes > SelfControlManager.MAX_DELAY_MINUTES) {
-                  Toast.makeText(
-                          activity,
-                          "Delay capped at 2,880 minutes (48 hours) for safety",
-                          Toast.LENGTH_LONG)
-                      .show();
-                  minutes = SelfControlManager.MAX_DELAY_MINUTES;
-                }
-                if (minutes >= 0) {
-                  requestSetDelayMinutes(minutes);
-                }
-              } catch (NumberFormatException ignored) {
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
-  private String formatDelayOptionLabel(int minutes) {
-    if (minutes == 0) {
-      return getString(R.string.self_control_delay_zero);
-    } else if (minutes == 15) {
-      return "15 minutes (Beginner Calibration)";
-    } else if (minutes == 30) {
-      return "30 minutes (Standard Cooldown)";
-    } else if (minutes == 60) {
-      return "1 hour (Daily Sweet Spot - Recommended)";
-    } else if (minutes == 120) {
-      return "2 hours (Hardcore Focus)";
-    } else if (minutes == 240) {
-      return "4 hours (Deep Work)";
-    } else if (minutes == 480) {
-      return "8 hours (Workday Lock)";
-    } else if (minutes == 720) {
-      return "12 hours (Half Day)";
-    } else if (minutes == 1440) {
-      return "24 hours (1 day - Sleep On It)";
-    } else if (minutes == 2880) {
-      return "48 hours (2 days - Maximum Safety Cap)";
-    } else {
-      return formatMinutesLabel(minutes);
-    }
-  }
-
   private void showPartnerPasscodeDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -1041,31 +930,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               })
           .setNegativeButton(android.R.string.cancel, null)
           .show();
-    }
-  }
-
-  private void requestSetDelayMinutes(int newMinutes) {
-    Context context = getActivity();
-    int currentMinutes = SelfControlManager.getDelayMinutes(context);
-    boolean isTightening = newMinutes > currentMinutes;
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-
-    if ((isTightening && instantAllowed) || currentMinutes == 0) {
-      SelfControlManager.setDelayMinutesDirect(context, newMinutes);
-      Toast.makeText(
-              context,
-              getString(R.string.self_control_delay_updated_toast, formatMinutesLabel(newMinutes)),
-              Toast.LENGTH_SHORT)
-          .show();
-      refreshUi();
-    } else {
-      String title =
-          getString(R.string.self_control_pending_set_delay_title, formatMinutesLabel(newMinutes));
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_DELAY,
-          "",
-          String.valueOf(newMinutes),
-          title);
     }
   }
 

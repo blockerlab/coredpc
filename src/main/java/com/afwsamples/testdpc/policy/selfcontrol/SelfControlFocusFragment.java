@@ -136,40 +136,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mPanicCategory.addPreference(mConfigPanicAppsPref);
 
-    mNamedSchedulesPreference =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    getString(R.string.self_control_named_schedules_title),
-                    getString(R.string.self_control_named_schedules_info)));
-    mNamedSchedulesPreference.setTitle("Daily Recurring Schedules");
-    mNamedSchedulesPreference.setKey("named_schedules");
-    mNamedSchedulesPreference.setOnPreferenceClickListener(
-        pref -> {
-          showNamedSchedulesManagerDialog();
-          return true;
-        });
-    mPanicCategory.addPreference(mNamedSchedulesPreference);
-
-    mDailyQuotasPreference =
-        new SelfControlFragment.InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    getString(R.string.self_control_daily_quotas_title),
-                    getString(R.string.self_control_daily_quotas_info)));
-    mDailyQuotasPreference.setTitle(R.string.self_control_daily_quotas_title);
-    mDailyQuotasPreference.setKey("daily_quotas");
-    mDailyQuotasPreference.setOnPreferenceClickListener(
-        pref -> {
-          showDailyQuotasManagerDialog();
-          return true;
-        });
-    mPanicCategory.addPreference(mDailyQuotasPreference);
-
     // 2. Timed Deep-Focus Kiosk Sessions
     mKioskCategory = new PreferenceCategory(prefContext);
     mKioskCategory.setKey("kiosk_category");
@@ -209,6 +175,46 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
           return true;
         });
     mKioskCategory.addPreference(mConfigKioskAppsPref);
+
+    // 3. Automated Schedules & Daily Quotas
+    PreferenceCategory schedulesCategory = new PreferenceCategory(prefContext);
+    schedulesCategory.setKey("schedules_quotas_category");
+    schedulesCategory.setTitle("📅 Automated Schedules & Daily Quotas");
+    screen.addPreference(schedulesCategory);
+
+    mNamedSchedulesPreference =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    getString(R.string.self_control_named_schedules_title),
+                    getString(R.string.self_control_named_schedules_info)));
+    mNamedSchedulesPreference.setTitle("Daily Recurring Schedules (Bedtime, Work, Study)");
+    mNamedSchedulesPreference.setKey("named_schedules");
+    mNamedSchedulesPreference.setOnPreferenceClickListener(
+        pref -> {
+          showNamedSchedulesManagerDialog();
+          return true;
+        });
+    schedulesCategory.addPreference(mNamedSchedulesPreference);
+
+    mDailyQuotasPreference =
+        new SelfControlFragment.InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    getString(R.string.self_control_daily_quotas_title),
+                    getString(R.string.self_control_daily_quotas_info)));
+    mDailyQuotasPreference.setTitle(R.string.self_control_daily_quotas_title);
+    mDailyQuotasPreference.setKey("daily_quotas");
+    mDailyQuotasPreference.setOnPreferenceClickListener(
+        pref -> {
+          showDailyQuotasManagerDialog();
+          return true;
+        });
+    schedulesCategory.addPreference(mDailyQuotasPreference);
 
     refreshAllUi();
   }
