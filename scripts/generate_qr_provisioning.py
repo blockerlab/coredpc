@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Android Enterprise Device Owner QR Code Provisioning Generator
-Generates the official Android Enterprise QR payload for provisioning BlockerDPC / TestDPC
+Generates the official Android Enterprise QR payload for provisioning CoreDPC
 directly on a factory-reset device (6-tap welcome screen).
 """
 
@@ -95,7 +95,7 @@ def main():
         download_url = f"http://{local_ip}:{args.port}/{apk_filename}"
     else:
         # Default placeholder pointing to standard GitHub release pattern
-        download_url = f"https://github.com/your-repo/BlockerDPC/releases/latest/download/{apk_filename}"
+        download_url = f"https://github.com/John889/coredpc/releases/latest/download/{apk_filename}"
 
     payload = build_provisioning_dict(
         download_url=download_url,
