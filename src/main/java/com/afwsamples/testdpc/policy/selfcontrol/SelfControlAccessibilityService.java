@@ -58,6 +58,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private long mLastContentChangeScanMillis = 0L;
   private String mLastBlockedPackage = "";
   private int mConsecutiveBlocksInPackage = 0;
+  private String mCurrentActivity = "";
+  private String mCurrentPackage = "";
 
   // Cached compiled indexes so SharedPreferences strings are never re-split on every scroll event
   private static String sCachedUserKeywordsRaw = null;
@@ -653,6 +655,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CharSequence clsSeq = event.getClassName();
       if (clsSeq != null) {
         String eventCls = clsSeq.toString();
+        mCurrentActivity = eventCls;
+        mCurrentPackage = eventPkg;
         AccessibilityNodeInfo src = event.getSource();
         try {
           if (checkActivityBypassShield(eventPkg, eventCls, src != null ? src : getRootInActiveWindow())) {
@@ -1046,7 +1050,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean isTargeted = targetedPkgs.isEmpty() || targetedPkgs.contains(pkg);
       if (isTargeted
           && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
-          && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)) {
+          && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
+          && !isGeminiUi(root, pkg)) {
         AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
         if (webNode != null) {
           if (webNode != root) {
@@ -1058,10 +1063,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
-    // Trusted productivity, note-taking, and communication apps are exempt by default
+    // Trusted productivity, note-taking, AI assistants, and communication apps are exempt by default
     // UNLESS they inflate an embedded in-app browser (WebView / GeckoView).
     boolean isTrustedApp =
         DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+            || isGeminiUi(root, pkg)
             || SelfControlManager.getKeywordExemptPackages(this).contains(pkg);
     AccessibilityNodeInfo scanRoot = root;
     if (isTrustedApp) {
@@ -1156,7 +1162,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // 2. In-App Browser & Embedded WebView Interception
     if (SelfControlManager.isSmartWebViewEnforcementEnabled(this)) {
       if (!SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
-          && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)) {
+          && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+          && !isGeminiUi(root, pkg)) {
         // 2. In-App Browser & Embedded WebView Interception
         Set<String> inAppActivities = SelfControlManager.getInAppBrowserActivities(this);
         if (inAppActivities.contains(fullComponent) || (!cls.equals(pkg) && inAppActivities.contains(cls))) {
@@ -1273,6 +1280,38 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     } catch (Exception e) {
       Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
     }
+  }
+
+  private boolean isGeminiUi(AccessibilityNodeInfo root, String pkg) {
+    if ("com.google.android.apps.bard".equals(pkg)) {
+      return true;
+    }
+    if ("com.google.android.googlequicksearchbox".equals(pkg)) {
+      if (mCurrentActivity != null && mCurrentActivity.contains("robin")) {
+        return true;
+      }
+      if (root != null) {
+        List<AccessibilityNodeInfo> nodes =
+            root.findAccessibilityNodeInfosByViewId(
+                "com.google.android.googlequicksearchbox:id/assistant_robin_main_activity");
+        if (nodes != null && !nodes.isEmpty()) {
+          for (AccessibilityNodeInfo n : nodes) {
+            n.recycle();
+          }
+          return true;
+        }
+        nodes =
+            root.findAccessibilityNodeInfosByViewId(
+                "com.google.android.googlequicksearchbox:id/assistant_robin_side_nav_host_content_container");
+        if (nodes != null && !nodes.isEmpty()) {
+          for (AccessibilityNodeInfo n : nodes) {
+            n.recycle();
+          }
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private boolean isTelegramPackage(String pkg) {
