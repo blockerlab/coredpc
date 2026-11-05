@@ -561,6 +561,10 @@ public class SelfControlManager {
         }
         return null;
 
+      case ACTION_TYPE_SET_SEARCH_ENGINE_MODE:
+      case ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES:
+        return BASELINE_POLICY_SAFESEARCH;
+
       case ACTION_TYPE_SET_PRIVATE_DNS:
       case ACTION_TYPE_SET_BROWSER_DOH:
         return BASELINE_POLICY_PRIVATE_DNS;
@@ -4869,8 +4873,20 @@ public class SelfControlManager {
       boolean lockBrowser = root.optBoolean(KEY_LOCK_DEFAULT_BROWSER, false);
       editor.putBoolean(KEY_LOCK_DEFAULT_BROWSER, lockBrowser);
       if (root.has(KEY_LOCKED_DEFAULT_BROWSER_PKG)) {
-        editor.putString(
-            KEY_LOCKED_DEFAULT_BROWSER_PKG, root.optString(KEY_LOCKED_DEFAULT_BROWSER_PKG, ""));
+        String importedBrowserPkg = root.optString(KEY_LOCKED_DEFAULT_BROWSER_PKG, "");
+        boolean isInstalled = false;
+        if (!TextUtils.isEmpty(importedBrowserPkg)) {
+          try {
+            context.getPackageManager().getPackageInfo(importedBrowserPkg, 0);
+            isInstalled = true;
+          } catch (PackageManager.NameNotFoundException ignored) {
+          }
+        }
+        if (isInstalled) {
+          editor.putString(KEY_LOCKED_DEFAULT_BROWSER_PKG, importedBrowserPkg);
+        } else {
+          editor.remove(KEY_LOCKED_DEFAULT_BROWSER_PKG);
+        }
       }
       editor.putBoolean(
           KEY_EXCLUSIVE_BROWSER_MODE, root.optBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false));

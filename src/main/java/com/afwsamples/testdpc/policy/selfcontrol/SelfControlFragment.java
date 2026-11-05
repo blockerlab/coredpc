@@ -3483,15 +3483,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String[] items = {
       "CleanBrowsing Family Filter (System DoT + Browser DoH)",
       "Built-in Adult, Web Proxy & Keyword Pack (22,300+ Rules Compressed)",
-      "Force SafeSearch & YouTube Strict Mode",
+      "Force SafeSearch, Block 720+ Alt Search Engines & YouTube Strict Mode",
       "Disable Browser Incognito / Private Mode",
       "Smart Android System WebView Filter",
       "Lock Browser History Deletion",
-      "Block VPN Bypass (DISALLOW_CONFIG_VPN)",
-      "Block Network Settings Reset (DISALLOW_NETWORK_RESET)"
+      "Block VPN Bypass (DISALLOW_CONFIG_VPN)"
     };
     boolean[] checked = {
-      true,
       true,
       true,
       true,
@@ -3521,6 +3519,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (checked[2]) {
                 SelfControlManager.setBrowserPolicyBooleanDirect(
                     activity, SelfControlManager.getBrowserSafeSearchKey(), true);
+                if (SearchEngineCatalog.getSearchEngineMode(activity)
+                    == SearchEngineCatalog.MODE_UNRESTRICTED) {
+                  SearchEngineCatalog.setSearchEngineModeDirect(
+                      activity, SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES);
+                }
               }
               if (checked[3]) {
                 SelfControlManager.setBrowserPolicyBooleanDirect(
@@ -3537,10 +3540,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (checked[6]) {
                 SelfControlManager.applyUserRestrictionWithAutoTime(
                     activity, UserManager.DISALLOW_CONFIG_VPN, true);
-              }
-              if (checked[7] && Util.SDK_INT >= VERSION_CODES.M) {
-                SelfControlManager.applyUserRestrictionWithAutoTime(
-                    activity, UserManager.DISALLOW_NETWORK_RESET, true);
               }
               Toast.makeText(
                       activity,
