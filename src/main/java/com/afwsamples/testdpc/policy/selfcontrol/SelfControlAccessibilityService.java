@@ -177,7 +177,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 "auctions", "auction", "animals", "animal", "shared", "share", "hosted", "host",
                 "stats", "stat", "thumbs", "thumb", "women", "woman", "openx", "badoo", "celeb",
                 "deeper", "avalon", "best10", "skype", "imgur", "comodo", "fantasti", "fantastic",
-                "fastsurf", "fastpic", "fastpics", "faithweb", "list", "nicole"));
+                "fastsurf", "fastpic", "fastpics", "faithweb", "list", "nicole",
+                "artwork", "bloggers", "mainstream", "tracking", "webmasters",
+                "alisa", "angelika", "colette", "jasmin", "leanna", "sonia", "bunnie", "gratuit"));
 
     public void addDomainPack(
         Set<String> roots, Set<String> exactSubdomains, List<String> substrings) {
@@ -785,19 +787,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 || visibleScreen.contains("testdpc")
                 || visibleScreen.contains("test dpc");
 
+        // Only trigger on the specific detail page where the On/Off toggle lives,
+        // NEVER on the main "Installed apps" list screen.
         boolean isA11yToggleDetailScreen =
             visibleScreen.contains("shortcut")
                 || visibleScreen.contains("full control")
                 || visibleScreen.contains("turn off")
                 || visibleScreen.contains("stop")
-                || visibleScreen.contains("allow")
                 || visibleScreen.contains("use service")
-                || visibleScreen.contains("installed service")
-                || visibleScreen.contains("downloaded service")
-                || visibleScreen.contains("installed app")
-                || visibleScreen.contains("downloaded app")
-                || (visibleScreen.contains("accessibility")
-                    && (visibleScreen.contains("on") || visibleScreen.contains("off")));
+                || (visibleScreen.contains("allow") && visibleScreen.contains("control"));
 
         String selfHit =
             findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
@@ -934,13 +932,17 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 return true;
               }
 
-              // Accessibility subscreen (prevent disabling)
+              // Accessibility subscreen (prevent disabling - hardened across Samsung & AOSP)
               boolean isA11yScreen =
                   visibleScreen.contains("use " + label)
                       || visibleScreen.contains("turn off " + label)
                       || visibleScreen.contains("stop " + label)
                       || (visibleScreen.contains("accessibility")
-                          && visibleScreen.contains("shortcut"));
+                          && visibleScreen.contains("shortcut"))
+                      || (visibleScreen.contains(label)
+                          && (visibleScreen.contains("shortcut")
+                              || visibleScreen.contains("full control")
+                              || (visibleScreen.contains("allow") && visibleScreen.contains("control"))));
               if (lockA11y
                   && isA11yScreen
                   && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
