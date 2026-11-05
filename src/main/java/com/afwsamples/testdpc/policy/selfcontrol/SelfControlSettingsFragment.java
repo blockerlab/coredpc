@@ -260,67 +260,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             prefContext,
             false,
             () -> showManagementPrivilegesInfoDialog());
-    mManagementStatusPreference.setTitle("Authority Mode & Capabilities");
+    mManagementStatusPreference.setTitle("System Permissions & Authority Health");
     mManagementStatusPreference.setKey("management_mode_status");
     mManagementStatusPreference.setOnPreferenceClickListener(
         pref -> {
-          showManagementPrivilegesInfoDialog();
+          showSystemPermissionsHubDialog();
           return true;
         });
     statusCategory.addPreference(mManagementStatusPreference);
-
-    mUsageAccessPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () -> showUsageAccessInfoDialog());
-    mUsageAccessPreference.setTitle("Usage Access Permission");
-    mUsageAccessPreference.setKey("usage_access_status");
-    mUsageAccessPreference.setOnPreferenceClickListener(
-        pref -> {
-          if (!SelfControlManager.hasUsageStatsPermission(prefContext)) {
-            try {
-              startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-            } catch (Exception e) {
-              Toast.makeText(prefContext, "Unable to open Usage Access Settings", Toast.LENGTH_SHORT).show();
-            }
-          } else {
-            showUsageAccessInfoDialog();
-          }
-          return true;
-        });
-    statusCategory.addPreference(mUsageAccessPreference);
-
-    mWriteSecureSettingsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () -> showWriteSecureSettingsDialog());
-    mWriteSecureSettingsPreference.setTitle("Secure Settings Permission (ADB Silent Re-Enable)");
-    mWriteSecureSettingsPreference.setKey("write_secure_settings_status");
-    mWriteSecureSettingsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showWriteSecureSettingsDialog();
-          return true;
-        });
-    statusCategory.addPreference(mWriteSecureSettingsPreference);
-
-    mBatteryShieldPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_battery_shield_title,
-                    R.string.self_control_battery_shield_info));
-    mBatteryShieldPreference.setTitle(R.string.self_control_battery_shield_title);
-    mBatteryShieldPreference.setKey("battery_shield");
-    mBatteryShieldPreference.setOnPreferenceClickListener(
-        pref -> {
-          requestBatteryOptimizationExemption();
-          return true;
-        });
-    statusCategory.addPreference(mBatteryShieldPreference);
 
     // 2. Ratchet & Baseline Vault Rules (Cooldown Delay itself lives at the top of Policies)
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
@@ -408,31 +355,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_gdrive_link_title,
                     R.string.self_control_gdrive_link_info));
-    mGoogleDriveLinkPreference.setTitle(R.string.self_control_gdrive_link_title);
+    mGoogleDriveLinkPreference.setTitle("Backup, Export & Import Configuration");
     mGoogleDriveLinkPreference.setKey("google_drive_link");
     mGoogleDriveLinkPreference.setOnPreferenceClickListener(
         pref -> {
-          startLinkGoogleDriveBackupFlow();
+          showUnifiedBackupHubDialog();
           return true;
         });
     backupCategory.addPreference(mGoogleDriveLinkPreference);
-
-    mRestoreBackupPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_restore_title, R.string.self_control_restore_info));
-    mRestoreBackupPreference.setTitle(R.string.self_control_restore_title);
-    mRestoreBackupPreference.setKey("restore_backup");
-    mRestoreBackupPreference.setSummary(R.string.self_control_restore_summary);
-    mRestoreBackupPreference.setOnPreferenceClickListener(
-        pref -> {
-          showRestoreBackupOptionsDialog();
-          return true;
-        });
-    backupCategory.addPreference(mRestoreBackupPreference);
 
     // 4. Recovery, Ownership & Admin Controls
     PreferenceCategory adminCategory = new PreferenceCategory(prefContext);
@@ -610,42 +540,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_github_repo_title,
                     R.string.self_control_github_repo_info));
-    mGithubRepoPreference.setTitle(R.string.self_control_github_repo_title);
+    mGithubRepoPreference.setTitle("App Updates & GitHub Releases");
     mGithubRepoPreference.setKey("pref_github_repo_slug");
     mGithubRepoPreference.setOnPreferenceClickListener(
         pref -> {
-          showConfigureRepoDialog();
+          showGitHubUpdatesHubDialog();
           return true;
         });
     updateCategory.addPreference(mGithubRepoPreference);
-
-    mAutoUpdateCheckPreference = new SwitchPreference(prefContext);
-    mAutoUpdateCheckPreference.setTitle(R.string.self_control_auto_update_title);
-    mAutoUpdateCheckPreference.setSummary(R.string.self_control_auto_update_summary);
-    mAutoUpdateCheckPreference.setKey("pref_auto_update_checks");
-    mAutoUpdateCheckPreference.setOnPreferenceChangeListener(
-        (pref, newValue) -> {
-          GitHubUpdateManager.setAutoCheckEnabledDirect(getActivity(), (Boolean) newValue);
-          return true;
-        });
-    updateCategory.addPreference(mAutoUpdateCheckPreference);
-
-    mCheckUpdateNowPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_check_update_title,
-                    R.string.self_control_check_update_info));
-    mCheckUpdateNowPreference.setTitle(R.string.self_control_check_update_title);
-    mCheckUpdateNowPreference.setKey("pref_check_update_now");
-    mCheckUpdateNowPreference.setOnPreferenceClickListener(
-        pref -> {
-          checkGithubUpdateNow();
-          return true;
-        });
-    updateCategory.addPreference(mCheckUpdateNowPreference);
   }
 
   @Override
@@ -679,39 +581,24 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
 
     if (mManagementStatusPreference != null) {
+      String authShort;
       if (Util.isDeviceOwner(context)) {
-        mManagementStatusPreference.setSummary(
-            "Device Owner (DO) — Full device-wide control (Tap to inspect privileges)");
+        authShort = "Authority: DO ✅";
       } else if (Util.isProfileOwner(context)) {
-        mManagementStatusPreference.setSummary(
-            "Profile Owner (PO) — Work profile container only (Tap to inspect privileges)");
+        authShort = "Authority: PO ⚠️";
       } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
-        mManagementStatusPreference.setSummary(
-            "Device Admin (DA) — Basic admin only (Tap to inspect privileges)");
+        authShort = "Authority: DA ⚠️";
       } else {
-        mManagementStatusPreference.setSummary("Unmanaged / Not Provisioned (Tap for details)");
+        authShort = "Authority: None ⚠️";
       }
-    }
-
-    if (mUsageAccessPreference != null) {
-      boolean granted = SelfControlManager.hasUsageStatsPermission(context);
-      if (granted) {
-        mUsageAccessPreference.setSummary("Granted (Enforced & Protected from tampering in Settings)");
-      } else {
-        mUsageAccessPreference.setSummary(
-            "⚠️ Missing — Tap to grant Usage Access (Required for Quotas & Auto-Detect)");
-      }
-    }
-
-    if (mWriteSecureSettingsPreference != null) {
-      boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(context);
-      if (granted) {
-        mWriteSecureSettingsPreference.setSummary(
-            "✅ Granted — Silent background auto-re-enable active (Immune to OEM kills)");
-      } else {
-        mWriteSecureSettingsPreference.setSummary(
-            "⚠️ Not Granted — Tap for 1-line ADB command to unlock Silent Auto-Re-Enable");
-      }
+      boolean hasUsage = SelfControlManager.hasUsageStatsPermission(context);
+      boolean hasSecure = SelfControlManager.hasWriteSecureSettingsPermission(context);
+      boolean hasBattery = SelfControlManager.isIgnoringBatteryOptimizations(context);
+      mManagementStatusPreference.setSummary(
+          authShort
+              + " | Usage: " + (hasUsage ? "✅" : "⚠️")
+              + " | ADB Recovery: " + (hasSecure ? "✅" : "⚠️")
+              + " | Battery: " + (hasBattery ? "✅" : "⚠️"));
     }
 
     if (mInstantTighteningPreference != null) {
@@ -735,13 +622,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       mBaselinePoliciesPreference.setSummary(
           getString(R.string.self_control_baseline_policies_summary, policies.size()));
     }
-    if (mBatteryShieldPreference != null) {
-      boolean ignoring = SelfControlManager.isIgnoringBatteryOptimizations(context);
-      mBatteryShieldPreference.setSummary(
-          ignoring
-              ? getString(R.string.self_control_battery_shield_active)
-              : getString(R.string.self_control_battery_shield_inactive));
-    }
     if (mPartnerPasscodePreference != null) {
       mPartnerPasscodePreference.setSummary(
           SelfControlManager.hasPartnerPasscode(context)
@@ -751,13 +631,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (mGoogleDriveLinkPreference != null) {
       String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(context);
       if (TextUtils.isEmpty(linkedUri)) {
-        mGoogleDriveLinkPreference.setSummary(getString(R.string.self_control_gdrive_not_linked));
+        mGoogleDriveLinkPreference.setSummary(
+            "Auto-Backup: Not linked — Tap to link file, import, or export JSON");
       } else {
         String fileName = SelfControlManager.getLinkedBackupDisplayName(context);
         mGoogleDriveLinkPreference.setSummary(
             "Auto-Backup Active ("
                 + fileName
-                + ") — Tap to save now, change file, or unlink");
+                + ") — Tap to save, import, or export");
       }
     }
     if (mDisallowDebuggingPreference != null) {
@@ -785,21 +666,21 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     if (mGithubRepoPreference != null) {
       String slug = GitHubUpdateManager.getRepoSlug(context);
-      mGithubRepoPreference.setSummary(
-          TextUtils.isEmpty(slug)
-              ? "Not configured — Tap to set anonymous GitHub repository (e.g. org/repo)"
-              : "Source: https://github.com/" + slug);
-    }
-    if (mAutoUpdateCheckPreference != null) {
-      mAutoUpdateCheckPreference.setChecked(GitHubUpdateManager.isAutoCheckEnabled(context));
-    }
-    if (mCheckUpdateNowPreference != null) {
-      mCheckUpdateNowPreference.setSummary(
-          "Installed: v"
+      boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(context);
+      String ver =
+          "v"
               + GitHubUpdateManager.getCurrentVersionName(context)
-              + " (Build "
+              + " ("
               + GitHubUpdateManager.getCurrentVersionCode(context)
-              + ") — Tap to check for updates");
+              + ")";
+      String repoStr = TextUtils.isEmpty(slug) ? "Repo: Not set" : ("Repo: " + slug);
+      mGithubRepoPreference.setSummary(
+          "Installed: "
+              + ver
+              + " | "
+              + repoStr
+              + " | Auto-Check: "
+              + (autoCheck ? "On" : "Off"));
     }
 
     SelfControlManager.checkAndNotifyZeroDelay(context);
@@ -1780,6 +1661,188 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     } else {
       return minutes == 1 ? "1 minute" : minutes + " minutes";
     }
+  }
+
+  private void showSystemPermissionsHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String authLabel;
+    if (Util.isDeviceOwner(activity)) {
+      authLabel = "✅ Authority Mode: Device Owner (DO — Full Control)";
+    } else if (Util.isProfileOwner(activity)) {
+      authLabel = "⚠️ Authority Mode: Profile Owner (Work Profile Only)";
+    } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
+      authLabel = "⚠️ Authority Mode: Device Admin (Basic Admin)";
+    } else {
+      authLabel = "⚠️ Authority Mode: Unmanaged (Tap for ADB setup)";
+    }
+
+    boolean hasUsage = SelfControlManager.hasUsageStatsPermission(activity);
+    boolean hasSecure = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    boolean hasBattery = SelfControlManager.isIgnoringBatteryOptimizations(activity);
+
+    String[] options = {
+      authLabel,
+      (hasUsage ? "✅ " : "⚠️ ")
+          + "Usage Access Permission ("
+          + (hasUsage ? "Granted & Protected" : "Missing — Tap to Grant")
+          + ")",
+      (hasSecure ? "✅ " : "⚡ ")
+          + "Secure Settings ADB Authority ("
+          + (hasSecure ? "Granted — Silent Recovery Active" : "Tap for 1-line ADB Command")
+          + ")",
+      (hasBattery ? "✅ " : "⚠️ ")
+          + "Unrestricted Battery Shield ("
+          + (hasBattery ? "Exempt from Doze" : "Tap to Exempt from Doze")
+          + ")"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle("System Permissions & Authority Health")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                showManagementPrivilegesInfoDialog();
+              } else if (which == 1) {
+                if (!hasUsage) {
+                  try {
+                    startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                  } catch (Exception e) {
+                    Toast.makeText(
+                            activity,
+                            "Unable to open Usage Access Settings",
+                            Toast.LENGTH_SHORT)
+                        .show();
+                  }
+                } else {
+                  showUsageAccessInfoDialog();
+                }
+              } else if (which == 2) {
+                showWriteSecureSettingsDialog();
+              } else if (which == 3) {
+                requestBatteryOptimizationExemption();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showUnifiedBackupHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(activity);
+    boolean isLinked = !TextUtils.isEmpty(linkedUri);
+    String linkedName = isLinked ? SelfControlManager.getLinkedBackupDisplayName(activity) : "";
+    String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
+
+    String[] options = {
+      isLinked
+          ? ("💾 Save / Update Linked Auto-Backup Now (" + linkedName + ")")
+          : ("🔗 Link Auto-Backup File (" + defaultDeviceFile + ")…"),
+      "📂 Import Configuration File (.json from Google Drive / Storage)…",
+      "📤 Export Standalone Backup File (" + defaultDeviceFile + ")…",
+      "📋 Manual JSON Paste / Text Import…",
+      "🔍 View / Copy Current JSON Config",
+      isLinked
+          ? "❌ Unlink Current Auto-Backup File"
+          : "💡 Why Device-Named Backups & Cloud Picker Info"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Backup, Export & Import Configuration")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                if (isLinked) {
+                  boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
+                  Toast.makeText(
+                          activity,
+                          ok
+                              ? "Saved latest configuration to " + linkedName
+                              : "Failed writing to backup file. Please create a new backup file.",
+                          Toast.LENGTH_SHORT)
+                      .show();
+                } else {
+                  showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
+                }
+              } else if (which == 1) {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+              } else if (which == 2) {
+                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
+              } else if (which == 3) {
+                showManualJsonPasteDialog();
+              } else if (which == 4) {
+                showCurrentJsonConfigDialog();
+              } else if (which == 5) {
+                if (isLinked) {
+                  SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
+                  Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
+                  refreshUi();
+                } else {
+                  showInfoDialog(
+                      R.string.self_control_gdrive_link_title,
+                      R.string.self_control_gdrive_link_info);
+                }
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showGitHubUpdatesHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String slug = GitHubUpdateManager.getRepoSlug(activity);
+    boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(activity);
+    String ver =
+        "v"
+            + GitHubUpdateManager.getCurrentVersionName(activity)
+            + " (Build "
+            + GitHubUpdateManager.getCurrentVersionCode(activity)
+            + ")";
+
+    String[] options = {
+      "🚀 Check for Updates Now (Installed: " + ver + ")",
+      "🌐 GitHub Repository Source ("
+          + (TextUtils.isEmpty(slug) ? "Not configured — Tap to set" : slug)
+          + ")",
+      (autoCheck ? "☑ " : "☐ ") + "Automatic Background Update Checks"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle("App Updates & GitHub Releases")
+        .setItems(
+            options,
+            (dialog, which) -> {
+              if (which == 0) {
+                checkGithubUpdateNow();
+              } else if (which == 1) {
+                showConfigureRepoDialog();
+              } else if (which == 2) {
+                GitHubUpdateManager.setAutoCheckEnabledDirect(activity, !autoCheck);
+                Toast.makeText(
+                        activity,
+                        !autoCheck
+                            ? "Automatic update checks enabled"
+                            : "Automatic update checks disabled",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshUi();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
   private void showConfigureRepoDialog() {
