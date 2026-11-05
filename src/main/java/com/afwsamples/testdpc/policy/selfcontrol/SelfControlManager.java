@@ -3722,7 +3722,13 @@ public class SelfControlManager {
             android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
           } catch (Exception ignored) {}
         } else {
-          dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+          android.os.StrictMode.ThreadPolicy oldPolicy = android.os.StrictMode.getThreadPolicy();
+          android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder().permitAll().build());
+          try {
+            dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+          } finally {
+            android.os.StrictMode.setThreadPolicy(oldPolicy);
+          }
         }
         dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
         Log.i(
@@ -3759,7 +3765,13 @@ public class SelfControlManager {
           android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
         } catch (Exception ignored) {}
       } else {
-        dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+        android.os.StrictMode.ThreadPolicy oldPolicy = android.os.StrictMode.getThreadPolicy();
+        android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder().permitAll().build());
+        try {
+          dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
+        } finally {
+          android.os.StrictMode.setThreadPolicy(oldPolicy);
+        }
       }
       dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
       Log.i(TAG, "Reconciled Private DNS to locked host: " + lockedHost);
