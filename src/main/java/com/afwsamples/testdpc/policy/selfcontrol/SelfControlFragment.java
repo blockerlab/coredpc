@@ -331,9 +331,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     quickSetupCategory.addPreference(mProtectionPresetPreference);
 
-    // 3. DNS, Domain & Search Filtering
+    // 3. DNS & Search Engine Filtering
     PreferenceCategory dnsSearchCategory = new PreferenceCategory(prefContext);
-    dnsSearchCategory.setTitle("🌐 DNS, Domain & Search Filtering");
+    dnsSearchCategory.setTitle("🌐 DNS & Search Engine Filtering");
     screen.addPreference(dnsSearchCategory);
 
     mPrivateDnsPreference =
@@ -364,40 +364,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           });
       dnsSearchCategory.addPreference(xiaomiPref);
     }
-
-    mBuiltinContentFilterPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_builtin_pack_title,
-                    R.string.self_control_builtin_pack_info));
-    mBuiltinContentFilterPreference.setTitle(R.string.self_control_builtin_pack_title);
-    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
-    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBuiltinContentFilterHubDialog();
-          return true;
-        });
-    dnsSearchCategory.addPreference(mBuiltinContentFilterPreference);
-
-    mBrowserBlocklistPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_blocklist_title,
-                    R.string.self_control_browser_blocklist_info));
-    mBrowserBlocklistPreference.setTitle(R.string.self_control_browser_blocklist_title);
-    mBrowserBlocklistPreference.setKey("browser_blocklist");
-    mBrowserBlocklistPreference.setOnPreferenceClickListener(
-        pref -> {
-          showUrlBlocklistDialog();
-          return true;
-        });
-    dnsSearchCategory.addPreference(mBrowserBlocklistPreference);
 
     mSearchEnginePolicyPreference =
         new InfoPreference(
@@ -442,7 +408,113 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     dnsSearchCategory.addPreference(mYouTubeRestrictedPreference);
 
-    // 4. Browser & WebView Hardening
+    // 4. Keyword, Domain & Content Scanner (Accessibility Guard)
+    PreferenceCategory a11yCategory = new PreferenceCategory(prefContext);
+    a11yCategory.setTitle("🔍 Keyword, Domain & Content Scanner");
+    screen.addPreference(a11yCategory);
+
+    mAccessibilityGuardPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_accessibility_status_title,
+                    R.string.self_control_accessibility_status_info));
+    mAccessibilityGuardPreference.setTitle("🛡️ Accessibility Guard & Anti-Tamper Lock");
+    mAccessibilityGuardPreference.setKey("accessibility_guard");
+    mAccessibilityGuardPreference.setOnPreferenceClickListener(
+        pref -> {
+          showAccessibilityGuardHubDialog();
+          return true;
+        });
+    a11yCategory.addPreference(mAccessibilityGuardPreference);
+
+    mBuiltinContentFilterPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_builtin_pack_title,
+                    R.string.self_control_builtin_pack_info));
+    mBuiltinContentFilterPreference.setTitle("🔞 Built-in Adult Keyword & Domain Filter (22,300+ Rules)");
+    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
+    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBuiltinContentFilterHubDialog();
+          return true;
+        });
+    a11yCategory.addPreference(mBuiltinContentFilterPreference);
+
+    mBlockedKeywordsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
+    mBlockedKeywordsPreference.setTitle(R.string.self_control_keywords_title);
+    mBlockedKeywordsPreference.setKey("blocked_keywords");
+    mBlockedKeywordsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockedKeywordsDialog();
+          return true;
+        });
+    a11yCategory.addPreference(mBlockedKeywordsPreference);
+
+    mBrowserBlocklistPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_browser_blocklist_title,
+                    R.string.self_control_browser_blocklist_info));
+    mBrowserBlocklistPreference.setTitle(R.string.self_control_browser_blocklist_title);
+    mBrowserBlocklistPreference.setKey("browser_blocklist");
+    mBrowserBlocklistPreference.setOnPreferenceClickListener(
+        pref -> {
+          showUrlBlocklistDialog();
+          return true;
+        });
+    a11yCategory.addPreference(mBrowserBlocklistPreference);
+
+    mKeywordExemptAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keyword_exempt_apps_title,
+                    R.string.self_control_keyword_exempt_apps_info));
+    mKeywordExemptAppsPreference.setTitle("✅ Exempt Safe / Study Apps from Screen Scanner");
+    mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
+    mKeywordExemptAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showKeywordExemptAppsPicker();
+          return true;
+        });
+    a11yCategory.addPreference(mKeywordExemptAppsPreference);
+
+    mBlockedEventsLogPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_blocked_logs_title,
+                    R.string.self_control_blocked_logs_info));
+    mBlockedEventsLogPreference.setTitle("📋 Block Action Feedback & Audit Log");
+    mBlockedEventsLogPreference.setKey("blocked_events_log");
+    mBlockedEventsLogPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockActionFeedbackAndAuditLogDialog();
+          return true;
+        });
+    a11yCategory.addPreference(mBlockedEventsLogPreference);
+
+    // 5. Browser & WebView Hardening
     PreferenceCategory browserCategory = new PreferenceCategory(prefContext);
     browserCategory.setTitle("🧭 Browser & WebView Hardening");
     screen.addPreference(browserCategory);
@@ -507,7 +579,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showInfoDialog(
                     R.string.self_control_smart_webview_title,
                     R.string.self_control_smart_webview_info));
-    mBlockInAppBrowsersPreference.setTitle("🛡️ In-App WebView Protection");
+    mBlockInAppBrowsersPreference.setTitle("🛡️ In-App Mini-Browser (WebView) Protection");
     mBlockInAppBrowsersPreference.setKey("block_in_app_browsers");
     mBlockInAppBrowsersPreference.setOnPreferenceClickListener(
         pref -> {
@@ -516,9 +588,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     browserCategory.addPreference(mBlockInAppBrowsersPreference);
 
-    // 5. Application Controls & Installation
+    // 6. Application Controls & Protected Apps
     PreferenceCategory appCategory = new PreferenceCategory(prefContext);
-    appCategory.setTitle("📱 Application Controls & Installation");
+    appCategory.setTitle("📱 Application Controls & Protected Apps");
     screen.addPreference(appCategory);
 
     mInstallModePreference =
@@ -580,7 +652,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showInfoDialog(
                     R.string.self_control_companion_guardian_title,
                     R.string.self_control_companion_guardian_info));
-    mProtectedCompanionsPreference.setTitle(R.string.self_control_companion_guardian_title);
+    mProtectedCompanionsPreference.setTitle("🛡️ Protected Apps (Guardian Mode)");
     mProtectedCompanionsPreference.setKey("protected_companions");
     mProtectedCompanionsPreference.setOnPreferenceClickListener(
         pref -> {
@@ -588,61 +660,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           return true;
         });
     appCategory.addPreference(mProtectedCompanionsPreference);
-
-    // 6. On-Screen Content & Accessibility Guard
-    PreferenceCategory a11yCategory = new PreferenceCategory(prefContext);
-    a11yCategory.setTitle("🔍 On-Screen Content & Accessibility Guard");
-    screen.addPreference(a11yCategory);
-
-    mAccessibilityGuardPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_accessibility_status_title,
-                    R.string.self_control_accessibility_status_info));
-    mAccessibilityGuardPreference.setTitle("🛡️ Accessibility Guard & Anti-Tamper Lock");
-    mAccessibilityGuardPreference.setKey("accessibility_guard");
-    mAccessibilityGuardPreference.setOnPreferenceClickListener(
-        pref -> {
-          showAccessibilityGuardHubDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mAccessibilityGuardPreference);
-
-    mBlockedKeywordsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
-    mBlockedKeywordsPreference.setTitle(R.string.self_control_keywords_title);
-    mBlockedKeywordsPreference.setKey("blocked_keywords");
-    mBlockedKeywordsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockedKeywordsDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBlockedKeywordsPreference);
-
-    mBlockedEventsLogPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_blocked_logs_title,
-                    R.string.self_control_blocked_logs_info));
-    mBlockedEventsLogPreference.setTitle("Block Action Feedback & Audit Log");
-    mBlockedEventsLogPreference.setKey("blocked_events_log");
-    mBlockedEventsLogPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockActionFeedbackAndAuditLogDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBlockedEventsLogPreference);
 
     // 7. System & Network Anti-Tamper Armor
     PreferenceCategory armorCategory = new PreferenceCategory(prefContext);
@@ -677,13 +694,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     armorCategory.addPreference(mDisallowSetTimePreference);
 
     mDisallowAppsControlPreference =
-        createRestrictionSwitch(
+        new InfoSwitchPreference(
             prefContext,
-            UserManager.DISALLOW_APPS_CONTROL,
-            R.string.self_control_disallow_apps_control_title,
-            R.string.self_control_disallow_apps_control_summary,
-            R.string.self_control_disallow_apps_control_info,
-            false);
+            false,
+            () -> showAppsControlVsGuardianInfoDialog());
+    mDisallowAppsControlPreference.setKey(UserManager.DISALLOW_APPS_CONTROL);
+    mDisallowAppsControlPreference.setTitle("Disable App Control (All Apps OS-Wide)");
+    mDisallowAppsControlPreference.setSummary(
+        "Disables 'Force Stop' & 'Clear Storage' for ALL apps in Settings. For specific apps only, use 'Protected Apps (Guardian Mode)' above.");
+    mDisallowAppsControlPreference.setOnPreferenceChangeListener(
+        (p, newValue) -> {
+          handleUserRestrictionToggle(
+              UserManager.DISALLOW_APPS_CONTROL,
+              "Disable App Control (All Apps)",
+              (Boolean) newValue);
+          return false;
+        });
     armorCategory.addPreference(mDisallowAppsControlPreference);
 
     mDisallowSafeBootPreference =
@@ -970,15 +996,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String ytSummary;
       switch (ytMode) {
         case SelfControlManager.YOUTUBE_RESTRICT_MODERATE:
-          ytSummary = "Moderate Restriction";
+          ytSummary = "Moderate (Hides all comments & filters 18+ mature videos)";
           break;
         case SelfControlManager.YOUTUBE_RESTRICT_STRICT:
-          ytSummary = "Strict Enterprise Restriction";
+          ytSummary = "Strict (⚠️ Aggressive — Hides comments & blocks many normal videos)";
           break;
         default:
           ytSummary = "Off (Unrestricted)";
           if (!TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(context))) {
-            ytSummary += " — Upstream DNS may enforce";
+            ytSummary += " — Note: Upstream DNS may still restrict";
           }
           break;
       }
@@ -987,6 +1013,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mBrowserHistoryPreference.setChecked(SelfControlManager.isBrowserHistoryLocked(context));
     if (mBuiltinContentFilterPreference != null) {
       boolean packEnabled = SelfControlManager.isBuiltinAdultPackEnabled(context);
+      boolean domainAsKw = SelfControlManager.isBuiltinPackDomainsAsKeywordsEnabled(context);
       if (packEnabled) {
         int enabledSubPacks = 0;
         if (SelfControlManager.isPackSubAdultDomainsEnabled(context)) enabledSubPacks++;
@@ -995,25 +1022,33 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         if (SelfControlManager.isPackSubAiNsfwEnabled(context)) enabledSubPacks++;
         if (SelfControlManager.isPackSubAnonViewersEnabled(context)) enabledSubPacks++;
         Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(context);
+        String scopeStr = domainAsKw ? "URLs + On-Screen Keywords" : "URL Visits Only";
         mBuiltinContentFilterPreference.setSummary(
-            "Active (" + enabledSubPacks + "/5 sub-packs active, " + ex.size() + " domain exceptions). Tap to manage.");
+            "✅ Enabled ("
+                + scopeStr
+                + " • "
+                + enabledSubPacks
+                + "/5 categories • "
+                + ex.size()
+                + " exceptions)");
       } else {
         mBuiltinContentFilterPreference.setSummary(
-            "Disabled. Built-in cloud threat & adult database filter. Tap to configure.");
+            "Off — 22,300+ adult keywords, performer names, proxies & domains. Tap to configure.");
       }
     }
     if (mBlockInAppBrowsersPreference != null) {
       boolean smartInject = SelfControlManager.isSmartWebViewEnforcementEnabled(context);
       boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(context);
       Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
-      String injectStr = smartInject ? "Policy Filter: Active" : "Policy Filter: Off";
+      String injectStr =
+          smartInject ? "Filter In-App Browsers: ✅ ON" : "Filter In-App Browsers: Off";
       String strictStr;
       if (!blockInApp) {
-        strictStr = "Strict Exit: Off";
+        strictStr = "Close Mini-Browsers: Off";
       } else if (targeted.isEmpty()) {
-        strictStr = "Strict Exit: All Apps";
+        strictStr = "Close Mini-Browsers: All Apps";
       } else {
-        strictStr = "Strict Exit: " + targeted.size() + " App(s)";
+        strictStr = "Close Mini-Browsers: " + targeted.size() + " App(s)";
       }
       mBlockInAppBrowsersPreference.setSummary(
           injectStr + " | " + strictStr + " (Tap to configure)");
@@ -1116,29 +1151,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             kws.size() + " blocked keywords active (" + preview + ")" + exemptSuffix);
       }
     }
+    if (mKeywordExemptAppsPreference != null) {
+      Set<String> exempt = SelfControlManager.getKeywordExemptPackages(context);
+      if (exempt.isEmpty()) {
+        mKeywordExemptAppsPreference.setSummary(
+            "Default safe apps exempt (Docs, Keep, Gmail, WhatsApp…). Tap to customize or auto-select study apps.");
+      } else {
+        mKeywordExemptAppsPreference.setSummary(
+            exempt.size()
+                + " custom safe/study app(s) exempt from on-screen keyword & content scanner. Tap to edit.");
+      }
+    }
     if (mProtectedCompanionsPreference != null) {
       Set<String> companions = SelfControlManager.getProtectedCompanionApps(context);
       if (companions.isEmpty()) {
         mProtectedCompanionsPreference.setSummary(
-            "No companion blockers armored (Tap to protect AppBlock, StayFree, etc.)");
+            "No apps protected yet (Tap to select apps & choose per-app protections: Uninstall, Force Stop, Permissions, Accessibility)");
       } else {
-        int missingUsage = 0;
-        for (String compPkg : companions) {
-          if (!SelfControlManager.hasUsageStatsPermission(context, compPkg)) {
-            missingUsage++;
-          }
-        }
-        if (missingUsage > 0) {
-          mProtectedCompanionsPreference.setSummary(
-              companions.size()
-                  + " companion blocker(s) armored ("
-                  + missingUsage
-                  + " missing Usage Access — tap to review)");
-        } else {
-          mProtectedCompanionsPreference.setSummary(
-              companions.size()
-                  + " companion blocker(s) armored against uninstallation, force-stop & tamper");
-        }
+        mProtectedCompanionsPreference.setSummary(
+            companions.size()
+                + " app(s) protected in Guardian Mode — Tap to configure per-app protections or add apps");
       }
     }
     if (mBlockedEventsLogPreference != null) {
@@ -1677,28 +1709,161 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
+  private interface DialogSwitchListener {
+    void onChanged(boolean isChecked);
+  }
+
+  private LinearLayout createDialogSwitchRow(
+      Activity activity,
+      String title,
+      String subtitle,
+      boolean initialChecked,
+      DialogSwitchListener listener) {
+    return createDialogSwitchRow(
+        activity,
+        title,
+        subtitle,
+        initialChecked,
+        listener != null
+            ? (android.widget.CompoundButton.OnCheckedChangeListener)
+                (btn, isChecked) -> listener.onChanged(isChecked)
+            : null);
+  }
+
+  private LinearLayout createDialogSwitchRow(
+      Activity activity,
+      String title,
+      String subtitle,
+      boolean initialChecked,
+      android.widget.CompoundButton.OnCheckedChangeListener listener) {
+    float density = activity.getResources().getDisplayMetrics().density;
+    LinearLayout row = new LinearLayout(activity);
+    row.setOrientation(LinearLayout.HORIZONTAL);
+    row.setGravity(Gravity.CENTER_VERTICAL);
+    int padH = (int) (14 * density);
+    int padV = (int) (10 * density);
+    row.setPadding(padH, padV, padH, padV);
+    row.setBackgroundColor(0xFFF5F8FA);
+    LinearLayout.LayoutParams rowParams =
+        new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    rowParams.bottomMargin = (int) (8 * density);
+    row.setLayoutParams(rowParams);
+
+    LinearLayout textCol = new LinearLayout(activity);
+    textCol.setOrientation(LinearLayout.VERTICAL);
+    LinearLayout.LayoutParams textColParams =
+        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    textColParams.rightMargin = (int) (10 * density);
+    textCol.setLayoutParams(textColParams);
+
+    TextView titleView = new TextView(activity);
+    titleView.setText(title);
+    titleView.setTextSize(15f);
+    titleView.setTextColor(0xFF1A237E);
+    titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+    textCol.addView(titleView);
+
+    if (!TextUtils.isEmpty(subtitle)) {
+      TextView subView = new TextView(activity);
+      subView.setText(subtitle);
+      subView.setTextSize(12.5f);
+      subView.setTextColor(0xFF455A64);
+      textCol.addView(subView);
+    }
+
+    final android.widget.Switch sw = new android.widget.Switch(activity);
+    sw.setChecked(initialChecked);
+    sw.setTextOn("ON");
+    sw.setTextOff("OFF");
+    sw.setShowText(false);
+    if (listener != null) {
+      sw.setOnCheckedChangeListener(listener);
+    }
+    row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
+
+    row.addView(textCol);
+    row.addView(sw);
+    row.setTag(sw);
+    return row;
+  }
+
+  private void showAppsControlVsGuardianInfoDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("Global vs Per-App Control Lock")
+        .setMessage(
+            "• Global Switch (Disable App Control):\n"
+                + "Uses Android's OS-wide DISALLOW_APPS_CONTROL restriction, which greys out 'Force Stop' and 'Clear Storage / Clear Data' for ALL apps on your phone.\n\n"
+                + "• Per-App Switch (Protected Apps — Guardian Mode):\n"
+                + "If you only want to block 'Force Stop', 'Clear Storage', or 'Uninstall' for SPECIFIC apps (such as companion blockers, study tools, or browsers) while leaving normal apps untouched, use 'Protected Apps (Guardian Mode)' instead!")
+        .setPositiveButton(android.R.string.ok, null)
+        .setNeutralButton(
+            "Open Protected Apps (Guardian Mode)",
+            (d, w) -> showProtectedCompanionsPicker())
+        .show();
+  }
+
   private void showUrlBlocklistDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    float density = activity.getResources().getDisplayMetrics().density;
+    int pad = (int) (16 * density);
+
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout container = new LinearLayout(activity);
+    container.setOrientation(LinearLayout.VERTICAL);
+    container.setPadding(pad, pad / 2, pad, 0);
+    scroll.addView(container);
+
+    TextView infoText = new TextView(activity);
+    infoText.setText(
+        "Enter domains or URL paths to block (one per line or comma-separated):\n"
+            + "• Root domains: example.com (blocks subdomains too)\n"
+            + "• Specific paths: reddit.com/r/shorts\n"
+            + "• Audit Logging: Blocked visits are automatically recorded in CoreDPC's Blocked Events Audit Log.");
+    infoText.setTextSize(13f);
+    infoText.setTextColor(0xFF37474F);
+    container.addView(infoText);
+
+    final boolean[] asKeywordsState = {
+      SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity)
+    };
+    LinearLayout kwSwitchRow =
+        createDialogSwitchRow(
+            activity,
+            "Also Block Domain Names as On-Screen Keywords",
+            "When ON: adding 'reddit.com' also blocks the word 'reddit' on screen across apps.\nWhen OFF: only blocks when visited as a URL/domain in browsers & apps.",
+            asKeywordsState[0],
+            (btn, isChecked) -> asKeywordsState[0] = isChecked);
+    LinearLayout.LayoutParams kwParams =
+        (LinearLayout.LayoutParams) kwSwitchRow.getLayoutParams();
+    kwParams.topMargin = (int) (10 * density);
+    container.addView(kwSwitchRow);
+
     final EditText input = new EditText(activity);
-    input.setMinLines(3);
+    input.setMinLines(4);
     input.setHint("e.g. reddit.com/r/shorts, twitter.com, *.badsite.com");
     input.setText(SelfControlManager.getBrowserUrlBlocklistRaw(activity));
+    container.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_browser_blocklist_title)
-        .setMessage(
-            "Enter domains or URL paths (one per line or comma-separated):\n"
-                + "• Root domains: example.com (blocks subdomains too)\n"
-                + "• Specific feeds: reddit.com/r/shorts\n"
-                + "• Wildcards: *://*.tiktok.com/*\n"
-                + "• Comments starting with # or // are ignored.")
-        .setView(input)
+        .setView(scroll)
         .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> requestUpdateUrlBlocklist(input.getText().toString()))
+            "Save & Apply",
+            (dialog, which) -> {
+              boolean prevKw = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity);
+              if (asKeywordsState[0] != prevKw) {
+                SelfControlManager.setUrlBlocklistAsKeywordsDirect(activity, asKeywordsState[0]);
+              }
+              requestUpdateUrlBlocklist(input.getText().toString());
+            })
         .setNeutralButton(
             "Append .txt File…",
             (dialog, which) -> {
@@ -1785,46 +1950,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private static final String[] UNIFIED_DNS_PRESET_NAMES = {
-    "CleanBrowsing Family Filter (Adult + SafeSearch + YouTube Moderate)",
-    "CleanBrowsing Adult Filter (Adult Block only — YouTube Unrestricted)",
-    "AdGuard Family Protection (Ad & Adult + SafeSearch + YouTube Moderate)",
-    "Cloudflare 1.1.1.3 Family (Malware & Adult — YouTube Unrestricted)",
-    "Mullvad Family (Privacy + Ad, Malware & Adult Block — YouTube Unrestricted)",
+  private static final String[] DNS_PROVIDER_DROPDOWN_NAMES = {
+    "CleanBrowsing Family (Adult + SafeSearch + YouTube Moderate)",
+    "CleanBrowsing Adult (Adult Block only — YouTube Normal)",
+    "AdGuard Family (Ads + Adult + SafeSearch + YouTube Moderate)",
+    "Cloudflare 1.1.1.3 Family (Malware & Adult — YouTube Normal)",
+    "Mullvad Family (Privacy + Ad, Malware & Adult Block)",
     "Control D Family (Malware, Phishing & Adult Block)",
-    "Custom DNS Host & Template…",
-    "✈️ Public Wi-Fi / Captive Portal Sign-in Assist (3-min temporary portal unlock)",
-    "🔒 Lock Private DNS to Automatic (Opportunistic DoT — Anti-Tamper)",
-    "🔒 Lock Private DNS to Off (Disabled — Anti-Tamper)",
-    "🔓 Leave Unlocked (Standard Android Default — Full Access)"
+    "Custom DNS Host & DoH URL…"
   };
 
-  private static final String[] UNIFIED_DNS_DOT_HOSTS = {
+  private static final String[] DNS_PROVIDER_DOT_HOSTS = {
     "family-filter-dns.cleanbrowsing.org",
     "adult-filter-dns.cleanbrowsing.org",
     "family.adguard-dns.com",
     "family.cloudflare-dns.com",
     "family.dns.mullvad.net",
     "family.freedns.controld.com",
-    "CUSTOM",
-    "CAPTIVE_PORTAL",
-    SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC,
-    SelfControlManager.DNS_MODE_LOCKED_OFF,
-    ""
+    "CUSTOM"
   };
 
-  private static final String[] UNIFIED_DNS_DOH_TEMPLATES = {
+  private static final String[] DNS_PROVIDER_DOH_TEMPLATES = {
     "https://doh.cleanbrowsing.org/doh/family-filter{?dns}",
     "https://doh.cleanbrowsing.org/doh/adult-filter{?dns}",
     "https://dns.adguard.com/dns-query",
     "https://family.cloudflare-dns.com/dns-query",
     "https://family.dns.mullvad.net/dns-query",
     "https://freedns.controld.com/family",
-    "CUSTOM",
-    "CAPTIVE_PORTAL",
-    "",
-    "",
-    ""
+    "CUSTOM"
   };
 
   private void showUnifiedDnsDialog() {
@@ -1832,135 +1985,251 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    new AlertDialog.Builder(activity)
-        .setTitle("Unified DNS Filtering (System & Browsers)")
-        .setItems(
-            UNIFIED_DNS_PRESET_NAMES,
-            (dialog, which) -> {
-              if (which == 6) {
-                showCustomUnifiedDnsPrompt();
-              } else if (which == 7) {
-                if (Util.SDK_INT >= VERSION_CODES.Q) {
-                  SelfControlManager.startManualCaptivePortalAssist(activity);
-                  refreshAllUi();
-                } else {
-                  Toast.makeText(activity, "Requires Android 10+", Toast.LENGTH_SHORT).show();
-                }
-              } else {
-                showConfirmUnifiedDnsDialog(
-                    UNIFIED_DNS_PRESET_NAMES[which],
-                    UNIFIED_DNS_DOT_HOSTS[which],
-                    UNIFIED_DNS_DOH_TEMPLATES[which],
-                    which >= 8 ? "off" : "secure");
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
+    float density = activity.getResources().getDisplayMetrics().density;
+    int pad = (int) (16 * density);
 
-  private void showConfirmUnifiedDnsDialog(
-      String presetName, String dotHost, String dohTemplate, String dohMode) {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+    scroll.addView(root);
 
-    LinearLayout layout = new LinearLayout(activity);
-    layout.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    layout.setPadding(pad, pad, pad, pad);
+    String currentHost = SelfControlManager.getLockedPrivateDnsHost(activity);
+    String currentDohTemplate = SelfControlManager.getBrowserDohTemplate(activity);
 
-    final android.widget.CheckBox systemBox = new android.widget.CheckBox(activity);
-    if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(dotHost)) {
-      systemBox.setText("Lock Android System Private DNS to Automatic (Opportunistic DoT)\nEnforces DISALLOW_CONFIG_PRIVATE_DNS to prevent changes in Settings");
-    } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(dotHost)) {
-      systemBox.setText("Lock Android System Private DNS to Off\nEnforces DISALLOW_CONFIG_PRIVATE_DNS to prevent enabling Private DNS");
-    } else if (TextUtils.isEmpty(dotHost)) {
-      systemBox.setText("Unlock Android System Private DNS\nClears DISALLOW_CONFIG_PRIVATE_DNS so Settings is freely editable");
-    } else {
-      systemBox.setText("Enforce System Private DNS (DoT)\nHost: " + dotHost);
-    }
-    systemBox.setChecked(true);
-    if (Util.SDK_INT < VERSION_CODES.Q) {
-      systemBox.setEnabled(false);
-      systemBox.setText(systemBox.getText() + " (Requires Android 10+)");
-      systemBox.setChecked(false);
-    }
-    layout.addView(systemBox);
+    TextView modeTitle = new TextView(activity);
+    modeTitle.setText("1. Select DNS Security Mode:");
+    modeTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+    modeTitle.setTextColor(0xFF1A237E);
+    modeTitle.setTextSize(14f);
+    root.addView(modeTitle);
 
-    final android.widget.CheckBox browserBox = new android.widget.CheckBox(activity);
-    browserBox.setText(
-        "off".equals(dohMode)
-            ? "Turn Off Chromium & Edge DoH Enforcement"
-            : "Enforce Chromium & Edge DoH (Port 443)\nTemplate: " + dohTemplate);
-    browserBox.setChecked(true);
-    layout.addView(browserBox);
+    final RadioGroup modeGroup = new RadioGroup(activity);
+    modeGroup.setOrientation(RadioGroup.VERTICAL);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(presetName)
-        .setMessage(
-            "Select which DNS layers to enforce:\n\n"
-                + "• System DoT: Covers all native apps & WebViews (Port 853)\n"
-                + "• Browser DoH: Enforces secure encrypted DNS inside Chrome, Edge, and Brave (Port 443)")
-        .setView(layout)
-        .setPositiveButton(
-            "Apply Selected",
-            (dialog, which) -> {
-              if (systemBox.isChecked() && Util.SDK_INT >= VERSION_CODES.Q) {
-                requestSetPrivateDnsHost(dotHost);
-              }
-              if (browserBox.isChecked()) {
-                requestSetBrowserDoh(dohMode, dohTemplate);
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
+    final RadioButton rbUnlocked = new RadioButton(activity);
+    rbUnlocked.setText("🔓 Leave Unlocked (Standard Android Default)");
+    rbUnlocked.setId(View.generateViewId());
+    modeGroup.addView(rbUnlocked);
 
-  private void showCustomUnifiedDnsPrompt() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
+    final RadioButton rbLockOff = new RadioButton(activity);
+    rbLockOff.setText("🔒 Lock Private DNS to Off (Disabled — Anti-Tamper)");
+    rbLockOff.setId(View.generateViewId());
+    modeGroup.addView(rbLockOff);
 
-    LinearLayout layout = new LinearLayout(activity);
-    layout.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    layout.setPadding(pad, pad, pad, pad);
+    final RadioButton rbLockAuto = new RadioButton(activity);
+    rbLockAuto.setText("🔒 Lock Private DNS to Automatic (Opportunistic DoT)");
+    rbLockAuto.setId(View.generateViewId());
+    modeGroup.addView(rbLockAuto);
+
+    final RadioButton rbProvider = new RadioButton(activity);
+    rbProvider.setText("🛡️ Lock to Filtering DNS Provider (Choose below):");
+    rbProvider.setId(View.generateViewId());
+    modeGroup.addView(rbProvider);
+
+    root.addView(modeGroup);
+
+    // Provider Dropdown Container (Chrome-style Spinner)
+    final LinearLayout providerSection = new LinearLayout(activity);
+    providerSection.setOrientation(LinearLayout.VERTICAL);
+    providerSection.setPadding(
+        (int) (12 * density), (int) (8 * density), (int) (12 * density), (int) (8 * density));
+    providerSection.setBackgroundColor(0xFFF0F4F8);
+    LinearLayout.LayoutParams provParams =
+        new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    provParams.topMargin = (int) (6 * density);
+    provParams.bottomMargin = (int) (10 * density);
+    providerSection.setLayoutParams(provParams);
+
+    TextView spinnerLabel = new TextView(activity);
+    spinnerLabel.setText("DNS Provider (Dropdown):");
+    spinnerLabel.setTextSize(12.5f);
+    spinnerLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    spinnerLabel.setTextColor(0xFF37474F);
+    providerSection.addView(spinnerLabel);
+
+    final Spinner providerSpinner = new Spinner(activity);
+    ArrayAdapter<String> spinnerAdapter =
+        new ArrayAdapter<>(
+            activity, android.R.layout.simple_spinner_item, DNS_PROVIDER_DROPDOWN_NAMES);
+    spinnerAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+    providerSpinner.setAdapter(spinnerAdapter);
+    providerSection.addView(providerSpinner);
+
+    // Custom DNS inputs (shown when "Custom DNS Host & DoH URL…" is selected in the dropdown)
+    final LinearLayout customInputsContainer = new LinearLayout(activity);
+    customInputsContainer.setOrientation(LinearLayout.VERTICAL);
+    customInputsContainer.setPadding(0, (int) (8 * density), 0, 0);
 
     final EditText dotInput = new EditText(activity);
     dotInput.setHint("System DoT Hostname (e.g. abc.dns.nextdns.io)");
-    dotInput.setText(SelfControlManager.getLockedPrivateDnsHost(activity));
-    layout.addView(dotInput);
+    customInputsContainer.addView(dotInput);
 
     final EditText dohInput = new EditText(activity);
-    dohInput.setHint("Browser DoH URI Template (e.g. https://dns.nextdns.io/abc)");
-    dohInput.setText(SelfControlManager.getBrowserDohTemplate(activity));
-    layout.addView(dohInput);
+    dohInput.setHint("Browser DoH URL (e.g. https://dns.nextdns.io/abc)");
+    customInputsContainer.addView(dohInput);
 
-    final android.widget.CheckBox systemBox = new android.widget.CheckBox(activity);
-    systemBox.setText("Apply to Android System Private DNS (DoT)");
-    systemBox.setChecked(true);
-    layout.addView(systemBox);
+    providerSection.addView(customInputsContainer);
+    root.addView(providerSection);
 
-    final android.widget.CheckBox browserBox = new android.widget.CheckBox(activity);
-    browserBox.setText("Apply to Chromium & Edge (DoH via Managed Config)");
+    // Determine initial radio & dropdown selection
+    int matchedProviderIdx = 0;
+    if (TextUtils.isEmpty(currentHost)) {
+      rbUnlocked.setChecked(true);
+    } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(currentHost)) {
+      rbLockOff.setChecked(true);
+    } else if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(currentHost)) {
+      rbLockAuto.setChecked(true);
+    } else {
+      rbProvider.setChecked(true);
+      matchedProviderIdx = 6; // default to Custom if not in preset list
+      for (int i = 0; i < 6; i++) {
+        if (DNS_PROVIDER_DOT_HOSTS[i].equalsIgnoreCase(currentHost)) {
+          matchedProviderIdx = i;
+          break;
+        }
+      }
+      if (matchedProviderIdx == 6) {
+        dotInput.setText(currentHost);
+        dohInput.setText(currentDohTemplate);
+      }
+    }
+    providerSpinner.setSelection(matchedProviderIdx);
+    customInputsContainer.setVisibility(matchedProviderIdx == 6 ? View.VISIBLE : View.GONE);
+    providerSection.setVisibility(rbProvider.isChecked() ? View.VISIBLE : View.GONE);
+
+    modeGroup.setOnCheckedChangeListener(
+        (group, checkedId) -> {
+          providerSection.setVisibility(
+              checkedId == rbProvider.getId() ? View.VISIBLE : View.GONE);
+        });
+
+    providerSpinner.setOnItemSelectedListener(
+        new android.widget.AdapterView.OnItemSelectedListener() {
+          @Override
+          public void onItemSelected(
+              android.widget.AdapterView<?> parent, View view, int position, long id) {
+            customInputsContainer.setVisibility(position == 6 ? View.VISIBLE : View.GONE);
+          }
+
+          @Override
+          public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+
+    // 2. Enforcement Layers
+    TextView layersTitle = new TextView(activity);
+    layersTitle.setText("2. Enforcement Layers:");
+    layersTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+    layersTitle.setTextColor(0xFF1A237E);
+    layersTitle.setTextSize(14f);
+    root.addView(layersTitle);
+
+    final CheckBox systemBox = new CheckBox(activity);
+    systemBox.setText("Enforce Android System Private DNS (DoT — covers all apps)");
+    systemBox.setChecked(Util.SDK_INT >= VERSION_CODES.Q);
+    if (Util.SDK_INT < VERSION_CODES.Q) {
+      systemBox.setEnabled(false);
+    }
+    root.addView(systemBox);
+
+    final CheckBox browserBox = new CheckBox(activity);
+    browserBox.setText("Enforce Browser Secure DNS (DoH — Chrome, Edge, Brave)");
     browserBox.setChecked(true);
-    layout.addView(browserBox);
+    root.addView(browserBox);
 
+    // 3. Separate Public Wi-Fi / Captive Portal Assist Section
+    View divider = new View(activity);
+    divider.setBackgroundColor(0xFFCFD8DC);
+    LinearLayout.LayoutParams divParams =
+        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) (1 * density));
+    divParams.topMargin = (int) (12 * density);
+    divParams.bottomMargin = (int) (10 * density);
+    root.addView(divider, divParams);
+
+    android.widget.Button portalBtn = new android.widget.Button(activity);
+    portalBtn.setText("✈️ Public Wi-Fi / Captive Portal Sign-in Assist…");
+    portalBtn.setAllCaps(false);
+    root.addView(portalBtn);
+
+    final AlertDialog dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle("Unified DNS Filtering (DoT & DoH)")
+            .setView(scroll)
+            .setPositiveButton(
+                "Apply DNS Policy",
+                (d, w) -> {
+                  String targetDotHost;
+                  String targetDohMode;
+                  String targetDohTemplate;
+
+                  int checkedId = modeGroup.getCheckedRadioButtonId();
+                  if (checkedId == rbUnlocked.getId()) {
+                    targetDotHost = "";
+                    targetDohMode = "off";
+                    targetDohTemplate = "";
+                  } else if (checkedId == rbLockOff.getId()) {
+                    targetDotHost = SelfControlManager.DNS_MODE_LOCKED_OFF;
+                    targetDohMode = "off";
+                    targetDohTemplate = "";
+                  } else if (checkedId == rbLockAuto.getId()) {
+                    targetDotHost = SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC;
+                    targetDohMode = "off";
+                    targetDohTemplate = "";
+                  } else {
+                    int pos = providerSpinner.getSelectedItemPosition();
+                    if (pos == 6) {
+                      targetDotHost = dotInput.getText().toString().trim();
+                      targetDohTemplate = dohInput.getText().toString().trim();
+                      targetDohMode = TextUtils.isEmpty(targetDohTemplate) ? "off" : "secure";
+                    } else {
+                      targetDotHost = DNS_PROVIDER_DOT_HOSTS[pos];
+                      targetDohTemplate = DNS_PROVIDER_DOH_TEMPLATES[pos];
+                      targetDohMode = "secure";
+                    }
+                  }
+
+                  if (systemBox.isChecked() && Util.SDK_INT >= VERSION_CODES.Q) {
+                    requestSetPrivateDnsHost(targetDotHost);
+                  }
+                  if (browserBox.isChecked()) {
+                    requestSetBrowserDoh(targetDohMode, targetDohTemplate);
+                  }
+                })
+            .setNegativeButton(android.R.string.cancel, null)
+            .create();
+
+    portalBtn.setOnClickListener(
+        v -> {
+          dialog.dismiss();
+          showCaptivePortalAssistInfoDialog();
+        });
+
+    dialog.show();
+  }
+
+  private void showCaptivePortalAssistInfoDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
     new AlertDialog.Builder(activity)
-        .setTitle("Custom Unified DNS Setup")
-        .setView(layout)
+        .setTitle("✈️ Public Wi-Fi / Captive Portal Assist")
+        .setMessage(
+            "What this does:\n"
+                + "When you connect to a hotel, airport, café, or campus Wi-Fi that requires a web login screen ('Captive Portal'), strict Private DNS can prevent the login page from opening.\n\n"
+                + "🛡️ Why this CANNOT be used as a bypass:\n"
+                + "1. Hardware Portal Verification: CoreDPC checks Android's ConnectivityManager before activating. If you are on mobile data or your Wi-Fi ALREADY has working internet access (NET_CAPABILITY_VALIDATED), Captive Portal Assist refuses to activate!\n"
+                + "2. Instant Snap-Back: The millisecond you finish signing into the Wi-Fi portal and internet becomes active, CoreDPC immediately re-locks your Filtering DNS host.\n"
+                + "3. Failsafe Timeout: If you abandon the login page without signing in, it automatically re-locks after 3 minutes.")
         .setPositiveButton(
-            "Apply Selected",
-            (dialog, which) -> {
-              String host = dotInput.getText().toString().trim();
-              String template = dohInput.getText().toString().trim();
-              if (systemBox.isChecked() && Util.SDK_INT >= VERSION_CODES.Q) {
-                requestSetPrivateDnsHost(host);
-              }
-              if (browserBox.isChecked()) {
-                requestSetBrowserDoh("secure", template);
+            "Verify Wi-Fi & Open Portal Login",
+            (d, w) -> {
+              if (Util.SDK_INT >= VERSION_CODES.Q) {
+                SelfControlManager.startManualCaptivePortalAssist(activity);
+                refreshAllUi();
+              } else {
+                Toast.makeText(activity, "Requires Android 10+", Toast.LENGTH_SHORT).show();
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
@@ -2732,10 +3001,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     int currentMode = SelfControlManager.getYouTubeRestrictedMode(activity);
     boolean dnsEnforced = !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
     String[] options = {
-      "Off (Standard unrestricted YouTube"
-          + (dnsEnforced ? " — Note: Upstream DNS may still restrict)" : ")"),
-      "Moderate (Filters mature content & flagged videos)",
-      "Strict (Highest enterprise restriction mode)"
+      "Off (Standard YouTube — Comments & all videos visible"
+          + (dnsEnforced ? "; Note: Family DNS may still force Restricted Mode)" : ")"),
+      "Moderate (Recommended — Hides ALL video comments & filters 18+ mature content)",
+      "Strict (⚠️ Very Aggressive — Often Unusable: Hides comments & blocks many normal tutorials, gaming & news videos)"
     };
     int[] modeValues = {
       SelfControlManager.YOUTUBE_RESTRICT_OFF,
@@ -2750,14 +3019,49 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
 
+    LinearLayout headerBox = new LinearLayout(activity);
+    headerBox.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    headerBox.setPadding(pad, pad / 2, pad, 0);
+    TextView info = new TextView(activity);
+    info.setTextSize(13f);
+    info.setTextColor(0xFF455A64);
+    info.setText(
+        "ℹ️ What YouTube Restricted Mode Does:\n"
+            + "• Both Moderate and Strict completely hide ALL video comments and live chat across YouTube.\n"
+            + "• Moderate filters 18+ age-restricted and flagged mature videos (may occasionally hide some normal music, news, or gaming videos).\n"
+            + "• Strict is Google's K-12 school filter and is notoriously over-aggressive — it blocks a huge percentage of completely safe coding tutorials, podcasts, tech reviews, and news. Most users should choose Moderate or Off.");
+    headerBox.addView(info);
+
+    final int[] chosenIdx = {selectedIndex};
+    RadioGroup rg = new RadioGroup(activity);
+    rg.setOrientation(RadioGroup.VERTICAL);
+    rg.setPadding(0, pad / 2, 0, 0);
+    for (int i = 0; i < options.length; i++) {
+      final int idx = i;
+      RadioButton rb = new RadioButton(activity);
+      rb.setText(options[i]);
+      rb.setTextSize(14f);
+      rb.setPadding(12, 16, 12, 16);
+      rb.setId(View.generateViewId());
+      rg.addView(rb);
+      if (i == selectedIndex) {
+        rb.setChecked(true);
+      }
+      rb.setOnClickListener(v -> chosenIdx[0] = idx);
+    }
+    headerBox.addView(rg);
+
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    scroll.addView(headerBox);
+
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_browser_youtube_restrict_title)
-        .setSingleChoiceItems(
-            options,
-            selectedIndex,
+        .setView(scroll)
+        .setPositiveButton(
+            android.R.string.ok,
             (dialog, which) -> {
-              dialog.dismiss();
-              int chosenMode = modeValues[which];
+              int chosenMode = modeValues[chosenIdx[0]];
               SelfControlManager.requestSetYouTubeRestrictedMode(activity, chosenMode);
               refreshAllUi();
             })
@@ -2784,50 +3088,110 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     List<String> installedBrowsers = SelfControlManager.getInstalledBrowsers(activity);
 
-    String[] options = {
-      (isLocked ? "☑ " : "☐ ") + "Lock Default Browser & Handlers (Master Enable)",
-      "🌐 Designated Browser: " + browserLabel + " (Tap to select)",
-      (exclusiveMode ? "☑ " : "☐ ") + "Exclusive Browser Mode (Auto-suspend all other browsers)",
-      (unmanagedBlocked ? "☑ " : "☐ ") + "Auto-Block Unmanaged & Proxy Browsers",
-      "🛡️ Allowed Unmanaged Browser Exceptions (" + allowedEx.size() + " whitelisted)",
-      (lockLauncher ? "☑ " : "☐ ") + "Lock Home Launcher (" + launcherLabel + ")",
-      (lockSettings ? "☑ " : "☐ ") + "Lock 'Default Apps' in Android Settings"
-    };
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Default Browser, Launcher & App Locks")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getLockDefaultBrowserKey(),
-                    getString(R.string.self_control_lock_browser_title),
-                    !isLocked);
-              } else if (which == 1) {
-                showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
-              } else if (which == 2) {
-                handleExclusiveBrowserModeToggle(!exclusiveMode);
-              } else if (which == 3) {
-                handleBlockUnmanagedBrowsersToggle(!unmanagedBlocked);
-              } else if (which == 4) {
-                showAllowedUnmanagedBrowsersDialog();
-              } else if (which == 5) {
-                handleLockLauncherToggle(!lockLauncher);
-              } else if (which == 6) {
-                SelfControlManager.setLockDefaultAppsSettingsDirect(activity, !lockSettings);
-                Toast.makeText(
-                        activity,
-                        !lockSettings
-                            ? "Default Apps locked in Android Settings"
-                            : "Default Apps settings lockout disabled",
-                        Toast.LENGTH_SHORT)
-                    .show();
-                refreshAllUi();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Lock Default Browser & Handlers",
+            "Forces HTTP/HTTPS links to open in your designated browser and blocks clearing default handlers.",
+            isLocked,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBrowserPolicyToggle(
+                  SelfControlManager.getLockDefaultBrowserKey(),
+                  getString(R.string.self_control_lock_browser_title),
+                  newVal);
+            }));
+
+    android.widget.Button selectBrowserBtn = new android.widget.Button(activity);
+    selectBrowserBtn.setAllCaps(false);
+    selectBrowserBtn.setText("🌐 Designated Browser: " + browserLabel + " (Tap to Change)");
+    selectBrowserBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
+        });
+    root.addView(selectBrowserBtn);
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Exclusive Browser Mode",
+            "Automatically suspends all other web browsers except your designated default browser.",
+            exclusiveMode,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleExclusiveBrowserModeToggle(newVal);
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Auto-Block Unmanaged & Proxy Browsers",
+            "Automatically suspends browsers that ignore Android enterprise URL/SafeSearch policies (e.g. Tor, Opera Mini, DuckDuckGo).",
+            unmanagedBlocked,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBlockUnmanagedBrowsersToggle(newVal);
+            }));
+
+    android.widget.Button allowedBrowsersBtn = new android.widget.Button(activity);
+    allowedBrowsersBtn.setAllCaps(false);
+    allowedBrowsersBtn.setText(
+        "🛡️ Allowed Unmanaged Browser Exceptions (" + allowedEx.size() + " whitelisted)…");
+    allowedBrowsersBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showAllowedUnmanagedBrowsersDialog();
+        });
+    root.addView(allowedBrowsersBtn);
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Lock Home Launcher (" + launcherLabel + ")",
+            "Prevents switching to alternative home launchers.",
+            lockLauncher,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleLockLauncherToggle(newVal);
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Lock 'Default Apps' Screen in Android Settings",
+            "Blocks opening the Default Apps configuration page inside Android Settings.",
+            lockSettings,
+            newVal -> {
+              SelfControlManager.setLockDefaultAppsSettingsDirect(activity, newVal);
+              Toast.makeText(
+                      activity,
+                      newVal
+                          ? "Default Apps locked in Android Settings"
+                          : "Default Apps settings lockout disabled",
+                      Toast.LENGTH_SHORT)
+                  .show();
+              refreshAllUi();
+            }));
+
+    scroll.addView(root);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("Default Browser, Launcher & App Locks")
+            .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showDefaultBrowserSelectorDialog(List<String> installedBrowsers, String currentPkg) {
@@ -3359,63 +3723,114 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    boolean dnsActive = !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
-    boolean packActive = SelfControlManager.isBuiltinAdultPackEnabled(activity);
-    boolean safeSearchActive =
+    final boolean dnsActive =
+        !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
+    final boolean packActive = SelfControlManager.isBuiltinAdultPackEnabled(activity);
+    final boolean safeSearchActive =
         SelfControlManager.isBrowserSafeSearchForced(activity)
             && SearchEngineCatalog.getSearchEngineMode(activity)
                 != SearchEngineCatalog.MODE_UNRESTRICTED;
-    boolean incognitoActive = SelfControlManager.isBrowserIncognitoDisabled(activity);
-    boolean webViewActive = SelfControlManager.isSmartWebViewEnforcementEnabled(activity);
-    boolean historyActive = SelfControlManager.isBrowserHistoryLocked(activity);
-    boolean vpnActive =
+    final boolean incognitoActive = SelfControlManager.isBrowserIncognitoDisabled(activity);
+    final boolean webViewActive = SelfControlManager.isSmartWebViewEnforcementEnabled(activity);
+    final boolean historyActive = SelfControlManager.isBrowserHistoryLocked(activity);
+    final boolean vpnActive =
         SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL.equals(
             SelfControlManager.getVpnGuardMode(activity));
 
-    String[] items = {
-      "CleanBrowsing Family Filter (System DoT + Browser DoH)"
-          + (dnsActive ? " [Active]" : ""),
-      "Built-in Adult, Proxy & Threat Filter (22,300+ Rules)"
-          + (packActive ? " [Active]" : ""),
-      "Force SafeSearch, Block 720+ Alt Search Engines & YouTube Restricted"
-          + (safeSearchActive ? " [Active]" : ""),
-      "Disable Browser Incognito / Private Mode"
-          + (incognitoActive ? " [Active]" : ""),
-      "Smart In-App WebView Policy Filter"
-          + (webViewActive ? " [Active]" : ""),
-      "Prevent Deleting Browser History"
-          + (historyActive ? " [Active]" : ""),
+    boolean anyActive =
+        dnsActive
+            || packActive
+            || safeSearchActive
+            || incognitoActive
+            || webViewActive
+            || historyActive
+            || vpnActive;
+
+    // If none are active yet, pre-check all 7 so a new user can enable all in 1 tap;
+    // otherwise reflect the real live state of each layer so the user can turn layers ON or OFF.
+    final boolean[] desired = {
+      anyActive ? dnsActive : true,
+      anyActive ? packActive : true,
+      anyActive ? safeSearchActive : true,
+      anyActive ? incognitoActive : true,
+      anyActive ? webViewActive : true,
+      anyActive ? historyActive : true,
+      anyActive ? vpnActive : true
+    };
+
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    TextView info = new TextView(activity);
+    info.setTextSize(13f);
+    info.setTextColor(0xFF455A64);
+    info.setPadding(0, 0, 0, pad / 2);
+    info.setText(
+        "ℹ️ How One-Tap Protection Preset Works:\n"
+            + "• Turning a switch ON enables that protection immediately.\n"
+            + "• Turning an active switch OFF queues disabling that protection (subject to your cooldown delay) — or you can adjust each policy individually in its own section below.");
+    root.addView(info);
+
+    String[] titles = {
+      "CleanBrowsing Family Filter (System DoT + Browser DoH)",
+      "Built-in Adult Keyword & Domain Filter (22,300+ Rules)",
+      "Force SafeSearch, Block 720+ Alt Search Engines & YouTube Moderate",
+      "Disable Browser Incognito / Private Mode",
+      "Filter In-App Mini-Browsers (Keep Mini-Browsers Working)",
+      "Prevent Deleting Browser History",
       "Block Third-Party VPN Bypass"
-          + (vpnActive ? " [Active]" : "")
     };
-    boolean[] checked = {
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true
+    String[] subtitles = {
+      dnsActive ? "Currently Active" : "Currently Off",
+      packActive ? "Currently Active" : "Currently Off",
+      safeSearchActive ? "Currently Active" : "Currently Off",
+      incognitoActive ? "Currently Active" : "Currently Off",
+      webViewActive ? "Currently Active" : "Currently Off",
+      historyActive ? "Currently Active" : "Currently Off",
+      vpnActive ? "Currently Active" : "Currently Off"
     };
+
+    for (int i = 0; i < titles.length; i++) {
+      final int idx = i;
+      root.addView(
+          createDialogSwitchRow(
+              activity,
+              titles[i],
+              subtitles[i],
+              desired[i],
+              newVal -> desired[idx] = newVal));
+    }
+
+    scroll.addView(root);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_preset_title)
-        .setMultiChoiceItems(
-            items, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+        .setView(scroll)
         .setPositiveButton(
-            "Apply Selected",
+            "Apply Changes",
             (dialog, which) -> {
-              if (checked[0]) {
+              // 0. DNS
+              if (desired[0] && !dnsActive) {
                 if (Util.SDK_INT >= VERSION_CODES.Q) {
                   requestSetPrivateDnsHost("family-filter-dns.cleanbrowsing.org");
                 }
                 requestSetBrowserDoh(
                     "secure", "https://doh.cleanbrowsing.org/doh/family-filter{?dns}");
+              } else if (!desired[0] && dnsActive) {
+                if (Util.SDK_INT >= VERSION_CODES.Q) {
+                  requestSetPrivateDnsHost("");
+                }
+                requestSetBrowserDoh("", "");
               }
-              if (checked[1]) {
-                SelfControlManager.setBuiltinAdultPackEnabledDirect(activity, true);
+              // 1. Built-in Pack
+              if (desired[1] != packActive) {
+                handleBuiltinAdultPackToggle(desired[1]);
               }
-              if (checked[2]) {
+              // 2. SafeSearch + Alt Search + YouTube Moderate
+              if (desired[2] && !safeSearchActive) {
                 SelfControlManager.setBrowserPolicyBooleanDirect(
                     activity, SelfControlManager.getBrowserSafeSearchKey(), true);
                 if (SearchEngineCatalog.getSearchEngineMode(activity)
@@ -3428,26 +3843,44 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   SelfControlManager.requestSetYouTubeRestrictedMode(
                       activity, SelfControlManager.YOUTUBE_RESTRICT_MODERATE);
                 }
+              } else if (!desired[2] && safeSearchActive) {
+                handleBrowserPolicyToggle(
+                    SelfControlManager.getBrowserSafeSearchKey(),
+                    getString(R.string.self_control_browser_safesearch_title),
+                    false);
               }
-              if (checked[3]) {
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getBrowserIncognitoKey(), true);
+              // 3. Incognito
+              if (desired[3] != incognitoActive) {
+                handleBrowserPolicyToggle(
+                    SelfControlManager.getBrowserIncognitoKey(),
+                    getString(R.string.self_control_browser_incognito_title),
+                    desired[3]);
               }
-              if (checked[4]) {
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getSmartWebViewEnforcementKey(), true);
+              // 4. Smart WebView
+              if (desired[4] != webViewActive) {
+                handleBrowserPolicyToggle(
+                    SelfControlManager.getSmartWebViewEnforcementKey(),
+                    getString(R.string.self_control_smart_webview_title),
+                    desired[4]);
               }
-              if (checked[5]) {
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getBrowserLockHistoryKey(), true);
+              // 5. History Lock
+              if (desired[5] != historyActive) {
+                handleBrowserPolicyToggle(
+                    SelfControlManager.getBrowserLockHistoryKey(),
+                    getString(R.string.self_control_browser_history_title),
+                    desired[5]);
               }
-              if (checked[6]) {
+              // 6. VPN Guard
+              if (desired[6] && !vpnActive) {
                 SelfControlManager.requestSetVpnGuard(
                     activity, SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL, null);
+              } else if (!desired[6] && vpnActive) {
+                SelfControlManager.requestSetVpnGuard(
+                    activity, SelfControlManager.VPN_GUARD_MODE_OFF, null);
               }
               Toast.makeText(
                       activity,
-                      "Applied selected protection preset layers!",
+                      "Protection preset updated!",
                       Toast.LENGTH_SHORT)
                   .show();
               refreshAllUi();
@@ -3464,24 +3897,42 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean isEnabled = SelfControlManager.isBlockUnmanagedBrowsersEnabled(activity);
     Set<String> allowedEx = SelfControlManager.getAllowedUnmanagedBrowsers(activity);
 
-    String[] options = {
-      (isEnabled ? "☑ " : "☐ ") + "Enable Auto-Block Unmanaged Browsers",
-      "🌐 Allowed Browser Exceptions (" + allowedEx.size() + " browser(s) whitelisted)"
-    };
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_block_unmanaged_browsers_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                handleBlockUnmanagedBrowsersToggle(!isEnabled);
-              } else if (which == 1) {
-                showAllowedUnmanagedBrowsersDialog();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Auto-Block Unmanaged & Proxy Browsers",
+            "Suspends browsers that do not respect Android enterprise URL/SafeSearch policies.",
+            isEnabled,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBlockUnmanagedBrowsersToggle(newVal);
+            }));
+
+    android.widget.Button exBtn = new android.widget.Button(activity);
+    exBtn.setAllCaps(false);
+    exBtn.setText("🌐 Allowed Browser Exceptions (" + allowedEx.size() + " whitelisted)…");
+    exBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showAllowedUnmanagedBrowsersDialog();
+        });
+    root.addView(exBtn);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle(R.string.self_control_block_unmanaged_browsers_title)
+            .setView(root)
+            .setPositiveButton("Done", null)
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void handleBuiltinAdultPackToggle(boolean enable) {
@@ -3512,49 +3963,73 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(activity);
     boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(activity);
 
-    String[] options = {
-      (serviceActive ? "✅ " : "⚠️ ")
-          + "Screen Accessibility Service ("
-          + (serviceActive ? "Active — Tap to open Settings" : "Off — Tap to Enable")
-          + ")",
-      (locked ? "☑ " : "☐ ") + "Lock Accessibility Service in Android Settings",
-      (hasAutoReEnable ? "✅ " : "⚡ ")
-          + "Silent Auto-Re-Enable ("
-          + (hasAutoReEnable
-              ? "WRITE_SECURE_SETTINGS Granted"
-              : "Tap for 1-line ADB command")
-          + ")"
-    };
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Accessibility Guard & Anti-Tamper Lock")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                if (!serviceActive
-                    && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
-                  Toast.makeText(
-                          activity,
-                          "Screen Accessibility Guard enabled automatically!",
-                          Toast.LENGTH_SHORT)
-                      .show();
-                  refreshAllUi();
-                  return;
-                }
-                try {
-                  startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                } catch (Exception e) {
-                  Log.w(TAG, "Failed opening accessibility settings activity", e);
-                }
-              } else if (which == 1) {
-                handleLockAccessibilityToggle(!locked);
-              } else if (which == 2) {
-                showWriteSecureSettingsDialog();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    android.widget.Button serviceBtn = new android.widget.Button(activity);
+    serviceBtn.setAllCaps(false);
+    serviceBtn.setText(
+        (serviceActive ? "✅ " : "⚠️ ")
+            + "Screen Accessibility Service: "
+            + (serviceActive ? "ACTIVE (Tap to open Settings)" : "OFF (Tap to Enable)"));
+    serviceBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          if (!serviceActive
+              && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
+            Toast.makeText(
+                    activity,
+                    "Screen Accessibility Guard enabled automatically!",
+                    Toast.LENGTH_SHORT)
+                .show();
+            refreshAllUi();
+            return;
+          }
+          try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+          } catch (Exception e) {
+            Log.w(TAG, "Failed opening accessibility settings activity", e);
+          }
+        });
+    root.addView(serviceBtn);
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Lock Accessibility Service in Android Settings",
+            "Prevents opening CoreDPC's Accessibility toggle page inside Android Settings to turn it off.",
+            locked,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleLockAccessibilityToggle(newVal);
+            }));
+
+    android.widget.Button adbBtn = new android.widget.Button(activity);
+    adbBtn.setAllCaps(false);
+    adbBtn.setText(
+        (hasAutoReEnable ? "✅ " : "⚡ ")
+            + "Silent Auto-Re-Enable ("
+            + (hasAutoReEnable ? "WRITE_SECURE_SETTINGS Granted" : "Tap for 1-line ADB command")
+            + ")");
+    adbBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showWriteSecureSettingsDialog();
+        });
+    root.addView(adbBtn);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("Accessibility Guard & Anti-Tamper Lock")
+            .setView(root)
+            .setPositiveButton("Done", null)
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showBlockedKeywordsDialog() {
@@ -3676,10 +4151,44 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       "Accessibility",
       "Developer options",
       "Reset options",
+      "Factory reset",
+      "Date & time",
       "Private DNS",
       "VPN",
       "Proxy",
-      "IP settings"
+      "IP settings",
+      "Tethering",
+      "Hotspot",
+      "Default apps",
+      "Opening links",
+      "Usage access",
+      "Special app access",
+      "Install unknown apps",
+      "Multiple users",
+      "Dual apps",
+      "Battery optimization"
+    };
+    String[] displayLabels = {
+      "Device admin apps (Security > Device admin apps)",
+      "Accessibility (Settings > Accessibility)",
+      "Developer options (System > Developer options)",
+      "Reset options (System > Reset options)",
+      "Factory reset (Erase all data / Factory reset)",
+      "Date & time (System > Date & time)",
+      "Private DNS (Network > Private DNS)",
+      "VPN (Network > VPN)",
+      "Proxy (Wi-Fi sub-setting > Proxy)",
+      "IP settings (Wi-Fi sub-setting > IP settings)",
+      "Tethering (Network > Hotspot & tethering)",
+      "Hotspot (Wi-Fi hotspot sub-setting)",
+      "Default apps (Apps > Default apps)",
+      "Opening links (Apps > Default apps > Opening links)",
+      "Usage access (Special app access > Usage access)",
+      "Special app access (Apps > Special app access)",
+      "Install unknown apps (Special app access > Install unknown apps)",
+      "Multiple users (System > Multiple users)",
+      "Dual apps (Xiaomi/Samsung Dual Messenger / Clone Apps)",
+      "Battery optimization (App battery usage / Unrestricted)"
     };
     Set<String> currentLower = new HashSet<>(SelfControlManager.getBlockedSettingsSections(activity));
     boolean[] checked = new boolean[commonSections.length];
@@ -3690,7 +4199,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_settings_sections_title)
         .setMultiChoiceItems(
-            commonSections,
+            displayLabels,
             checked,
             (dialog, which, isChecked) -> {
               String key = commonSections[which].toLowerCase(Locale.ROOT);
@@ -3705,9 +4214,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             (dialog, which) ->
                 requestUpdateBlockedSettingsSections(TextUtils.join(", ", currentLower)))
         .setNeutralButton(
-            "Custom Text…",
-            (dialog, which) -> showCustomBlockedSettingsSectionsPrompt())
+            "📖 OEM & Custom Guide…",
+            (dialog, which) -> showSettingsSectionsOemGuideDialog())
         .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showSettingsSectionsOemGuideDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("Settings Section Blocker: OEM & Sub-Settings Guide")
+        .setMessage(
+            "How This Works:\n"
+                + "• CoreDPC's Accessibility Guard inspects the active screen inside the Android Settings app (and sub-dialogs) and immediately navigates back if a blocked section title is opened.\n\n"
+                + "Hardware Policy vs Screen Title Matching:\n"
+                + "• Wherever possible, ALWAYS enable the hardware Device Owner restrictions in 'System & Hardware Restrictions' above (e.g., Block Factory Reset, Block Safe Mode, Block Developer Options, Block Network Reset, Block Tethering). Hardware policies work at the Android OS kernel level across ALL OEMs and languages.\n"
+                + "• Use this section blocker for sub-settings that Android does not expose a hardware restriction for (such as 'Private DNS' on Android 9, 'Proxy', 'IP settings', 'Special app access', or 'Dual apps').\n\n"
+                + "OEM-Specific Names:\n"
+                + "• Google Pixel / Motorola / Stock AOSP: Standard names above match 100%.\n"
+                + "• Samsung OneUI: Uses 'General management' -> 'Reset', 'Dual Messenger', 'Device admin apps'.\n"
+                + "• Xiaomi MIUI / HyperOS: Uses 'Additional settings' -> 'Developer options', 'Dual apps', 'Second space', 'Connection & sharing'.\n"
+                + "• OnePlus / Oppo ColorOS / Realme: Uses 'App cloner', 'System settings', 'Users & accounts'.\n"
+                + "• Non-English Phone Language: Tap 'Custom Text…' below to add the exact title in your phone's display language.")
+        .setPositiveButton("Add Custom Section Title…", (d, w) -> showCustomBlockedSettingsSectionsPrompt())
+        .setNeutralButton("Back to Checklist", (d, w) -> showBlockedSettingsSectionsDialog())
+        .setNegativeButton(android.R.string.ok, null)
         .show();
   }
 
@@ -3857,6 +4391,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     boolean isEnabled = SelfControlManager.isBuiltinAdultPackEnabled(activity);
+    boolean domainsAsKeywords = SelfControlManager.isBuiltinPackDomainsAsKeywordsEnabled(activity);
     int enabledSubPacks = 0;
     if (SelfControlManager.isPackSubAdultDomainsEnabled(activity)) enabledSubPacks++;
     if (SelfControlManager.isPackSubPerformersEnabled(activity)) enabledSubPacks++;
@@ -3864,28 +4399,106 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (SelfControlManager.isPackSubAiNsfwEnabled(activity)) enabledSubPacks++;
     if (SelfControlManager.isPackSubAnonViewersEnabled(activity)) enabledSubPacks++;
     Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(activity);
+    List<String> customUrls = SelfControlManager.getBrowserUrlBlocklist(activity);
 
-    String[] options = {
-      (isEnabled ? "☑ " : "☐ ") + "Enable Built-in Content Filter Pack",
-      "⚙️ Customize Categories (" + enabledSubPacks + " / 5 active sub-packs)",
-      "🛡️ Domain Exceptions (" + ex.size() + " domains whitelisted)"
-    };
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_builtin_pack_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                handleBuiltinAdultPackToggle(!isEnabled);
-              } else if (which == 1) {
-                showCustomizeBuiltinPackDialog();
-              } else if (which == 2) {
-                showBuiltinPackExceptionsDialog();
+    TextView desc = new TextView(activity);
+    desc.setTextSize(13f);
+    desc.setTextColor(0xFF455A64);
+    desc.setPadding(0, 0, 0, pad / 2);
+    desc.setText(
+        "Combines 22,300+ built-in adult domains, performer names, explicit search phrases, web proxies, AI-NSFW tools, and anonymous viewers into a single high-speed filter.");
+    root.addView(desc);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Enable 22,300+ Adult Keyword & Domain Filter",
+            "Master switch for the built-in adult & threat filter pack.",
+            isEnabled,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBuiltinAdultPackToggle(newVal);
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Block Built-in Domains as On-Screen Keywords Too",
+            "ON: Domain stems are blocked both when visited in browsers AND when typed/searched on screen across apps.\nOFF: Domains are only blocked when visited as URLs; performer & search phrases remain blocked as keywords.",
+            domainsAsKeywords,
+            newVal -> {
+              if (!newVal && SelfControlManager.getDelayMinutes(activity) > 0) {
+                Toast.makeText(
+                        activity,
+                        "Switching to URL-Only mode (domains will still be blocked when visited).",
+                        Toast.LENGTH_SHORT)
+                    .show();
               }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+              SelfControlManager.setBuiltinPackDomainsAsKeywordsDirect(activity, newVal);
+              refreshAllUi();
+            }));
+
+    android.widget.Button catBtn = new android.widget.Button(activity);
+    catBtn.setAllCaps(false);
+    catBtn.setText("⚙️ Customize Filter Categories (" + enabledSubPacks + " / 5 active)…");
+    catBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showCustomizeBuiltinPackDialog();
+        });
+    root.addView(catBtn);
+
+    android.widget.Button urlBtn = new android.widget.Button(activity);
+    urlBtn.setAllCaps(false);
+    urlBtn.setText("🚫 Custom Website URL Blocklist (" + customUrls.size() + " custom domains)…");
+    urlBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showUrlBlocklistDialog();
+        });
+    root.addView(urlBtn);
+
+    android.widget.Button exBtn = new android.widget.Button(activity);
+    exBtn.setAllCaps(false);
+    exBtn.setText("✅ Allowed Exceptions / Global Whitelist (" + ex.size() + " items)…");
+    exBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBuiltinPackExceptionsDialog();
+        });
+    root.addView(exBtn);
+
+    android.widget.Button safeAppsBtn = new android.widget.Button(activity);
+    safeAppsBtn.setAllCaps(false);
+    safeAppsBtn.setText(
+        "🛡️ Exempt Safe / Study Apps from Screen Scanner ("
+            + SelfControlManager.getKeywordExemptPackages(activity).size()
+            + " apps)…");
+    safeAppsBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showKeywordExemptAppsPicker();
+        });
+    root.addView(safeAppsBtn);
+
+    scroll.addView(root);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🔞 Built-in Adult Keyword & Domain Filter")
+            .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showInAppWebViewShieldDialog() {
@@ -3897,39 +4510,75 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(activity);
     Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(activity);
 
-    String[] options = {
-      (smartInject ? "☑ " : "☐ ")
-          + "Smart WebView Policy Filter (Enforce URL Blocklist & SafeSearch in all apps)",
-      (blockInApp ? "☑ " : "☐ ")
-          + "Strict Runtime WebView Exit Shield (Close embedded mini-browsers)",
-      "📱 Target Specific Apps for Strict Exit ("
-          + (targeted.isEmpty()
-              ? "All unmanaged apps"
-              : targeted.size() + " specific apps targeted")
-          + ")"
-    };
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
 
-    new AlertDialog.Builder(activity)
-        .setTitle("In-App WebView Protection")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getSmartWebViewEnforcementKey(),
-                    getString(R.string.self_control_smart_webview_title),
-                    !smartInject);
-              } else if (which == 1) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getBlockInAppBrowsersKey(),
-                    getString(R.string.self_control_block_in_app_browsers_title),
-                    !blockInApp);
-              } else if (which == 2) {
-                showBlockedInAppWebViewAppsPicker();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    TextView desc = new TextView(activity);
+    desc.setTextSize(13f);
+    desc.setTextColor(0xFF455A64);
+    desc.setPadding(0, 0, 0, pad / 2);
+    desc.setText(
+        "Many apps (like Gmail, Telegram, X, or Reddit) open web links inside their own built-in mini-browser (WebView) instead of your main browser. Choose how CoreDPC should handle them:");
+    root.addView(desc);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "1. Filter In-App Mini-Browsers (Recommended)",
+            "Keeps in-app mini-browsers working normally, while automatically enforcing your Website URL Blocklist, SafeSearch, and YouTube Restricted Mode inside them.",
+            smartInject,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBrowserPolicyToggle(
+                  SelfControlManager.getSmartWebViewEnforcementKey(),
+                  getString(R.string.self_control_smart_webview_title),
+                  newVal);
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "2. Close In-App Mini-Browsers Completely",
+            "Whenever an app tries to open an embedded mini-browser window, CoreDPC immediately backs out of it so you can only browse in your main browser.",
+            blockInApp,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleBrowserPolicyToggle(
+                  SelfControlManager.getBlockInAppBrowsersKey(),
+                  getString(R.string.self_control_block_in_app_browsers_title),
+                  newVal);
+            }));
+
+    android.widget.Button targetBtn = new android.widget.Button(activity);
+    targetBtn.setAllCaps(false);
+    targetBtn.setText(
+        "📱 Choose Which Apps Close Mini-Browsers ("
+            + (targeted.isEmpty()
+                ? "Currently: All Unmanaged Apps"
+                : "Currently: " + targeted.size() + " Selected Apps")
+            + ")…");
+    targetBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBlockedInAppWebViewAppsPicker();
+        });
+    root.addView(targetBtn);
+
+    scroll.addView(root);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("In-App Mini-Browser Protection (WebViews)")
+            .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showBlockActionFeedbackAndAuditLogDialog() {
@@ -4046,13 +4695,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     final EditText input = new EditText(activity);
-    input.setHint("e.g. example.com, specific keyword");
+    input.setHint("e.g. example.com, medical term, false-positive word");
     input.setText(SelfControlManager.getBuiltinPackExceptionsRaw(activity));
 
     new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_pack_exceptions_title)
+        .setTitle("✅ Allowed Exceptions (Global Whitelist)")
         .setMessage(
-            "Enter any domain or keyword from the built-in pack that you want to whitelist/allow (comma-separated). Adding new exceptions requires your cooldown delay:")
+            "How Allowed Exceptions Work:\n"
+                + "• Any domain or keyword entered here is whitelisted across BOTH the Built-in 22,300+ Filter Pack AND the On-Screen Keyword / URL Scanner (preventing false positives).\n"
+                + "• Note: If a domain is also blocked by an external DNS provider (like CleanBrowsing), DNS-level blocks are controlled by the DNS server itself.\n"
+                + "• Adding new exceptions requires waiting out your cooldown delay:")
         .setView(input)
         .setPositiveButton(
             android.R.string.ok,
@@ -4074,7 +4726,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
               if ((isTightening && instantAllowed) || delayMin == 0) {
                 SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
-                Toast.makeText(activity, "Built-in pack exceptions updated", Toast.LENGTH_SHORT)
+                Toast.makeText(activity, "Allowed exceptions updated", Toast.LENGTH_SHORT)
                     .show();
               } else {
                 SelfControlManager.queuePendingChange(
@@ -4141,7 +4793,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
 
     new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_keyword_exempt_apps_title)
+        .setTitle("✅ Exempt Safe / Study Apps from Screen Scanner")
         .setMultiChoiceItems(
             labels,
             checked,
@@ -4152,36 +4804,57 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 currentExempt.remove(allPkgs.get(which));
               }
             })
+        .setNeutralButton(
+            "✨ Auto-Add Safe Study Apps",
+            (dialog, which) -> {
+              Set<String> recommended =
+                  SelfControlManager.getRecommendedSafeProductivityApps(activity);
+              if (recommended.isEmpty()) {
+                Toast.makeText(
+                        activity,
+                        "No additional productivity/study apps (Docs, Drive, Keep, Notion, etc.) detected on device.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              currentExempt.addAll(recommended);
+              saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt);
+            })
         .setPositiveButton(
             android.R.string.ok,
-            (dialog, which) -> {
-              boolean isTightening = originalExempt.containsAll(currentExempt);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
-              String raw = TextUtils.join(",", currentExempt);
-
-              if ((isTightening && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setKeywordExemptPackagesDirect(activity, currentExempt);
-                Toast.makeText(activity, "Trusted app exemptions updated", Toast.LENGTH_SHORT)
-                    .show();
-              } else {
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
-                    SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
-                    "",
-                    raw,
-                    getString(R.string.self_control_pending_keyword_exempt));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
+            (dialog, which) ->
+                saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt))
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private void saveOrQueueKeywordExemptApps(
+      Activity activity, Set<String> originalExempt, Set<String> currentExempt) {
+    boolean isTightening = originalExempt.containsAll(currentExempt);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
+    String raw = TextUtils.join(",", currentExempt);
+
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setKeywordExemptPackagesDirect(activity, currentExempt);
+      Toast.makeText(
+              activity,
+              "Safe app exemptions updated (" + currentExempt.size() + " apps)",
+              Toast.LENGTH_SHORT)
+          .show();
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+          SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+          "",
+          raw,
+          getString(R.string.self_control_pending_keyword_exempt));
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+    refreshAllUi();
   }
 
   private void showBlockedInAppWebViewAppsPicker() {
@@ -4253,7 +4926,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setNeutralButton(
             R.string.self_control_blocked_in_app_webview_apps_clear_all,
             (dialog, which) -> {
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
               int delayMin =
                   SelfControlManager.getEffectiveDelayMinutesForAction(
                       activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
@@ -4287,6 +4959,193 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    Set<String> currentCompanions =
+        new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    TextView desc = new TextView(activity);
+    desc.setTextSize(13f);
+    desc.setTextColor(0xFF455A64);
+    desc.setPadding(0, 0, 0, pad / 2);
+    desc.setText(
+        "Protect specific apps (like companion blockers, accountability apps, or tools you never want tampered with). Tap any protected app below to choose which exact protections apply to it:");
+    root.addView(desc);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    if (currentCompanions.isEmpty()) {
+      TextView emptyTv = new TextView(activity);
+      emptyTv.setText("No apps are currently protected in Guardian Mode.\nTap '➕ Add or Remove Protected Apps…' below to select apps.");
+      emptyTv.setTextSize(14f);
+      emptyTv.setPadding(0, 12, 0, 20);
+      root.addView(emptyTv);
+    } else {
+      List<String> sorted = new ArrayList<>(currentCompanions);
+      Collections.sort(
+          sorted,
+          (a, b) ->
+              SelfControlManager.getAppLabel(activity, a)
+                  .compareToIgnoreCase(SelfControlManager.getAppLabel(activity, b)));
+      for (String pkg : sorted) {
+        String label = SelfControlManager.getAppLabel(activity, pkg);
+        int mask = SelfControlManager.getGuardianAppOptionsMask(activity, pkg);
+        List<String> activeProt = new ArrayList<>();
+        if ((mask & SelfControlManager.GUARDIAN_OPT_UNINSTALL) != 0) activeProt.add("No-Uninstall");
+        if ((mask & SelfControlManager.GUARDIAN_OPT_APP_INFO) != 0) activeProt.add("No-ForceStop");
+        if ((mask & SelfControlManager.GUARDIAN_OPT_PERMISSIONS) != 0) activeProt.add("Lock-Perms");
+        if ((mask & SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG) != 0) activeProt.add("A11y-Watchdog");
+        String summary =
+            activeProt.isEmpty() ? "No protections checked" : TextUtils.join(" • ", activeProt);
+
+        android.widget.Button appBtn = new android.widget.Button(activity);
+        appBtn.setAllCaps(false);
+        appBtn.setText("🛡️ " + label + "\n(" + summary + " — Tap to Customize)");
+        appBtn.setOnClickListener(
+            v -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showPerAppGuardianOptionsDialog(pkg);
+            });
+        root.addView(appBtn);
+      }
+    }
+
+    android.widget.Button addRemoveBtn = new android.widget.Button(activity);
+    addRemoveBtn.setAllCaps(false);
+    addRemoveBtn.setText("➕ Add or Remove Protected Apps…");
+    addRemoveBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showAddRemoveProtectedAppsDialog();
+        });
+    root.addView(addRemoveBtn);
+
+    android.widget.Button oemBtn = new android.widget.Button(activity);
+    oemBtn.setAllCaps(false);
+    oemBtn.setText("⚡ Open OEM Autostart & Battery Manager");
+    oemBtn.setOnClickListener(
+        v -> {
+          try {
+            startActivity(SelfControlManager.getOemAutostartIntent(activity));
+          } catch (Exception e) {
+            Toast.makeText(activity, "Unable to launch OEM manager", Toast.LENGTH_SHORT).show();
+          }
+        });
+    root.addView(oemBtn);
+
+    scroll.addView(root);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🛡️ Protected Apps (Guardian Mode)")
+            .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showPerAppGuardianOptionsDialog(String pkg) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String label = SelfControlManager.getAppLabel(activity, pkg);
+    final int originalMask = SelfControlManager.getGuardianAppOptionsMask(activity, pkg);
+    final int[] mask = {originalMask};
+
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "1. Block Uninstall (OS Hardware Lock)",
+            "Uses DevicePolicyManager.setUninstallBlocked so the app cannot be uninstalled from the launcher, Play Store, or Settings.",
+            (mask[0] & SelfControlManager.GUARDIAN_OPT_UNINSTALL) != 0,
+            newVal -> {
+              if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_UNINSTALL;
+              else mask[0] &= ~SelfControlManager.GUARDIAN_OPT_UNINSTALL;
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "2. Block Force Stop & Clear Storage (Lock App Info)",
+            "Prevents opening this app's App Info screen in Android Settings so it cannot be Force Stopped or have its data cleared.",
+            (mask[0] & SelfControlManager.GUARDIAN_OPT_APP_INFO) != 0,
+            newVal -> {
+              if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_APP_INFO;
+              else mask[0] &= ~SelfControlManager.GUARDIAN_OPT_APP_INFO;
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "3. Lock Special Permissions & Battery Optimization",
+            "Auto-grants runtime permissions and blocks revoking Usage Access, Display Over Other Apps, or Battery Unrestricted mode.",
+            (mask[0] & SelfControlManager.GUARDIAN_OPT_PERMISSIONS) != 0,
+            newVal -> {
+              if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_PERMISSIONS;
+              else mask[0] &= ~SelfControlManager.GUARDIAN_OPT_PERMISSIONS;
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "4. Accessibility Service Watchdog",
+            "Blocks disabling this app's Accessibility Service in Settings (and auto-re-enables it if WRITE_SECURE_SETTINGS is granted).",
+            (mask[0] & SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG) != 0,
+            newVal -> {
+              if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
+              else mask[0] &= ~SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
+            }));
+
+    scroll.addView(root);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("🛡️ Protections for " + label)
+        .setView(scroll)
+        .setPositiveButton(
+            "Save",
+            (d, w) -> {
+              boolean anyRemoved = (originalMask & ~mask[0]) != 0;
+              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              if (anyRemoved && delayMin > 0) {
+                Toast.makeText(
+                        activity,
+                        "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
+                        Toast.LENGTH_LONG)
+                    .show();
+                mask[0] |= originalMask;
+              }
+              SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
+              Toast.makeText(
+                      activity,
+                      "Updated protections for " + label,
+                      Toast.LENGTH_SHORT)
+                  .show();
+              refreshAllUi();
+              showProtectedCompanionsPicker();
+            })
+        .setNegativeButton(
+            "Back",
+            (d, w) -> showProtectedCompanionsPicker())
+        .show();
+  }
+
+  private void showAddRemoveProtectedAppsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
     List<String> rawPkgs = getLauncherPackageList(activity);
     List<String> allPkgs = new ArrayList<>();
     String myPkg = activity.getPackageName();
@@ -4307,29 +5166,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String label = SelfControlManager.getAppLabel(activity, pkg);
       boolean isProt = currentCompanions.contains(pkg);
       checked[i] = isProt;
-      if (isProt) {
-        boolean hasUsage = SelfControlManager.hasUsageStatsPermission(activity, pkg);
-        boolean hasA11y = SelfControlManager.isAccessibilityServiceEnabled(activity, pkg);
-        boolean hasOverlay = SelfControlManager.hasOverlayPermission(activity, pkg);
-        boolean hasBatt = SelfControlManager.isIgnoringBatteryOptimizations(activity, pkg);
-        labels[i] =
-            label
-                + " ["
-                + (hasUsage ? "Usage✓" : "Usage✗")
-                + " | "
-                + (hasA11y ? "A11y✓" : "A11y-")
-                + " | "
-                + (hasOverlay ? "Overlay✓" : "Overlay-")
-                + " | "
-                + (hasBatt ? "Batt✓" : "Batt-")
-                + "]";
-      } else {
-        labels[i] = label + " (" + pkg + ")";
-      }
+      labels[i] = label + " (" + pkg + ")";
     }
 
     new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_companion_guardian_title)
+        .setTitle("Select Protected Apps (Guardian Mode)")
         .setMultiChoiceItems(
             labels,
             checked,
@@ -4338,17 +5179,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 currentCompanions.add(allPkgs.get(which));
               } else {
                 currentCompanions.remove(allPkgs.get(which));
-              }
-            })
-        .setNeutralButton(
-            "⚡ OEM Autostart & Battery",
-            (dialog, which) -> {
-              try {
-                startActivity(SelfControlManager.getOemAutostartIntent(activity));
-              } catch (Exception e) {
-                Toast.makeText(
-                        activity, "Unable to launch OEM manager", Toast.LENGTH_SHORT)
-                    .show();
               }
             })
         .setPositiveButton(
@@ -4361,50 +5191,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
               String raw = TextUtils.join(",", currentCompanions);
 
-              Runnable checkMissingUsageAction =
-                  () -> {
-                    List<String> missingItems = new ArrayList<>();
-                    for (String cp : currentCompanions) {
-                      String appLabel = SelfControlManager.getAppLabel(activity, cp);
-                      if (!SelfControlManager.hasUsageStatsPermission(activity, cp)) {
-                        missingItems.add(appLabel + " (Missing Usage Access)");
-                      }
-                      if (!SelfControlManager.hasOverlayPermission(activity, cp)) {
-                        missingItems.add(appLabel + " (Missing Overlay / Appear on top)");
-                      }
-                    }
-                    if (!missingItems.isEmpty()) {
-                      new AlertDialog.Builder(activity)
-                          .setTitle("Grant Companion Permissions")
-                          .setMessage(
-                              "The following companion blocker permissions are not yet enabled in Android Settings:\n\n• "
-                                  + TextUtils.join("\n• ", missingItems)
-                                  + "\n\nWithout these, blockers cannot detect apps or show block overlays. Once granted, Anti-Tamper will harden Settings to prevent tampering.")
-                          .setPositiveButton(
-                              "Open Usage Access Settings",
-                              (d, w) -> {
-                                try {
-                                  startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                                } catch (Exception e) {
-                                  Toast.makeText(
-                                          activity, "Unable to open Settings", Toast.LENGTH_SHORT)
-                                      .show();
-                                }
-                              })
-                          .setNegativeButton(android.R.string.ok, null)
-                          .show();
-                    }
-                  };
-
               if ((!isRelaxing && instantAllowed) || delayMin == 0) {
                 SelfControlManager.setProtectedCompanionAppsDirect(activity, currentCompanions);
                 Toast.makeText(
                         activity,
-                        "Companion blocker protection updated",
+                        "Protected apps updated (" + currentCompanions.size() + " apps)",
                         Toast.LENGTH_SHORT)
                     .show();
                 refreshAllUi();
-                checkMissingUsageAction.run();
+                showProtectedCompanionsPicker();
               } else {
                 confirmAndQueuePendingChange(
                     SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
@@ -4413,7 +5208,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     getString(R.string.self_control_pending_companion_guardian));
               }
             })
-        .setNegativeButton(android.R.string.cancel, null)
+        .setNegativeButton(
+            android.R.string.cancel,
+            (d, w) -> showProtectedCompanionsPicker())
         .show();
   }
 

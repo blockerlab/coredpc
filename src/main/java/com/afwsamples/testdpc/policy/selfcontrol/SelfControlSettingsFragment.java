@@ -48,7 +48,9 @@ import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
 import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
 import com.afwsamples.testdpc.transferownership.PickTransferComponentFragment;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
@@ -67,7 +69,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private static final int REQUEST_CODE_EXPORT_STANDALONE_BACKUP = 9103;
 
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
-  private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {5, 15, 30, 45, 60, 120, 240};
+  private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {0, 5, 15, 30, 45, 60, 120, 240};
 
   private static final String[] BASELINE_POLICY_KEYS = {
     SelfControlManager.BASELINE_POLICY_ADULT_PACK,
@@ -269,9 +271,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     statusCategory.addPreference(mManagementStatusPreference);
 
-    // 2. Ratchet & Baseline Vault Rules (Cooldown Delay itself lives at the top of Policies)
+    // 2. Ratchet & Core Red-Line Vault Rules (Cooldown Delay itself lives at the top of Policies)
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle("⏱️ Ratchet & Baseline Vault Rules");
+    delayCategory.setTitle("⏱️ Ratchet & Core Red-Line Delay Rules");
     screen.addPreference(delayCategory);
 
     mInstantTighteningPreference =
@@ -292,22 +294,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     delayCategory.addPreference(mInstantTighteningPreference);
 
-    mLeasePreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lease_title, R.string.self_control_lease_info));
-    mLeasePreference.setTitle(R.string.self_control_lease_title);
-    mLeasePreference.setKey("lease");
-    mLeasePreference.setOnPreferenceClickListener(
-        pref -> {
-          showLeaseSelectionDialog();
-          return true;
-        });
-    delayCategory.addPreference(mLeasePreference);
-
     mBaselineFloorPreference =
         new InfoPreference(
             prefContext,
@@ -316,31 +302,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_baseline_floor_title,
                     R.string.self_control_baseline_floor_info));
-    mBaselineFloorPreference.setTitle(R.string.self_control_baseline_floor_title);
+    mBaselineFloorPreference.setTitle("🛡️ Core Red-Line Vault (Minimum Delay Floor)");
     mBaselineFloorPreference.setKey("baseline_floor");
     mBaselineFloorPreference.setOnPreferenceClickListener(
         pref -> {
-          showBaselineFloorDialog();
+          showCoreRedLineVaultHubDialog();
           return true;
         });
     delayCategory.addPreference(mBaselineFloorPreference);
-
-    mBaselinePoliciesPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_baseline_policies_title,
-                    R.string.self_control_baseline_policies_info));
-    mBaselinePoliciesPreference.setTitle(R.string.self_control_baseline_policies_title);
-    mBaselinePoliciesPreference.setKey("baseline_policies");
-    mBaselinePoliciesPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBaselinePoliciesDialog();
-          return true;
-        });
-    delayCategory.addPreference(mBaselinePoliciesPreference);
 
     // 3. Configuration Backup, Export & Import
     PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
@@ -385,54 +354,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     adminCategory.addPreference(mPartnerPasscodePreference);
 
-    if (Util.isDeviceOwner(prefContext) && Util.SDK_INT >= VERSION_CODES.P) {
-      mTransferOwnershipPreference =
-          new InfoPreference(
-              prefContext,
-              false,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_transfer_ownership_title,
-                      R.string.self_control_transfer_ownership_info));
-      mTransferOwnershipPreference.setTitle(R.string.self_control_transfer_ownership_title);
-      mTransferOwnershipPreference.setKey("transfer_ownership");
-      mTransferOwnershipPreference.setSummary(R.string.self_control_transfer_ownership_summary);
-      mTransferOwnershipPreference.setOnPreferenceClickListener(
-          pref -> {
-            getFragmentManager()
-                .beginTransaction()
-                .addToBackStack(PickTransferComponentFragment.class.getName())
-                .replace(R.id.container, new PickTransferComponentFragment())
-                .commit();
-            return true;
-          });
-      adminCategory.addPreference(mTransferOwnershipPreference);
-    }
-
-    boolean hasAdmin =
-        Util.isDeviceOwner(prefContext)
-            || Util.isProfileOwner(prefContext)
-            || (mDpm != null && mDpm.isAdminActive(mAdminComponent));
-    if (hasAdmin) {
-      mRemoveDeviceOwnerPreference =
-          new InfoPreference(
-              prefContext,
-              true,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_remove_do_title, R.string.self_control_remove_do_info));
-      mRemoveDeviceOwnerPreference.setTitle("Revoke Admin Privileges & Unenroll");
-      mRemoveDeviceOwnerPreference.setKey("remove_device_owner");
-      mRemoveDeviceOwnerPreference.setSummary(
-          "Unregister management authority (DO / PO / DA) and reset all policies");
-      mRemoveDeviceOwnerPreference.setOnPreferenceClickListener(
-          pref -> {
-            requestRemoveDeviceOwner();
-            return true;
-          });
-      adminCategory.addPreference(mRemoveDeviceOwnerPreference);
-    }
-
     mEmergencyResetPreference =
         new InfoPreference(
             prefContext,
@@ -441,15 +362,38 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_emergency_reset_title,
                     R.string.self_control_emergency_reset_info));
-    mEmergencyResetPreference.setTitle(R.string.self_control_emergency_reset_title);
+    mEmergencyResetPreference.setTitle("🔄 Reset All Policies or Unenroll Device Owner");
     mEmergencyResetPreference.setKey("emergency_reset");
-    mEmergencyResetPreference.setSummary(R.string.self_control_emergency_reset_summary);
+    mEmergencyResetPreference.setSummary(
+        "Reset all active policies to default (keeping Device Owner), or completely unenroll CoreDPC");
     mEmergencyResetPreference.setOnPreferenceClickListener(
         pref -> {
-          queueBreakGlassEmergencyReset();
+          showResetOrUnenrollHubDialog();
           return true;
         });
     adminCategory.addPreference(mEmergencyResetPreference);
+
+    if (Util.isDeviceOwner(prefContext) && Util.SDK_INT >= VERSION_CODES.P) {
+      mTransferOwnershipPreference =
+          new InfoPreference(
+              prefContext,
+              true,
+              () ->
+                  showInfoDialog(
+                      R.string.self_control_transfer_ownership_title,
+                      R.string.self_control_transfer_ownership_info));
+      mTransferOwnershipPreference.setTitle(
+          "Transfer Device Ownership (Advanced — DPC Apps Only)");
+      mTransferOwnershipPreference.setKey("transfer_ownership");
+      mTransferOwnershipPreference.setSummary(
+          "Migrate Device Owner authority to another dedicated DPC app (system & non-DPC apps are blocked)");
+      mTransferOwnershipPreference.setOnPreferenceClickListener(
+          pref -> {
+            showSafeTransferOwnershipPrompt();
+            return true;
+          });
+      adminCategory.addPreference(mTransferOwnershipPreference);
+    }
 
     // 5. High-Risk Enterprise Restrictions
     PreferenceCategory dangerCategory = new PreferenceCategory(prefContext);
@@ -605,22 +549,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       mInstantTighteningPreference.setChecked(
           SelfControlManager.isInstantTighteningAllowed(context));
     }
-    if (mLeasePreference != null) {
-      int leaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
-      mLeasePreference.setSummary(
-          leaseMin == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : getString(R.string.self_control_lease_minutes_format, leaseMin));
-    }
     if (mBaselineFloorPreference != null) {
       int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
-      mBaselineFloorPreference.setSummary(
-          getString(R.string.self_control_baseline_floor_summary, floorMin));
-    }
-    if (mBaselinePoliciesPreference != null) {
       Set<String> policies = SelfControlManager.getBaselinePolicies(context);
-      mBaselinePoliciesPreference.setSummary(
-          getString(R.string.self_control_baseline_policies_summary, policies.size()));
+      if (floorMin <= 0 || policies.isEmpty()) {
+        mBaselineFloorPreference.setSummary(
+            "Off — All policies use your standard Cooldown Delay");
+      } else {
+        mBaselineFloorPreference.setSummary(
+            "Minimum "
+                + formatMinutesLabel(floorMin)
+                + " delay enforced on "
+                + policies.size()
+                + " core red-line protections (even when standard delay is 0m)");
+      }
     }
     if (mPartnerPasscodePreference != null) {
       mPartnerPasscodePreference.setSummary(
@@ -871,6 +813,137 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     refreshUi();
   }
 
+  private void showCoreRedLineVaultHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int floorMin = SelfControlManager.getBaselineFloorMinutes(activity);
+    Set<String> policies = SelfControlManager.getBaselinePolicies(activity);
+    String floorLabel =
+        floorMin <= 0 ? "Off (0 minutes)" : formatMinutesLabel(floorMin);
+
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    android.widget.TextView info = new android.widget.TextView(activity);
+    info.setTextSize(13f);
+    info.setTextColor(0xFF455A64);
+    info.setPadding(0, 0, 0, pad / 2);
+    info.setText(
+        "ℹ️ Why Use the Core Red-Line Vault?\n"
+            + "• Suppose you want a 0-minute or 5-minute everyday delay so you can easily adjust normal apps or settings, BUT you never want to impulsively disable your Adult Filter, DNS, or SafeSearch.\n"
+            + "• Any policy checked in your Core Red-Line Vault will ALWAYS require at least the Vault Minimum Delay Floor to disable — even when your main Cooldown Delay is set to 0 minutes.");
+    root.addView(info);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    android.widget.Button floorBtn = new android.widget.Button(activity);
+    floorBtn.setAllCaps(false);
+    floorBtn.setText("⏱️ Vault Minimum Delay Floor: " + floorLabel + " (Tap to Change)");
+    floorBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBaselineFloorDialog();
+        });
+    root.addView(floorBtn);
+
+    android.widget.Button polBtn = new android.widget.Button(activity);
+    polBtn.setAllCaps(false);
+    polBtn.setText(
+        "🛡️ Choose Core Red-Line Policies ("
+            + policies.size()
+            + " / "
+            + BASELINE_POLICY_KEYS.length
+            + " selected)…");
+    polBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBaselinePoliciesDialog();
+        });
+    root.addView(polBtn);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🛡️ Core Red-Line Vault (Two-Tier Delay)")
+            .setView(root)
+            .setPositiveButton("Done", (d, w) -> refreshUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showResetOrUnenrollHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean hasAdmin =
+        Util.isDeviceOwner(activity)
+            || Util.isProfileOwner(activity)
+            || (mDpm != null && mDpm.isAdminActive(mAdminComponent));
+    long delayMs =
+        Math.min(SelfControlManager.getDelayMillis(activity), TimeUnit.HOURS.toMillis(48));
+    String delayDesc =
+        delayMs == 0
+            ? "Immediate (0m delay)"
+            : ("Requires " + SelfControlManager.formatDuration(delayMs) + " cooldown");
+
+    List<String> items = new ArrayList<>();
+    items.add(
+        "🔄 Reset All Policies to Default (Keep Device Owner Active)\n"
+            + "   Clears all blocks & unsuspends all apps without losing ADB setup ("
+            + delayDesc
+            + ")");
+    if (hasAdmin) {
+      items.add(
+          "🔓 Unenroll & Remove Device Owner Completely\n"
+              + "   Resets all policies AND removes CoreDPC's admin authority so you can uninstall ("
+              + delayDesc
+              + ")");
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Reset Policies or Unenroll CoreDPC")
+        .setItems(
+            items.toArray(new String[0]),
+            (dialog, which) -> {
+              if (which == 0) {
+                queueBreakGlassEmergencyReset();
+              } else if (which == 1) {
+                requestRemoveDeviceOwner();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showSafeTransferOwnershipPrompt() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("⚠️ Important Warning: Transferring Device Ownership")
+        .setMessage(
+            "READ CAREFULLY BEFORE PROCEEDING:\n\n"
+                + "• Android Device Owner can ONLY be transferred to another dedicated Device Policy Controller (DPC) app that explicitly supports Android Enterprise ownership transfer and provides its own unenroll/remove-admin button.\n\n"
+                + "• System apps (like Google Play Services 'com.google.android.gms', Gmail 'com.google.android.gm', Find My Device) and ordinary screen blockers are NOT Device Owner controllers and are automatically filtered out by CoreDPC so you cannot accidentally lock yourself out of your phone.\n\n"
+                + "• Only transfer ownership to a verified DPC app that you know has a 'Remove Device Owner' option.")
+        .setPositiveButton(
+            "Continue to DPC Picker",
+            (d, w) ->
+                getFragmentManager()
+                    .beginTransaction()
+                    .addToBackStack(PickTransferComponentFragment.class.getName())
+                    .replace(R.id.container, new PickTransferComponentFragment())
+                    .commit())
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
   private void showBaselineFloorDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -878,13 +951,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     String[] options = new String[PRESET_BASELINE_FLOOR_MINUTES.length + 1];
     for (int i = 0; i < PRESET_BASELINE_FLOOR_MINUTES.length; i++) {
-      options[i] = formatMinutesLabel(PRESET_BASELINE_FLOOR_MINUTES[i]);
+      int min = PRESET_BASELINE_FLOOR_MINUTES[i];
+      options[i] =
+          min == 0
+              ? "0 minutes (Off — Use standard delay for all policies)"
+              : formatMinutesLabel(min);
     }
     options[PRESET_BASELINE_FLOOR_MINUTES.length] =
         getString(R.string.self_control_delay_custom_option);
 
     new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_baseline_floor_title)
+        .setTitle("Vault Minimum Delay Floor")
         .setItems(
             options,
             (dialog, which) -> {

@@ -182,6 +182,9 @@ public class SelfControlManager {
   private static final String KEY_PACK_SUB_AI_NSFW = "pack_sub_ai_nsfw";
   private static final String KEY_PACK_SUB_ANON_VIEWERS = "pack_sub_anon_viewers";
   private static final String KEY_BUILTIN_PACK_EXCEPTIONS = "builtin_pack_exceptions";
+  private static final String KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS =
+      "builtin_pack_domain_as_keywords";
+  private static final String KEY_URL_BLOCKLIST_AS_KEYWORDS = "url_blocklist_as_keywords";
   private static final String KEY_LOCK_ACCESSIBILITY_IN_SETTINGS = "lock_accessibility_in_settings";
   private static final String KEY_KEYWORD_EXEMPT_PACKAGES = "keyword_exempt_packages";
   private static final String KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES = "blocked_in_app_webview_packages";
@@ -196,8 +199,19 @@ public class SelfControlManager {
   private static final String KEY_PANIC_LOCK_PACKAGES = "panic_lock_packages";
   private static final String KEY_PANIC_CURRENTLY_SUSPENDED = "panic_currently_suspended";
   private static final String KEY_PROTECTED_COMPANION_APPS = "protected_companion_apps";
+  private static final String KEY_GUARDIAN_APP_OPTIONS_JSON = "guardian_app_options_json";
   private static final String KEY_BASELINE_FLOOR_MINUTES = "baseline_floor_minutes";
   private static final String KEY_BASELINE_POLICIES = "baseline_policies";
+
+  public static final int GUARDIAN_OPT_UNINSTALL = 1;
+  public static final int GUARDIAN_OPT_APP_INFO = 2;
+  public static final int GUARDIAN_OPT_PERMISSIONS = 4;
+  public static final int GUARDIAN_OPT_A11Y_WATCHDOG = 8;
+  public static final int GUARDIAN_OPT_ALL =
+      GUARDIAN_OPT_UNINSTALL
+          | GUARDIAN_OPT_APP_INFO
+          | GUARDIAN_OPT_PERMISSIONS
+          | GUARDIAN_OPT_A11Y_WATCHDOG;
 
   public static final int DEFAULT_BASELINE_FLOOR_MINUTES = 15;
   public static final int MAX_DELAY_MINUTES = 2880; // 48 hours maximum safety cap
@@ -1476,6 +1490,23 @@ public class SelfControlManager {
     applyBrowserAndWebViewPolicies(context);
   }
 
+  public static boolean isBuiltinPackDomainsAsKeywordsEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS, true);
+  }
+
+  public static void setBuiltinPackDomainsAsKeywordsDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS, enabled).apply();
+    sLastBuiltinPackConfigSignature = null;
+  }
+
+  public static boolean isUrlBlocklistAsKeywordsEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_URL_BLOCKLIST_AS_KEYWORDS, false);
+  }
+
+  public static void setUrlBlocklistAsKeywordsDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_URL_BLOCKLIST_AS_KEYWORDS, enabled).apply();
+  }
+
   public static String getBuiltinPackConfigSignature(Context context) {
     return isPackSubAdultDomainsEnabled(context)
         + ":"
@@ -1486,6 +1517,8 @@ public class SelfControlManager {
         + isPackSubAiNsfwEnabled(context)
         + ":"
         + isPackSubAnonViewersEnabled(context)
+        + ":"
+        + isBuiltinPackDomainsAsKeywordsEnabled(context)
         + ":"
         + getBuiltinPackExceptionsRaw(context);
   }
@@ -1609,6 +1642,22 @@ public class SelfControlManager {
         appendJsonArrayToSet(sCachedPackJson, "viewer_roots", roots, exceptions);
         appendJsonArrayToSet(sCachedPackJson, "viewer_subs", subdomains, exceptions);
         appendJsonArrayToList(sCachedPackJson, "viewer_substrings", substrings, exceptions);
+      }
+      if (isBuiltinPackDomainsAsKeywordsEnabled(context)) {
+        for (String root : roots) {
+          int dotIdx = root.indexOf('.');
+          if (dotIdx >= 4) {
+            String stem = root.substring(0, dotIdx).toLowerCase(Locale.ROOT);
+            if (!exceptions.contains(stem)
+                && !exceptions.contains(root)
+                && !SYSTEM_BENIGN_KEYWORDS.contains(stem)) {
+              if (kwBuilder.length() > 0) {
+                kwBuilder.append(',');
+              }
+              kwBuilder.append(stem);
+            }
+          }
+        }
       }
     } catch (Exception e) {
       Log.w(TAG, "Failed to load builtin_adult_pack", e);
@@ -1739,10 +1788,49 @@ public class SelfControlManager {
     reconcileAccessibilityTamperGuard(context);
   }
 
-  // --- Companion Blocker Guardian Mode ---
+  // --- Protected Apps (Guardian Mode) ---
 
   public static Set<String> getProtectedCompanionApps(Context context) {
     return getPrefs(context).getStringSet(KEY_PROTECTED_COMPANION_APPS, Collections.emptySet());
+  }
+
+  public static int getGuardianAppOptionsMask(Context context, String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return GUARDIAN_OPT_ALL;
+    }
+    String raw = getPrefs(context).getString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}");
+    try {
+      JSONObject obj = new JSONObject(raw);
+      return obj.optInt(pkg, GUARDIAN_OPT_ALL);
+    } catch (JSONException e) {
+      return GUARDIAN_OPT_ALL;
+    }
+  }
+
+  public static boolean hasGuardianAppOption(Context context, String pkg, int optionFlag) {
+    return (getGuardianAppOptionsMask(context, pkg) & optionFlag) != 0;
+  }
+
+  public static void setGuardianAppOptionsMaskDirect(Context context, String pkg, int mask) {
+    if (TextUtils.isEmpty(pkg)) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    String raw = prefs.getString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}");
+    try {
+      JSONObject obj = new JSONObject(raw);
+      obj.put(pkg, mask);
+      prefs.edit().putString(KEY_GUARDIAN_APP_OPTIONS_JSON, obj.toString()).apply();
+    } catch (JSONException e) {
+      Log.w(TAG, "Failed saving guardian app options mask for " + pkg, e);
+    }
+    if (Util.isDeviceOwner(context) || Util.isProfileOwner(context)) {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      PackageManager pm = context.getPackageManager();
+      armorCompanionPackage(context, dpm, admin, pm, pkg);
+      reconcileCompanionGuardian(context);
+    }
   }
 
   public static void setProtectedCompanionAppsDirect(Context context, Set<String> packages) {
@@ -1775,8 +1863,13 @@ public class SelfControlManager {
   public static void armorCompanionPackage(
       Context context, DevicePolicyManager dpm, ComponentName admin, PackageManager pm, String pkg) {
     try {
-      // 1. Block uninstallation OS-wide
-      dpm.setUninstallBlocked(admin, pkg, true);
+      int mask = getGuardianAppOptionsMask(context, pkg);
+      // 1. Block uninstallation OS-wide (if enabled for this app)
+      dpm.setUninstallBlocked(admin, pkg, (mask & GUARDIAN_OPT_UNINSTALL) != 0);
+
+      if ((mask & GUARDIAN_OPT_PERMISSIONS) == 0) {
+        return;
+      }
 
       // 2. Grant POST_NOTIFICATIONS (API 33+) so foreground service is never killed
       if (Util.SDK_INT >= VERSION_CODES.TIRAMISU) {
@@ -1846,12 +1939,12 @@ public class SelfControlManager {
     }
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-    PackageManager pm = context.getPackageManager();
 
     // Re-verify uninstall block and auto-enable accessibility services
     for (String pkg : protectedApps) {
       try {
-        dpm.setUninstallBlocked(admin, pkg, true);
+        boolean blockUninstall = hasGuardianAppOption(context, pkg, GUARDIAN_OPT_UNINSTALL);
+        dpm.setUninstallBlocked(admin, pkg, blockUninstall);
       } catch (Exception e) {
         Log.w(TAG, "Could not verify uninstall block for " + pkg, e);
       }
@@ -1903,6 +1996,9 @@ public class SelfControlManager {
     if (!companionPkgs.isEmpty()) {
       PackageManager pm = context.getPackageManager();
       for (String cPkg : companionPkgs) {
+        if (!hasGuardianAppOption(context, cPkg, GUARDIAN_OPT_A11Y_WATCHDOG)) {
+          continue;
+        }
         try {
           PackageInfo pi = pm.getPackageInfo(cPkg, PackageManager.GET_SERVICES);
           if (pi != null && pi.services != null) {
@@ -2039,6 +2135,50 @@ public class SelfControlManager {
         .putStringSet(KEY_KEYWORD_EXEMPT_PACKAGES, new HashSet<>(packages))
         .apply();
     removePendingChange(context, ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES);
+  }
+
+  public static Set<String> getRecommendedSafeProductivityApps(Context context) {
+    String[] knownSafeApps = {
+      "com.google.android.apps.docs",
+      "com.google.android.apps.docs.editors.docs",
+      "com.google.android.apps.docs.editors.sheets",
+      "com.google.android.apps.docs.editors.slides",
+      "com.google.android.keep",
+      "com.google.android.gm",
+      "com.google.android.calendar",
+      "com.google.android.calculator",
+      "com.google.android.contacts",
+      "com.google.android.dialer",
+      "com.google.android.apps.messaging",
+      "com.google.android.apps.tachyon",
+      "com.google.android.apps.nbu.files",
+      "com.microsoft.office.officehubrow",
+      "com.microsoft.office.word",
+      "com.microsoft.office.excel",
+      "com.microsoft.office.powerpoint",
+      "com.microsoft.office.onenote",
+      "com.microsoft.office.outlook",
+      "com.adobe.reader",
+      "notion.id",
+      "md.obsidian",
+      "com.evernote",
+      "com.ichi2.anki",
+      "ch.protonmail.android",
+      "org.thoughtcrime.securesms",
+      "com.whatsapp",
+      "com.whatsapp.w4b"
+    };
+    Set<String> result = new HashSet<>(autoDetectEssentialApps(context));
+    result.remove(context.getPackageName());
+    PackageManager pm = context.getPackageManager();
+    for (String pkg : knownSafeApps) {
+      try {
+        pm.getApplicationInfo(pkg, 0);
+        result.add(pkg);
+      } catch (PackageManager.NameNotFoundException ignored) {
+      }
+    }
+    return result;
   }
 
   public static Set<String> getBlockedInAppWebViewPackages(Context context) {

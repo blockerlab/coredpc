@@ -63,6 +63,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static String sCachedUserKeywordsRaw = null;
   private static CompiledKeywordIndex sCachedUserKeywordsIndex = null;
 
+  private static String sCachedUrlBlocklistSig = null;
+  private static CompiledKeywordIndex sCachedUrlBlocklistIndex = null;
+
   private static String sCachedSettingsSectionsRaw = null;
   private static CompiledKeywordIndex sCachedSettingsSectionsIndex = null;
 
@@ -522,12 +525,78 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   }
 
   private CompiledKeywordIndex getUserKeywordsIndex() {
-    String raw = SelfControlManager.getBlockedKeywordsRaw(this);
+    String raw =
+        SelfControlManager.getBlockedKeywordsRaw(this)
+            + "||"
+            + SelfControlManager.getBuiltinPackExceptionsRaw(this);
     if (!TextUtils.equals(raw, sCachedUserKeywordsRaw) || sCachedUserKeywordsIndex == null) {
       sCachedUserKeywordsRaw = raw;
-      sCachedUserKeywordsIndex = CompiledKeywordIndex.compile(raw);
+      Set<String> exceptions = SelfControlManager.getBuiltinPackExceptionsSet(this);
+      CompiledKeywordIndex idx = new CompiledKeywordIndex();
+      for (String kw : SelfControlManager.getBlockedKeywords(this)) {
+        if (!exceptions.contains(kw)) {
+          idx.addRule(kw);
+        }
+      }
+      sCachedUserKeywordsIndex = idx;
     }
     return sCachedUserKeywordsIndex;
+  }
+
+  private CompiledKeywordIndex getUrlBlocklistIndex() {
+    String rawUrls = SelfControlManager.getBrowserUrlBlocklistRaw(this);
+    boolean asKeywords = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this);
+    String excRaw = SelfControlManager.getBuiltinPackExceptionsRaw(this);
+    String sig = rawUrls + "||" + asKeywords + "||" + excRaw;
+    if (!TextUtils.equals(sig, sCachedUrlBlocklistSig) || sCachedUrlBlocklistIndex == null) {
+      sCachedUrlBlocklistSig = sig;
+      CompiledKeywordIndex idx = new CompiledKeywordIndex();
+      List<String> urls = SelfControlManager.getBrowserUrlBlocklist(this);
+      if (!urls.isEmpty()) {
+        Set<String> exceptions = SelfControlManager.getBuiltinPackExceptionsSet(this);
+        Set<String> roots = new HashSet<>();
+        Set<String> subs = new HashSet<>();
+        for (String u : urls) {
+          String clean =
+              u.trim()
+                  .toLowerCase(Locale.ROOT)
+                  .replace("https://", "")
+                  .replace("http://", "")
+                  .replace("*.", "");
+          int slash = clean.indexOf('/');
+          if (slash > 0) {
+            clean = clean.substring(0, slash);
+          }
+          if (clean.endsWith("*")) {
+            clean = clean.substring(0, clean.length() - 1);
+          }
+          if (clean.isEmpty() || exceptions.contains(clean)) {
+            continue;
+          }
+          if (clean.contains(".")) {
+            roots.add(clean);
+            subs.add(clean);
+            if (asKeywords) {
+              String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
+              int dot = hostNoWww.indexOf('.');
+              if (dot >= 3) {
+                String stem = hostNoWww.substring(0, dot);
+                if (!exceptions.contains(stem)) {
+                  idx.addRule(stem);
+                }
+              }
+            }
+          } else {
+            idx.addRule(clean);
+          }
+        }
+        idx.addDomainPack(roots, subs, null);
+        // Also detect Chromium's ERR_BLOCKED_BY_ADMINISTRATOR page so browser URL blocks are logged
+        idx.addRule("err_blocked_by_administrator");
+      }
+      sCachedUrlBlocklistIndex = idx;
+    }
+    return sCachedUrlBlocklistIndex;
   }
 
   private CompiledKeywordIndex getSettingsSectionsIndex() {
@@ -786,7 +855,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
-        // B2. Protected Companion Apps (Guardian Mode: block App Info, Usage Access, and Accessibility disabling)
+        // B2. Protected Apps (Guardian Mode: per-app granular App Info, Permissions, and Accessibility lock)
         Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
         if (!companions.isEmpty()) {
           for (String compPkg : companions) {
@@ -795,6 +864,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               label = compPkg.toLowerCase(Locale.ROOT);
             }
             if (visibleScreen.contains(label)) {
+              boolean lockAppInfo =
+                  SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+              boolean lockPerms =
+                  SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
+              boolean lockA11y =
+                  SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
+
               // App Info Screen (Force stop, Clear storage, Clear data, App Info)
               boolean isAppInfo =
                   visibleScreen.contains("force stop")
@@ -804,9 +883,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                           && (visibleScreen.contains("uninstall")
                               || visibleScreen.contains("permissions")
                               || visibleScreen.contains("storage & cache")));
-              if (isAppInfo) {
+              if (lockAppInfo && isAppInfo) {
                 triggerHardenedSettingsLockout(
-                    root, "Companion Blocker settings locked: " + label, compPkg);
+                    root, "Protected App settings locked: " + label, compPkg);
                 return true;
               }
 
@@ -816,9 +895,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                       || visibleScreen.contains("allow usage tracking")
                       || visibleScreen.contains("track what other apps")
                       || visibleScreen.contains("allows an app to track");
-              if (isUsageScreen && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
+              if (lockPerms
+                  && isUsageScreen
+                  && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
                 triggerHardenedSettingsLockout(
-                    root, "Companion Usage Access locked: " + label, compPkg);
+                    root, "Protected App Usage Access locked: " + label, compPkg);
                 return true;
               }
 
@@ -829,9 +910,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                       || visibleScreen.contains("stop " + label)
                       || (visibleScreen.contains("accessibility")
                           && visibleScreen.contains("shortcut"));
-              if (isA11yScreen && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
+              if (lockA11y
+                  && isA11yScreen
+                  && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
                 triggerHardenedSettingsLockout(
-                    root, "Companion Accessibility locked: " + label, compPkg);
+                    root, "Protected App Accessibility locked: " + label, compPkg);
                 return true;
               }
 
@@ -840,9 +923,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   visibleScreen.contains("display over other apps")
                       || visibleScreen.contains("appear on top")
                       || visibleScreen.contains("draw over other apps");
-              if (isOverlayScreen && SelfControlManager.hasOverlayPermission(this, compPkg)) {
+              if (lockPerms
+                  && isOverlayScreen
+                  && SelfControlManager.hasOverlayPermission(this, compPkg)) {
                 triggerHardenedSettingsLockout(
-                    root, "Companion Overlay permission locked: " + label, compPkg);
+                    root, "Protected App Overlay permission locked: " + label, compPkg);
                 return true;
               }
 
@@ -853,10 +938,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                           || visibleScreen.contains("optimize battery")
                           || visibleScreen.contains("allow background activity")
                           || visibleScreen.contains("auto-launch"));
-              if (isBatteryScreen
+              if (lockPerms
+                  && isBatteryScreen
                   && SelfControlManager.isIgnoringBatteryOptimizations(this, compPkg)) {
                 triggerHardenedSettingsLockout(
-                    root, "Companion Battery settings locked: " + label, compPkg);
+                    root, "Protected App Battery settings locked: " + label, compPkg);
                 return true;
               }
             }
@@ -966,6 +1052,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         String matchedKeyword = findCompiledMatchInTree(scanRoot, kwIdx, true, 0);
         if (matchedKeyword != null) {
           triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword);
+          return true;
+        }
+      }
+
+      // 5b. Check Custom Website URL Blocklist (logs browser blocks & optional on-screen keywords)
+      CompiledKeywordIndex urlIdx = getUrlBlocklistIndex();
+      if (!urlIdx.isEmpty) {
+        String matchedUrl = findCompiledMatchInTree(scanRoot, urlIdx, true, 0);
+        if (matchedUrl != null) {
+          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl);
           return true;
         }
       }

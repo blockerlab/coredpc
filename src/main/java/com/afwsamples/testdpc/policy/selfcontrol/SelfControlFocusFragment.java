@@ -96,10 +96,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 1. Immediate App Lockdown
+    // 1. Timed App Blocklist Session (Block Selected Distractions)
     mPanicCategory = new PreferenceCategory(prefContext);
     mPanicCategory.setKey("panic_category");
-    mPanicCategory.setTitle("🛑 Immediate App Lockdown");
+    mPanicCategory.setTitle("🚫 Timed App Blocklist Session (Block Selected Distractions)");
     screen.addPreference(mPanicCategory);
 
     mPanicSessionPref =
@@ -108,8 +108,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Immediate Device Lockdown Session",
-                    "Provides rapid session-based app suspension:\n\n• Instantly suspends configured target applications (browsers, social media, games, entertainment) at the OS level.\n• Launcher icons are grayed out and cannot be opened.\n• Early exit requires waiting out your cooldown delay or entering your Accountability Partner Passcode.\n\nTap this row to start a session, extend an active timer, or request early unlock."));
+                    "Timed App Blocklist Session vs. Kiosk Mode",
+                    "• Timed App Blocklist Session (Blocklist Mode): Keeps your regular home screen, notifications, and phone working normally, while temporarily suspending the specific distraction apps you select (social media, games, browsers).\n\n"
+                        + "• Strict Kiosk Pinning Mode (Allowlist Mode below): Locks the entire screen into a minimal window where ONLY the 3–5 essential tools you whitelist can open, and blocks the notification shade.\n\n"
+                        + "Most users prefer Timed App Blocklist for everyday study/work blocks, and Strict Kiosk Mode for exam prep or sleep lockdown."));
     mPanicSessionPref.setKey("panic_session_pref");
     mPanicSessionPref.setIcon(android.R.drawable.ic_lock_power_off);
     mPanicSessionPref.setOnPreferenceClickListener(
@@ -125,10 +127,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Apps Blocked During Lockdown",
-                    "Configure which applications and browsers are suspended during an Immediate Device Lockdown session.\n\nUse the Auto-Detect button inside the app picker to automatically select detected games, social media, video, and catalog browsers."));
+                    "Distraction Apps to Block (Blocklist)",
+                    "Choose which distraction applications and browsers are suspended during a Timed App Blocklist Session.\n\nAll other apps on your phone will continue working normally."));
     mConfigPanicAppsPref.setKey("config_panic_apps_pref");
-    mConfigPanicAppsPref.setTitle("Apps Blocked During Lockdown");
+    mConfigPanicAppsPref.setTitle("Choose Distraction Apps to Block (Blocklist)");
     mConfigPanicAppsPref.setOnPreferenceClickListener(
         pref -> {
           showPanicAppsConfigDialog();
@@ -136,10 +138,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mPanicCategory.addPreference(mConfigPanicAppsPref);
 
-    // 2. Timed Deep-Focus Kiosk Sessions
+    // 2. Strict Kiosk Pinning Mode (Allow ONLY Selected Apps)
     mKioskCategory = new PreferenceCategory(prefContext);
     mKioskCategory.setKey("kiosk_category");
-    mKioskCategory.setTitle("🔒 Deep-Focus Kiosk Mode");
+    mKioskCategory.setTitle("🔒 Strict Kiosk Pinning Mode (Allow ONLY Selected Apps)");
     screen.addPreference(mKioskCategory);
 
     mKioskSessionPref =
@@ -148,8 +150,11 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Deep-Focus Kiosk Mode",
-                    "Provides hardware-level device lockdown using Android Enterprise Lock-Task pinning:\n\n• Locks the device into a dedicated distraction-free environment showing only essential tools.\n• Restricts system navigation, notification shade, and status bar access.\n• Exiting early requires your Accountability Partner Passcode or waiting out the session timer.\n\nTap this row to start a session, extend an active timer, or exit early."));
+                    "Strict Kiosk Pinning Mode (Allowlist Mode)",
+                    "Uses Android Enterprise Lock-Task hardware pinning:\n\n"
+                        + "• Pins the device into a dedicated minimal screen where ONLY the specific essential apps you whitelist below can open.\n"
+                        + "• Blocks pulling down the notification shade, status bar, and switching to any other app.\n"
+                        + "• Exiting early requires your Accountability Partner Passcode or waiting out the timer."));
     mKioskSessionPref.setKey("kiosk_session_pref");
     mKioskSessionPref.setIcon(android.R.drawable.ic_lock_idle_lock);
     mKioskSessionPref.setOnPreferenceClickListener(
@@ -165,10 +170,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             false,
             () ->
                 showInfoDialog(
-                    "Apps Allowed in Kiosk Mode",
-                    "Select the specific productivity and utility tools allowed to launch during Deep-Focus Kiosk mode.\n\nUse the Auto-Detect button inside the app picker to instantly include basic device utilities."));
+                    "Essential Apps Allowed in Kiosk Mode (Allowlist)",
+                    "Select the ONLY apps permitted to open during Strict Kiosk Pinning Mode (e.g., Phone dialer, Calculator, Notes, Clock).\n\nEvery other app on the phone will be unreachable until the Kiosk timer ends."));
     mConfigKioskAppsPref.setKey("config_kiosk_apps_pref");
-    mConfigKioskAppsPref.setTitle("Apps Allowed in Kiosk Mode");
+    mConfigKioskAppsPref.setTitle("Choose ONLY Apps Allowed in Kiosk (Allowlist)");
     mConfigKioskAppsPref.setOnPreferenceClickListener(
         pref -> {
           showKioskAppsConfigDialog();
@@ -176,10 +181,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         });
     mKioskCategory.addPreference(mConfigKioskAppsPref);
 
-    // 3. Automated Schedules & Daily Quotas
+    // 3. Automated Focus Schedules (Time-of-Day Windows)
     PreferenceCategory schedulesCategory = new PreferenceCategory(prefContext);
-    schedulesCategory.setKey("schedules_quotas_category");
-    schedulesCategory.setTitle("📅 Automated Schedules & Daily Quotas");
+    schedulesCategory.setKey("schedules_only_category");
+    schedulesCategory.setTitle("📅 Automated Focus Schedules (Time-of-Day Windows)");
     screen.addPreference(schedulesCategory);
 
     mNamedSchedulesPreference =
@@ -190,7 +195,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 showInfoDialog(
                     getString(R.string.self_control_named_schedules_title),
                     getString(R.string.self_control_named_schedules_info)));
-    mNamedSchedulesPreference.setTitle("Daily Recurring Schedules (Bedtime, Work, Study)");
+    mNamedSchedulesPreference.setTitle("Recurring Time Windows (Bedtime, Work, Study Hours)");
     mNamedSchedulesPreference.setKey("named_schedules");
     mNamedSchedulesPreference.setOnPreferenceClickListener(
         pref -> {
@@ -198,6 +203,12 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
           return true;
         });
     schedulesCategory.addPreference(mNamedSchedulesPreference);
+
+    // 4. Daily Screen-Time Quotas (Max Minutes/Day)
+    PreferenceCategory quotasCategory = new PreferenceCategory(prefContext);
+    quotasCategory.setKey("quotas_only_category");
+    quotasCategory.setTitle("⏳ Daily Screen-Time Quotas (Max Minutes/Day)");
+    screen.addPreference(quotasCategory);
 
     mDailyQuotasPreference =
         new SelfControlFragment.InfoPreference(
@@ -207,14 +218,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 showInfoDialog(
                     getString(R.string.self_control_daily_quotas_title),
                     getString(R.string.self_control_daily_quotas_info)));
-    mDailyQuotasPreference.setTitle(R.string.self_control_daily_quotas_title);
+    mDailyQuotasPreference.setTitle("Daily App Usage Limits (Auto-Suspend Until Midnight)");
     mDailyQuotasPreference.setKey("daily_quotas");
     mDailyQuotasPreference.setOnPreferenceClickListener(
         pref -> {
           showDailyQuotasManagerDialog();
           return true;
         });
-    schedulesCategory.addPreference(mDailyQuotasPreference);
+    quotasCategory.addPreference(mDailyQuotasPreference);
 
     refreshAllUi();
   }
@@ -256,12 +267,12 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     Set<String> panicTargets = SelfControlManager.getPanicLockPackages(context);
     mConfigPanicAppsPref.setSummary(
         panicTargets.size()
-            + " distraction apps designated for suspension. (Auto-Detect available inside)");
+            + " distraction apps on Blocklist (suspended during session; all other apps work).");
 
     Set<String> kioskTargets = SelfControlManager.getKioskAllowedPackages(context);
     mConfigKioskAppsPref.setSummary(
         kioskTargets.size()
-            + " essential tools permitted in Kiosk mode. (Auto-Detect available inside)");
+            + " essential apps on Allowlist (ONLY these apps can open during Kiosk pinning).");
 
     if (mNamedSchedulesPreference != null) {
       List<SelfControlManager.NamedSchedule> namedSchedules =
@@ -311,25 +322,25 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     long panicEnd = SelfControlManager.getPanicLockEndMillis(context);
     if (panicEnd > now) {
       String remaining = SelfControlManager.formatDuration(panicEnd - now);
-      mPanicSessionPref.setTitle("🛑 Immediate Lockdown ACTIVE (" + remaining + " left)");
+      mPanicSessionPref.setTitle("🚫 Timed App Blocklist ACTIVE (" + remaining + " left)");
       mPanicSessionPref.setSummary(
-          "Distraction apps are suspended. Tap to extend session or request early unlock.");
+          "Selected distraction apps are suspended. Tap to extend session or request early unlock.");
     } else {
-      mPanicSessionPref.setTitle("Start Immediate Lockdown Session…");
+      mPanicSessionPref.setTitle("Start Timed App Blocklist Session…");
       mPanicSessionPref.setSummary(
-          "Instantly grays out and suspends target distraction apps for a set focus time.");
+          "Blocklist Mode: Suspends your selected distraction apps while keeping the rest of your phone working normally.");
     }
 
     // 2. Kiosk Status
     long kioskEnd = SelfControlManager.getKioskEndMillis(context);
     if (kioskEnd > now) {
       String remaining = SelfControlManager.formatDuration(kioskEnd - now);
-      mKioskSessionPref.setTitle("🔒 Deep Focus Kiosk ACTIVE (" + remaining + " left)");
-      mKioskSessionPref.setSummary("Single-purpose kiosk mode active. Tap to extend or exit early.");
+      mKioskSessionPref.setTitle("🔒 Strict Kiosk Pinning ACTIVE (" + remaining + " left)");
+      mKioskSessionPref.setSummary("Allowlist Kiosk active. Tap to extend or exit early.");
     } else {
-      mKioskSessionPref.setTitle("Start Deep-Focus Kiosk Session…");
+      mKioskSessionPref.setTitle("Start Strict Kiosk Pinning Session…");
       mKioskSessionPref.setSummary(
-          "Locks the device into a distraction-free environment showing only essential tools.");
+          "Allowlist Mode: Pins the screen so ONLY your whitelisted essential tools can open (blocks notification shade & other apps).");
       Activity activity = getActivity();
       if (activity != null) {
         try {

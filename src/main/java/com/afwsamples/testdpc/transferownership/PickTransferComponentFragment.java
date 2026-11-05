@@ -17,13 +17,16 @@
 package com.afwsamples.testdpc.transferownership;
 
 import android.annotation.TargetApi;
+import android.app.AlertDialog;
 import android.app.Fragment;
+import android.app.admin.DeviceAdminInfo;
 import android.app.admin.DeviceAdminReceiver;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build.VERSION_CODES;
@@ -38,16 +41,31 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListAdapter;
 import android.widget.ListView;
+import android.widget.Toast;
 import androidx.annotation.Nullable;
 import com.afwsamples.testdpc.R;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @TargetApi(VERSION_CODES.P)
 public class PickTransferComponentFragment extends Fragment {
+
+  private static final Set<String> UNSAFE_NON_DPC_PACKAGES =
+      new HashSet<>(
+          Arrays.asList(
+              "com.google.android.gms",
+              "com.google.android.gm",
+              "com.google.android.apps.adm",
+              "com.google.android.apps.work.clouddpc",
+              "com.android.settings",
+              "com.android.managedprovisioning",
+              "com.android.vending"));
 
   private DevicePolicyManager mDevicePolicyManager;
 
@@ -56,6 +74,21 @@ public class PickTransferComponentFragment extends Fragment {
     super.onCreate(savedInstanceState);
     mDevicePolicyManager =
         (DevicePolicyManager) getActivity().getSystemService(Context.DEVICE_POLICY_SERVICE);
+  }
+
+  private boolean isUnsafeTargetPackage(String pkg) {
+    if (pkg == null) {
+      return true;
+    }
+    if (pkg.equals(getActivity().getPackageName())) {
+      return true;
+    }
+    if (UNSAFE_NON_DPC_PACKAGES.contains(pkg)) {
+      return true;
+    }
+    return pkg.startsWith("com.android.")
+        || pkg.startsWith("android.")
+        || pkg.startsWith("com.google.android.gms");
   }
 
   @Override
@@ -69,33 +102,100 @@ public class PickTransferComponentFragment extends Fragment {
     final Button transferButton = rootView.findViewById(R.id.transfer_btn);
 
     final Intent intent = new Intent(DeviceAdminReceiver.ACTION_DEVICE_ADMIN_ENABLED);
-    final List<String> items = new ArrayList<>();
+    final List<String> displayItems = new ArrayList<>();
+    final List<String> componentValues = new ArrayList<>();
     final PackageManager packageManager = getActivity().getPackageManager();
-    final List<ResolveInfo> resolveInfos = packageManager.queryBroadcastReceivers(intent, 0);
+    final List<ResolveInfo> resolveInfos =
+        packageManager.queryBroadcastReceivers(intent, PackageManager.GET_META_DATA);
     for (ResolveInfo resolveInfo : resolveInfos) {
       ActivityInfo activityInfo = resolveInfo.activityInfo;
       if (activityInfo == null) {
         continue;
       }
-      items.add(activityInfo.packageName + "/" + activityInfo.name);
+      String pkg = activityInfo.packageName;
+      if (isUnsafeTargetPackage(pkg)) {
+        continue;
+      }
+      // Also skip pre-installed system apps that are not dedicated user-installed DPCs
+      if (activityInfo.applicationInfo != null
+          && (activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
+        continue;
+      }
+      boolean supportsTransfer = false;
+      try {
+        DeviceAdminInfo adminInfo = new DeviceAdminInfo(getActivity(), resolveInfo);
+        supportsTransfer = adminInfo.supportsTransferOwnership();
+      } catch (Exception ignored) {
+      }
+      String flat = pkg + "/" + activityInfo.name;
+      CharSequence appLabel =
+          activityInfo.applicationInfo != null
+              ? packageManager.getApplicationLabel(activityInfo.applicationInfo)
+              : pkg;
+      if (supportsTransfer) {
+        displayItems.add("✅ " + appLabel + " (Supports Transfer)\n" + flat);
+        componentValues.add(flat);
+      } else {
+        displayItems.add(
+            "⚠️ " + appLabel + " (No <support-transfer-ownership/> — Cannot Receive DO)\n" + flat);
+        componentValues.add("");
+      }
+    }
+
+    if (displayItems.isEmpty()) {
+      displayItems.add(
+          "ℹ️ No compatible third-party DPC apps found on this device.\n"
+              + "(System apps like Google Play Services / Gmail are automatically hidden to prevent accidental lockout.)");
+      componentValues.add("");
     }
 
     final ListAdapter adapter =
-        new ArrayAdapter<>(getActivity(), android.R.layout.simple_list_item_1, items);
+        new ArrayAdapter<>(getActivity(), android.R.layout.simple_list_item_1, displayItems);
     listView.setAdapter(adapter);
     listView.setOnItemClickListener(
-        (adapterView, view1, i, __) ->
-            componentName.setText(adapterView.getItemAtPosition(i).toString()));
+        (adapterView, view1, i, __) -> {
+          String val = componentValues.get(i);
+          if (val == null || val.isEmpty()) {
+            Toast.makeText(
+                    getActivity(),
+                    "This app does not support Android Enterprise ownership transfer.",
+                    Toast.LENGTH_LONG)
+                .show();
+            return;
+          }
+          componentName.setText(val);
+        });
 
     transferButton.setOnClickListener(
         view -> {
           ComponentName target =
-              ComponentName.unflattenFromString(componentName.getText().toString());
-          if (target != null) {
-            result.setText(performTransfer(target));
-          } else {
+              ComponentName.unflattenFromString(componentName.getText().toString().trim());
+          if (target == null) {
             result.setText(R.string.transfer_ownership_invalid_target_format);
+            return;
           }
+          if (isUnsafeTargetPackage(target.getPackageName())) {
+            new AlertDialog.Builder(getActivity())
+                .setTitle("Blocked Unsafe Target")
+                .setMessage(
+                    "Transferring Device Ownership to '"
+                        + target.getPackageName()
+                        + "' is blocked because it is a system/Google service without a Device Owner management UI, which would permanently lock your device.")
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+            return;
+          }
+          new AlertDialog.Builder(getActivity())
+              .setTitle("Confirm Ownership Transfer")
+              .setMessage(
+                  "Are you sure you want to transfer Device Owner authority from CoreDPC to:\n\n"
+                      + target.flattenToString()
+                      + "\n\nCoreDPC will immediately lose Device Owner privileges and the target app will become the sole Device Owner.")
+              .setPositiveButton(
+                  "Transfer Now",
+                  (d, w) -> result.setText(performTransfer(target)))
+              .setNegativeButton(android.R.string.cancel, null)
+              .show();
         });
 
     return rootView;
@@ -108,7 +208,6 @@ public class PickTransferComponentFragment extends Fragment {
     try {
       PersistableBundle persistableBundle = new PersistableBundle();
       persistableBundle.putString("random_key", "random_value");
-      // TODO: use DevicePolicyManagerGateway instead
       mDevicePolicyManager.transferOwnership(source, target, persistableBundle);
       return "Success!";
     } catch (Exception e) {
@@ -116,11 +215,14 @@ public class PickTransferComponentFragment extends Fragment {
       if (cause instanceof InvocationTargetException) {
         return getStackTrace(((InvocationTargetException) cause).getTargetException());
       }
-      return getStackTrace(cause);
+      return getStackTrace(cause != null ? cause : e);
     }
   }
 
   private String getStackTrace(Throwable throwable) {
+    if (throwable == null) {
+      return "Unknown error";
+    }
     StringWriter stringWriter = new StringWriter();
     PrintWriter printWriter = new PrintWriter(stringWriter);
     throwable.printStackTrace(printWriter);
