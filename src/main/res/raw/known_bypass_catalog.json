@@ -1448,9 +1448,6 @@
     "com.samsung.android.sm/com.samsung.android.sm.ui.applocking.AppLockingViewActivity"
   ],
   "assistant_search_activities": [
-    "com.google.android.apps.bard",
-    "com.google.android.apps.googleassistant",
-    "com.google.android.apps.googleassistant/com.google.android.apps.googleassistant.AssistantActivity",
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.assistant.settings.AssistantSettingsActivity",
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.monet.MonetActivity",
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.staticplugins.deeplink.activity.DeeplinkActivity",
@@ -1459,10 +1456,7 @@
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.staticplugins.opa.errorui.OpaErrorActivity",
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.velour.dynamichosts.TransparentVelvetDynamicHostActivity",
     "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.velour.dynamichosts.VelvetDynamicHostActivity",
-    "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.velvet.ui.settings.SettingsActivity",
-    "com.google.android.googlequicksearchbox/com.google.android.apps.search.assistant.surfaces.voice.deeplinks.deeplinktrampolineactivity.DeeplinkTrampolineActivity",
-    "com.google.android.googlequicksearchbox/com.google.android.apps.search.assistant.surfaces.voice.robin.main.MainActivity",
-    "com.google.android.googlequicksearchbox/com.google.apps.tiktok.nav.gateway.GatewayActivity"
+    "com.google.android.googlequicksearchbox/com.google.android.apps.gsa.velvet.ui.settings.SettingsActivity"
   ],
   "instant_app_activities": [
     "android.instant_app/android.instant_class",

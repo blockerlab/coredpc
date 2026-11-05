@@ -133,7 +133,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               // Email
               "com.google.android.gm",
               "com.microsoft.office.outlook",
-              "ch.protonmail.android"));
+              "ch.protonmail.android",
+              // AI Assistants & Productivity
+              "com.google.android.apps.bard", // Google Gemini
+              "com.openai.chatgpt",
+              "com.anthropic.claude"));
 
   /**
    * Base64-encoded built-in adult/NSFW word-boundary tokens for the Telegram Adult Shield.
@@ -1151,23 +1155,25 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     // 2. In-App Browser & Embedded WebView Interception
     if (SelfControlManager.isSmartWebViewEnforcementEnabled(this)) {
-      if (!SelfControlManager.getKeywordExemptPackages(this).contains(pkg)) {
+      if (!SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
+          && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)) {
+        // 2. In-App Browser & Embedded WebView Interception
         Set<String> inAppActivities = SelfControlManager.getInAppBrowserActivities(this);
-        if (inAppActivities.contains(fullComponent) || inAppActivities.contains(cls)) {
+        if (inAppActivities.contains(fullComponent) || (!cls.equals(pkg) && inAppActivities.contains(cls))) {
           triggerSmartExit(pkg, "In-app browser restricted", "in_app_browser");
           return true;
         }
 
         // 3. AI / Voice Assistant Web Search Bypass
         Set<String> assistantActivities = SelfControlManager.getAssistantSearchActivities(this);
-        if (assistantActivities.contains(fullComponent) || assistantActivities.contains(cls)) {
+        if (assistantActivities.contains(fullComponent) || (!cls.equals(pkg) && assistantActivities.contains(cls))) {
           triggerSmartExit(pkg, "Assistant web search restricted", "assistant_search");
           return true;
         }
 
         // 4. Instant Apps Ephemeral Browser Bypass
         Set<String> instantActivities = SelfControlManager.getInstantAppActivities(this);
-        if (instantActivities.contains(fullComponent) || instantActivities.contains(cls)) {
+        if (instantActivities.contains(fullComponent) || (!cls.equals(pkg) && instantActivities.contains(cls))) {
           triggerSmartExit(pkg, "Instant app restricted", "instant_app");
           return true;
         }
