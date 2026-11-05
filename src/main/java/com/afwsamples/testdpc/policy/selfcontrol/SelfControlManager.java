@@ -1297,7 +1297,7 @@ public class SelfControlManager {
   }
 
   public static List<String> getCustomBrowserExtensions(Context context) {
-    String raw = getPrefs(context).getString(KEY_CUSTOM_BROWSER_EXTENSIONS, "");
+    String raw = getCustomBrowserExtensionsRaw(context);
     if (TextUtils.isEmpty(raw)) {
       return Collections.emptyList();
     }
@@ -1312,7 +1312,15 @@ public class SelfControlManager {
   }
 
   public static String getCustomBrowserExtensionsRaw(Context context) {
-    return getPrefs(context).getString(KEY_CUSTOM_BROWSER_EXTENSIONS, "");
+    String raw = getPrefs(context).getString(KEY_CUSTOM_BROWSER_EXTENSIONS, "");
+    if (raw.contains("nemgienpeebhleeegccbofplfafcbbhl")
+        || raw.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")) {
+      raw =
+          raw.replace("nemgienpeebhleeegccbofplfafcbbhl", "mbiehjpcjnckjbpegnahbjgeddpmeigj")
+              .replace("mbiehjpzjnckjbpegnahbjgeddpmeigj", "mbiehjpcjnckjbpegnahbjgeddpmeigj");
+      getPrefs(context).edit().putString(KEY_CUSTOM_BROWSER_EXTENSIONS, raw).apply();
+    }
+    return raw;
   }
 
   public static void setCustomBrowserExtensionsDirect(Context context, String raw) {
@@ -3216,10 +3224,10 @@ public class SelfControlManager {
       try {
         Bundle pkgRestrictions = new Bundle(browserRestrictions);
         if ("com.microsoft.emmx".equals(pkg)) {
-          List<String> forcedExtensions = new ArrayList<>();
+          java.util.LinkedHashSet<String> forcedExtensions = new java.util.LinkedHashSet<>();
           if (isEdgePluckyEnforced(context)) {
             forcedExtensions.add(
-                "nemgienpeebhleeegccbofplfafcbbhl;https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+                "mbiehjpcjnckjbpegnahbjgeddpmeigj;https://edge.microsoft.com/extensionwebstorebase/v1/crx");
           }
           forcedExtensions.addAll(getCustomBrowserExtensions(context));
           if (!forcedExtensions.isEmpty()) {

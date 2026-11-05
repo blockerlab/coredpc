@@ -2220,7 +2220,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private static final String EXT_ID_UBLOCK = "odfafepnkmbhccpbejgmiehpchacaeak";
-  private static final String EXT_ID_PLUCKY = "nemgienpeebhleeegccbofplfafcbbhl";
+  private static final String EXT_ID_PLUCKY = "mbiehjpcjnckjbpegnahbjgeddpmeigj";
   private static final String EXT_ID_BLOCKSI = "celjchjgliegnlalhjegfcaacphgdkij";
   private static final String EXT_ID_ADGUARD = "pdffkfellgipmehijdggdmepdgocfagm";
   private static final String EXT_ID_BLOCKSITE = "eiimnmioipafhlfdhaibofhlflcfnmim";
@@ -2273,7 +2273,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
                 if (!line.contains(EXT_ID_UBLOCK)
                     && !line.contains(EXT_ID_PLUCKY)
-                    && !line.contains("mbiehjpcjnckjbpegnahbjgeddpmeigj")
+                    && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
+                    && !line.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")
                     && !line.contains(EXT_ID_BLOCKSI)
                     && !line.contains(EXT_ID_ADGUARD)
                     && !line.contains(EXT_ID_BLOCKSITE)) {
