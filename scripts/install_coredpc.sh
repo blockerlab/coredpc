@@ -118,7 +118,14 @@ if [ -z "$APK_PATH" ]; then
 fi
 
 echo "==> Installing $APK_PATH ..."
-"$ADB_BIN" install -r -d "$APK_PATH"
+# Suppress Google Play Protect popup for ADB installations
+"$ADB_BIN" shell settings put global verifier_verify_adb_installs 0 || true
+"$ADB_BIN" shell settings put global package_verifier_enable 0 || true
+
+"$ADB_BIN" install -r -d -g "$APK_PATH"
+
+"$ADB_BIN" shell settings put global verifier_verify_adb_installs 1 || true
+"$ADB_BIN" shell settings put global package_verifier_enable 1 || true
 
 echo "==> Setting CoreDPC as Device Owner..."
 if ! "$ADB_BIN" shell dpm set-device-owner "$RECEIVER_COMPONENT"; then

@@ -626,7 +626,16 @@ def main():
             sys.exit(1)
 
     log_info(f"Installing {os.path.basename(apk_path)} ...")
-    out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", apk_path])
+    # Suppress Google Play Protect prompt for ADB installations
+    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "verifier_verify_adb_installs", "0"])
+    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "package_verifier_enable", "0"])
+
+    out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", "-g", apk_path])
+
+    # Restore standard verification
+    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "verifier_verify_adb_installs", "1"])
+    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "package_verifier_enable", "1"])
+
     if code != 0 or "Success" not in out:
         log_error(f"APK installation failed: {out} {err}")
         sys.exit(1)

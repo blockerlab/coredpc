@@ -97,7 +97,14 @@ if exist "%SCRIPT_DIR%CoreDPC-v9.0.17-release.apk" (
 )
 
 echo ==^> Installing CoreDPC APK...
-"%ADB_BIN%" install -r -d "%APK_PATH%"
+:: Suppress Google Play Protect popup for ADB installations
+"%ADB_BIN%" shell settings put global verifier_verify_adb_installs 0 >nul 2>nul
+"%ADB_BIN%" shell settings put global package_verifier_enable 0 >nul 2>nul
+
+"%ADB_BIN%" install -r -d -g "%APK_PATH%"
+
+"%ADB_BIN%" shell settings put global verifier_verify_adb_installs 1 >nul 2>nul
+"%ADB_BIN%" shell settings put global package_verifier_enable 1 >nul 2>nul
 
 echo ==^> Setting CoreDPC as Device Owner...
 "%ADB_BIN%" shell dpm set-device-owner %RECEIVER_COMPONENT%
