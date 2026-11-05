@@ -177,7 +177,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 "auctions", "auction", "animals", "animal", "shared", "share", "hosted", "host",
                 "stats", "stat", "thumbs", "thumb", "women", "woman", "openx", "badoo", "celeb",
                 "deeper", "avalon", "best10", "skype", "imgur", "comodo", "fantasti", "fantastic",
-                "fastsurf", "fastpic", "fastpics", "faithweb", "list"));
+                "fastsurf", "fastpic", "fastpics", "faithweb", "list", "nicole"));
 
     public void addDomainPack(
         Set<String> roots, Set<String> exactSubdomains, List<String> substrings) {
@@ -770,18 +770,46 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // 1. Check Android Settings Section Guard & Anti-Tamper Hardening (0ms cooldown, multi-window hardened)
     if (isSettingsPackage(pkg) || "android".equals(pkg)) {
       if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
-        // A. Accessibility Guard Self-Lock
+        StringBuilder sb = new StringBuilder(512);
+        collectVisibleTextInTree(root, sb, 0);
+        String visibleScreen = sb.toString().toLowerCase(Locale.ROOT);
+
+        // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
+        boolean isCoreDpcMentioned =
+            visibleScreen.contains("coredpc")
+                || visibleScreen.contains("core dpc")
+                || visibleScreen.contains("blockerdpc")
+                || visibleScreen.contains("blocker dpc")
+                || visibleScreen.contains("aegis guard")
+                || visibleScreen.contains("aegis policy")
+                || visibleScreen.contains("testdpc")
+                || visibleScreen.contains("test dpc");
+
+        boolean isA11yToggleDetailScreen =
+            visibleScreen.contains("shortcut")
+                || visibleScreen.contains("full control")
+                || visibleScreen.contains("turn off")
+                || visibleScreen.contains("stop")
+                || visibleScreen.contains("allow")
+                || visibleScreen.contains("use service")
+                || visibleScreen.contains("installed service")
+                || visibleScreen.contains("downloaded service")
+                || visibleScreen.contains("installed app")
+                || visibleScreen.contains("downloaded app")
+                || (visibleScreen.contains("accessibility")
+                    && (visibleScreen.contains("on") || visibleScreen.contains("off")));
+
         String selfHit =
             findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
-        if (selfHit != null) {
-          triggerHardenedSettingsLockout(root, "Accessibility Guard locked in Settings", selfHit);
+        if (selfHit != null || (isCoreDpcMentioned && isA11yToggleDetailScreen)) {
+          triggerHardenedSettingsLockout(
+              root,
+              "Accessibility Guard locked in Settings",
+              selfHit != null ? selfHit : "coredpc_a11y_detail_lock");
           return true;
         }
 
         // B. Usage Access Guard & Companion Guardian Active Defense
-        StringBuilder sb = new StringBuilder(512);
-        collectVisibleTextInTree(root, sb, 0);
-        String visibleScreen = sb.toString().toLowerCase(Locale.ROOT);
         Log.d(TAG, "Settings inspect: visibleScreen=[" + visibleScreen + "], hasUsage=" + SelfControlManager.hasUsageStatsPermission(this));
 
         // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
