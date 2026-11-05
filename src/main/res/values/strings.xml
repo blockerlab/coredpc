@@ -16,9 +16,9 @@
 
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
 
-    <string name="app_name">TestDPC Policy</string>
-    <string name="notification_app_name">TestDPC</string>
-    <string name="setup_app_name">Set up Test DPC</string>
+    <string name="app_name">Aegis Guard</string>
+    <string name="notification_app_name">Aegis Guard</string>
+    <string name="setup_app_name">Set up Aegis Guard</string>
     <string name="cancel">Cancel</string>
     <string name="set_up_managed_profile">Set up managed profile</string>
     <string name="set_up_device_owner">Set up device owner</string>
@@ -1323,7 +1323,7 @@
     <string name="credential_manager_policy_title">Enter package name of Credential Provider</string>
 
     <!-- Strings for Self Control policies -->
-    <string name="self_control_title">Device Policy</string>
+    <string name="self_control_title">Aegis Guard</string>
     <string name="self_control_management_title">Device Policy &amp; Security Controls</string>
     <string name="self_control_management_summary">Configure policy enforcement delays, Smart Installation Mode, app management, and tamper protection</string>
 
@@ -1341,7 +1341,7 @@
     <string name="self_control_request_cancelled_toast">Pending change cancelled</string>
     <string name="self_control_change_queued_toast">Change queued! Wait for the cooldown timer to finish, then tap Apply Now.</string>
 
-    <string name="self_control_delay_category">Delay &amp; Tightening Rules</string>
+    <string name="self_control_delay_category">Ratchet &amp; Baseline Vault Rules</string>
     <string name="self_control_delay_title">Cooldown Delay Duration</string>
     <string name="self_control_delay_info">⏱️ COOLDOWN DELAY ARCHITECTURE &amp; GUIDANCE\n\nThe Cooldown Delay enforces the Ratchet Principle:\n• Tightening is Instant: Adding blocked apps, increasing delays, or enabling restrictions happens immediately.\n• Relaxing is Delayed: Turning off a filter or reducing restrictions forces waiting out this cooldown delay.\n\nRECOMMENDED DELAYS &amp; WHERE TO START:\n\n1. Beginner Calibration (Day 1–3): 15 to 30 minutes\n   Recommended starting point. Test your routine apps and ensure everything works without feeling locked down.\n\n2. Daily Sweet Spot: 30 to 60 minutes\n   Recommended daily standard. A 30–60 minute delay introduces sufficient cooling-off friction to interrupt compulsive habits without disrupting planned adjustments.\n\n3. Hardcore Focus: 2 to 4 hours (120–240 min)\n   Ideal for intense study sessions, exam weeks, or deep workdays where distraction cannot be tolerated.\n\n4. Behavioral Benchmark: 24 hours (1,440 min)\n   \"Sleep On It\": Guarantees you can never relax a policy in the same emotional state. You must sleep on every change.\n\n5. Maximum Hardcore Cap: 48 hours (2,880 min)\n   The absolute safety limit. Delays are capped at 48 hours to prevent permanent lockouts during real-world emergencies.\n\n💡 SAFETY NET: Set an Accountability Partner Passcode in Settings! Your partner can unlock or bypass the delay instantly in a legitimate emergency.</string>
     <string name="self_control_delay_zero">0 minutes (Immediate / Testing)</string>
@@ -1566,7 +1566,7 @@
     <string name="self_control_disallow_vpn_info">Enforces UserManager.DISALLOW_CONFIG_VPN.\n\nWhy this matters: Third-party VPN apps create an encrypted tunnel interface (tun0) that sends DNS queries through the VPN\'s own servers, bypassing Android\'s Private DNS filter. Enabling this optional policy blocks VPN apps from starting a tunnel.</string>
 
     <string name="self_control_screen_guard_category">In-App Screen &amp; Content Guard (Optional)</string>
-    <string name="self_control_accessibility_service_label">TestDPC Policy Guard</string>
+    <string name="self_control_accessibility_service_label">Aegis Policy Guard</string>
     <string name="self_control_accessibility_service_description">Optional guard that blocks on-screen keywords, exits YouTube Shorts / Instagram Reels, and locks specific Android Settings sub-screens without blocking Wi-Fi or Bluetooth.</string>
     <string name="self_control_accessibility_status_title">Screen &amp; In-App Accessibility Guard</string>
     <string name="self_control_accessibility_status_active">Active — Enforcing on-screen keywords, Shorts/Reels &amp; Settings sections</string>

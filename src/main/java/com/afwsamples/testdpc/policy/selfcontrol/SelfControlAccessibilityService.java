@@ -498,7 +498,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sAccessibilitySelfLockIndex == null) {
       sAccessibilitySelfLockIndex =
           CompiledKeywordIndex.compile(
-              "use testdpc policy guard,turn off testdpc policy guard,stop testdpc policy guard,"
+              "use aegis policy guard,turn off aegis policy guard,stop aegis policy guard,"
+                  + "use aegis guard,turn off aegis guard,stop aegis guard,"
+                  + "use testdpc policy guard,turn off testdpc policy guard,stop testdpc policy guard,"
                   + "use testdpc screen guard,turn off testdpc screen guard,stop testdpc screen guard,"
                   + "use system policy screen guard,turn off system policy screen guard,stop system policy screen guard");
     }
@@ -712,7 +714,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("track what other apps")
                   || visibleScreen.contains("allows an app to track");
           boolean isTestDpc =
-              visibleScreen.contains("testdpc") || visibleScreen.contains("testdpc policy");
+              visibleScreen.contains("aegis guard")
+                  || visibleScreen.contains("aegis policy")
+                  || visibleScreen.contains("testdpc")
+                  || visibleScreen.contains("testdpc policy");
           if (isUsageScreen && isTestDpc) {
             triggerHardenedSettingsLockout(
                 root, "Usage Access locked to prevent tamper", "testdpc_usage_access");

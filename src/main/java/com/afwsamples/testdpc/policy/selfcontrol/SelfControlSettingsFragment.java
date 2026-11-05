@@ -305,26 +305,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     statusCategory.addPreference(mWriteSecureSettingsPreference);
 
-    // 1. Delay & Tightening Settings
+    // 1. Ratchet & Baseline Vault Settings (Cooldown Delay itself lives at the top of Policies)
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
     delayCategory.setTitle(R.string.self_control_delay_category);
     screen.addPreference(delayCategory);
-
-    mDelayPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_delay_title, R.string.self_control_delay_info));
-    mDelayPreference.setTitle(R.string.self_control_delay_title);
-    mDelayPreference.setKey("delay");
-    mDelayPreference.setOnPreferenceClickListener(
-        pref -> {
-          showDelaySelectionDialog();
-          return true;
-        });
-    delayCategory.addPreference(mDelayPreference);
 
     mInstantTighteningPreference =
         new InfoSwitchPreference(
