@@ -359,6 +359,18 @@ def get_device_accounts(adb_cmd, serial):
     return accounts
 
 
+def get_authenticator_package_map(adb_cmd, serial):
+    """Parses RegisteredServicesCache in dumpsys account to map account type to package name."""
+    out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "account"])
+    type_to_pkg = {}
+    pattern = re.compile(r"ServiceInfo:\s*AuthenticatorDescription\s*\{\s*type=([^,\}]+)\}.*?ComponentInfo\{([^/\}]+)/")
+    for match in pattern.finditer(out):
+        atype = match.group(1).strip()
+        pkg = match.group(2).strip()
+        type_to_pkg[atype] = pkg
+    return type_to_pkg
+
+
 def locate_or_download_apk():
     """Finds local APK or downloads the latest release APK from GitHub."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -508,17 +520,47 @@ def main():
                 print(f"    - {name} ({atype})")
             print("\nAndroid requires temporarily removing accounts in Settings -> Accounts before")
             print("activating Device Owner. You can sign right back into them immediately after this step.")
+            auth_map = get_authenticator_package_map(adb_cmd, serial)
+            removable_pkgs = set()
+            protected_prefixes = ("com.google.android.gms", "com.google.android.gsf", "com.android.", "com.samsung.", "com.osp.app.signin", "android")
+            for _, atype in accounts:
+                pkg = auth_map.get(atype)
+                if pkg and not any(pkg.startswith(p) for p in protected_prefixes):
+                    removable_pkgs.add(pkg)
+
+            print("\nOptions:")
             print("  [1] Open 'Accounts' settings screen on your phone now")
-            print("  [2] Re-check accounts (after removing them)")
-            print("  [3] Try provisioning anyway")
-            c = safe_input("\nSelect [1-3] (default 1): ", "1")
-            if c == "1":
-                run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
-                safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
-            elif c == "2":
-                continue
-            elif c == "3":
-                break
+            if removable_pkgs:
+                print(f"  [2] Auto-remove third-party account apps via ADB ({', '.join(sorted(removable_pkgs))})")
+                print("  [3] Re-check accounts")
+                print("  [4] Try provisioning anyway")
+                c = safe_input("\nSelect [1-4] (default 1): ", "1")
+                if c == "1":
+                    run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
+                    safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
+                elif c == "2":
+                    confirm = safe_input(f"Uninstall {len(removable_pkgs)} app(s) via ADB to clear their accounts? (You can reinstall them after setup) [Y/n]: ", "y").lower()
+                    if confirm in ("y", "yes", ""):
+                        for pkg in sorted(removable_pkgs):
+                            log_info(f"Uninstalling {pkg} ...")
+                            run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
+                        time.sleep(1.5)
+                    continue
+                elif c == "3":
+                    continue
+                elif c == "4":
+                    break
+            else:
+                print("  [2] Re-check accounts")
+                print("  [3] Try provisioning anyway")
+                c = safe_input("\nSelect [1-3] (default 1): ", "1")
+                if c == "1":
+                    run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
+                    safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
+                elif c == "2":
+                    continue
+                elif c == "3":
+                    break
 
     # 7. Locate or Download CoreDPC APK & Install
     log_step("Installing CoreDPC APK...")
