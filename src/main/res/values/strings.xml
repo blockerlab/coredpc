@@ -1442,9 +1442,9 @@
     <string name="self_control_browser_incognito_title">Disable Incognito / Private Mode</string>
     <string name="self_control_browser_incognito_summary">Blocks opening Incognito or InPrivate tabs in Chrome, Edge, Brave &amp; WebViews</string>
     <string name="self_control_browser_incognito_info">Uses Android Enterprise managed configurations to disable Incognito/Private tabs in Chrome, Brave, Edge, Cromite, and Chromium WebViews.\n\nTurning this off requires waiting out your cooldown delay.</string>
-    <string name="self_control_browser_safesearch_title">Force Google SafeSearch</string>
-    <string name="self_control_browser_safesearch_summary">Enforces strict Google SafeSearch across supported browsers &amp; WebViews</string>
-    <string name="self_control_browser_safesearch_info">Enforces Google SafeSearch across supported Chromium browsers (Chrome, Edge, Brave, Cromite) and Android System WebViews.\n\nTurning this off requires waiting out your cooldown delay.</string>
+    <string name="self_control_browser_safesearch_title">Force SafeSearch (Google, Bing, DuckDuckGo &amp; Search)</string>
+    <string name="self_control_browser_safesearch_summary">Forces SafeSearch in browsers &amp; blocks turning off SafeSearch on Google, Bing, DuckDuckGo, Brave &amp; Yahoo</string>
+    <string name="self_control_browser_safesearch_info">Enforces SafeSearch across major search engines in Chromium browsers (Chrome, Edge, Brave, Cromite) and Android System WebViews:\n\n1. Google Search: Enforces ForceGoogleSafeSearch at the browser policy level and blocks accessing google.com/safesearch settings.\n2. DuckDuckGo, Bing, Brave Search, Yahoo, Ecosia &amp; Qwant: Automatically blocks SafeSearch-Off URL parameters (such as kp=-2, adlt=off, safesearch=off, vm=p) so SafeSearch cannot be switched off via search URLs.\n3. DNS-Level SafeSearch (All Apps &amp; Browsers): When paired with CleanBrowsing Family or AdGuard Family in Unified DNS Filtering, SafeSearch CNAMEs (forcesafesearch.google.com, strict.bing.com, safe.duckduckgo.com) are enforced across the entire OS.\n\nTurning this off requires waiting out your cooldown delay.</string>
     <string name="self_control_search_engine_title">Search Engine Access Control</string>
     <string name="self_control_search_engine_info">Controls search engine access across Chromium browsers (Chrome, Edge, Samsung Internet, Brave) and embedded WebViews:\n\n• Unrestricted (Default): All web search engines are accessible.\n\n• Block Alternative Search Engines (SafeSearch Hardening): Blocks over 720 alternative, proxy, and fringe search engines from our curated database. Major search engines (Google, Bing, DuckDuckGo, Brave, Startpage, Ecosia, Qwant, etc.) remain accessible with enforced SafeSearch.\n\n• Strict Allowlist (Approved Engines Only): Locks web search exclusively to the engines you select below. All other search engines—including all 720+ alternative engines—are blocked in Chromium and WebView.\n\nTightening restrictions happens immediately. Relaxing restrictions requires waiting out your cooldown delay.</string>
     <string name="self_control_pending_search_engine_mode">Change Search Engine Restriction Mode</string>
@@ -1512,14 +1512,14 @@
     <string name="self_control_kiosk_start_info">Starts an OS-enforced Lock Task (Kiosk) session for your chosen duration. Switching to non-allowlisted apps is blocked until the session countdown expires.</string>
     <string name="self_control_kiosk_stop_title">End Deep-Focus Session</string>
 
-    <!-- Break-Glass Emergency Recovery & Partner Passcode -->
-    <string name="self_control_break_glass_category">Break-Glass Recovery &amp; Partner Passcode</string>
-    <string name="self_control_passcode_title">Accountability Partner Passcode</string>
-    <string name="self_control_passcode_not_set">Not set — Tap to let a trusted partner set a recovery passcode</string>
-    <string name="self_control_passcode_set">Passcode active (SHA-256) — Can override cooldowns or clear via delay</string>
-    <string name="self_control_passcode_info">Allows a trusted friend or accountability partner to set a secret passcode (stored only as a salted SHA-256 hash).\n\nWith this passcode, any pending change can be applied immediately without waiting for the timer. Removing the passcode without knowing it requires waiting out the cooldown delay.</string>
-    <string name="self_control_passcode_override_button">Use Partner Passcode Now</string>
-    <string name="self_control_pending_clear_passcode">Clear Accountability Partner Passcode</string>
+    <!-- Break-Glass Emergency Recovery & Emergency Override Passcode -->
+    <string name="self_control_break_glass_category">Recovery, Ownership &amp; Admin Controls</string>
+    <string name="self_control_passcode_title">🔑 Emergency Override Passcode (Optional Backup to Delay)</string>
+    <string name="self_control_passcode_not_set">Not set (Recommended: rely on Cooldown Delay, or store a backup code in lockbox.pluckeye.net)</string>
+    <string name="self_control_passcode_set">Backup passcode active (SHA-256) — Can override cooldowns in emergencies</string>
+    <string name="self_control_passcode_info">💡 Why Cooldown Delay is Better Than Passwords:\nIn self-control, time-based Cooldown Delays are far more effective than passwords because you don\'t have to rely on someone else or risk memorizing a password.\n\nWhen to use this Optional Backup Passcode:\nThis feature is strictly an optional backup method in case you ever need to apply a queued change immediately without waiting for the timer. If you choose to set one, NEVER memorize it yourself:\n• Option 1 (Time-Delayed Lockbox): Generate a random code and store it in a free time-delayed online vault such as lockbox.pluckeye.net.\n• Option 2 (Trusted Person): Have a trusted family member or friend type a secret code (stored only as an irreversible SHA-256 hash).\n\nRemoving an active passcode without knowing it requires waiting out your cooldown delay.</string>
+    <string name="self_control_passcode_override_button">Use Emergency Passcode</string>
+    <string name="self_control_pending_clear_passcode">Clear Emergency Override Passcode</string>
     <string name="self_control_emergency_reset_title">Break-Glass Emergency Reset (48h Fail-Safe)</string>
     <string name="self_control_emergency_reset_summary">Queues a 48-hour fail-safe to restore ADB, Settings reset, and exit Kiosk mode</string>
     <string name="self_control_emergency_reset_info">Safety net against accidental lockouts.\n\nQueues an Emergency Reset that becomes ready after 48 hours (or immediately with your Partner Passcode). When applied, it clears ADB blocking, Settings factory-reset blocking, installation locks, and active Kiosk sessions.</string>
@@ -1638,10 +1638,10 @@
     <string name="self_control_transfer_ownership_summary">Transfer Device Owner authority to another management or companion app</string>
     <string name="self_control_transfer_ownership_info">Uses Android 9+ DevicePolicyManager.transferOwnership() to transfer Device Owner authority to another installed management or companion app on the device.\n\nThe target application must declare a DeviceAdminReceiver in its manifest.</string>
 
-    <string name="self_control_blocked_logs_title">Blocked Activity Logs</string>
+    <string name="self_control_blocked_logs_title">Blocked Events Audit Log</string>
     <string name="self_control_blocked_logs_summary">View timestamps, apps, and rules of recently blocked events (%1$d recorded)</string>
-    <string name="self_control_blocked_logs_empty">No blocked activities recorded yet.</string>
-    <string name="self_control_blocked_logs_info">Maintains a persistent on-device audit log of screens, keywords, websites, and apps intercepted by the Screen Accessibility Guard.\n\nTap to review the exact application package, timestamp, and rule that was triggered to audit your focus sessions or troubleshoot false positives.</string>
+    <string name="self_control_blocked_logs_empty">No blocked events recorded yet.</string>
+    <string name="self_control_blocked_logs_info">Maintains an on-device audit log of blocked screens, keywords, websites, browser policy blocks (ERR_BLOCKED_BY_ADMINISTRATOR), and DNS blocks (NXDOMAIN) observed by the Accessibility Guard.\n\n💡 Troubleshooting False Positives:\nIf a normal website or app screen is ever blocked unexpectedly, open the 📋 Log button in the top bar to see the exact domain or keyword that triggered the block, then add that word/domain to \'Whitelist &amp; Safe App Exemptions\'.</string>
 
     <string name="self_control_block_unmanaged_browsers_title">Auto-Block Unmanaged Browsers</string>
     <string name="self_control_block_unmanaged_browsers_summary">Automatically suspends installed browsers that do not support managed enterprise policies</string>
@@ -1691,17 +1691,17 @@
     <string name="self_control_keyword_exempt_apps_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword scanner.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
     <string name="self_control_toast_mode_summary">Choose Diagnostic Masked, Discreet, or Silent mode</string>
 
-    <!-- Baseline Safety Vault -->
-    <string name="self_control_baseline_floor_title">Baseline Safety Delay Floor</string>
-    <string name="self_control_baseline_floor_summary">Irreducible %1$d-minute delay for baseline protections even if general delay is 0</string>
-    <string name="self_control_baseline_floor_info">Ensures essential baseline protections (such as Adult Filter Pack, SafeSearch, Locked Private DNS, and Lock Accessibility Guard) maintain an irreducible cooling-off period even when the general cooldown delay is set to 0 minutes for device troubleshooting.\n\nIncreasing this baseline floor takes effect immediately. Reducing it requires waiting out the current baseline floor or entering your Accountability Partner Passcode.</string>
-    <string name="self_control_baseline_floor_updated_toast">Baseline safety floor set to %1$d minutes</string>
-    <string name="self_control_pending_baseline_floor">Reduce Baseline Safety Floor to %1$d min</string>
+    <!-- Minimum Delay for Critical Protections -->
+    <string name="self_control_baseline_floor_title">🔒 Minimum Delay for Critical Protections</string>
+    <string name="self_control_baseline_floor_summary">Enforces at least a %1$d-minute delay on critical protections even when your main delay is 0m</string>
+    <string name="self_control_baseline_floor_info">Lets you keep a short (or 0-minute) everyday delay for normal app adjustments while enforcing a longer minimum cooldown delay on your most critical protections (such as the Built-in Filter Pack, Unified DNS, SafeSearch, and Accessibility Guard).\n\nEven if you set your main Cooldown Delay to 0 minutes, any policy checked in this list will still require waiting out this Minimum Delay before it can be turned off.\n\nIncreasing this minimum delay takes effect immediately; reducing it requires waiting out the current minimum delay.</string>
+    <string name="self_control_baseline_floor_updated_toast">Minimum delay for critical protections set to %1$d minutes</string>
+    <string name="self_control_pending_baseline_floor">Reduce Minimum Delay for Critical Protections to %1$d min</string>
 
-    <string name="self_control_baseline_policies_title">Designate Baseline Vault Policies</string>
-    <string name="self_control_baseline_policies_summary">%1$d policies protected by baseline safety floor</string>
-    <string name="self_control_baseline_policies_info">Select which policies are armored by the irreducible Baseline Safety Floor.\n\nEven if you reduce your general cooldown delay to 0 minutes for troubleshooting, policies in this vault will still require waiting out the baseline floor (or partner passcode unlock) before they can be disabled or relaxed.\n\nAdding policies to the vault takes effect immediately. Removing a policy requires waiting out the baseline floor.</string>
-    <string name="self_control_baseline_policies_updated_toast">Baseline vault policies updated (%1$d protected)</string>
-    <string name="self_control_pending_baseline_policies">Modify Baseline Vault Protected Policies</string>
+    <string name="self_control_baseline_policies_title">Select Critical Protections</string>
+    <string name="self_control_baseline_policies_summary">%1$d critical protections covered by minimum delay</string>
+    <string name="self_control_baseline_policies_info">Select which critical protections must always require at least your Minimum Delay before they can be turned off—even when your main Cooldown Delay is set to 0 minutes.\n\nAdding protections to this list takes effect immediately; removing a protection requires waiting out the minimum delay.</string>
+    <string name="self_control_baseline_policies_updated_toast">Critical protections list updated (%1$d protected)</string>
+    <string name="self_control_pending_baseline_policies">Modify Critical Protections List</string>
 
 </resources>

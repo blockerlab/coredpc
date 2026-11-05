@@ -85,8 +85,11 @@ public class GitHubUpdateManager {
     void onError(String error);
   }
 
+  public static final String DEFAULT_REPO_SLUG = "John889/coredpc";
+
   public static String getRepoSlug(Context context) {
-    return SelfControlManager.getPrefs(context).getString(KEY_GITHUB_REPO_SLUG, "").trim();
+    String saved = SelfControlManager.getPrefs(context).getString(KEY_GITHUB_REPO_SLUG, "").trim();
+    return TextUtils.isEmpty(saved) ? DEFAULT_REPO_SLUG : saved;
   }
 
   public static void setRepoSlugDirect(Context context, String slug) {

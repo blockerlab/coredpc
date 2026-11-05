@@ -100,7 +100,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   public static final String FRAGMENT_TAG = "SelfControlFragment";
   private static final String KEY_EMPTY_PENDING_PREF = "empty_pending_pref";
-  private static final int[] PRESET_DELAY_MINUTES = {0, 15, 30, 60, 120, 240, 480, 720, 1440, 2880};
+  private static final int[] PRESET_DELAY_MINUTES = {0, 5, 15, 30, 60, 180, 360, 720, 1440, 2880};
 
   private DevicePolicyManager mDpm;
   private UserManager mUserManager;
@@ -438,7 +438,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showInfoDialog(
                     R.string.self_control_builtin_pack_title,
                     R.string.self_control_builtin_pack_info));
-    mBuiltinContentFilterPreference.setTitle("🔞 Built-in Adult Keyword & Domain Filter (22,300+ Rules)");
+    mBuiltinContentFilterPreference.setTitle("🛡️ Built-in Keyword & Domain Filter (22,300+ Rules)");
     mBuiltinContentFilterPreference.setKey("builtin_content_filter");
     mBuiltinContentFilterPreference.setOnPreferenceClickListener(
         pref -> {
@@ -454,31 +454,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             () ->
                 showInfoDialog(
                     R.string.self_control_keywords_title, R.string.self_control_keywords_info));
-    mBlockedKeywordsPreference.setTitle(R.string.self_control_keywords_title);
+    mBlockedKeywordsPreference.setTitle("🚫 Custom Blocked Websites & On-Screen Keywords");
     mBlockedKeywordsPreference.setKey("blocked_keywords");
     mBlockedKeywordsPreference.setOnPreferenceClickListener(
         pref -> {
-          showBlockedKeywordsDialog();
+          showCustomWebsitesAndKeywordsHubDialog();
           return true;
         });
     a11yCategory.addPreference(mBlockedKeywordsPreference);
-
-    mBrowserBlocklistPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_blocklist_title,
-                    R.string.self_control_browser_blocklist_info));
-    mBrowserBlocklistPreference.setTitle(R.string.self_control_browser_blocklist_title);
-    mBrowserBlocklistPreference.setKey("browser_blocklist");
-    mBrowserBlocklistPreference.setOnPreferenceClickListener(
-        pref -> {
-          showUrlBlocklistDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBrowserBlocklistPreference);
 
     mKeywordExemptAppsPreference =
         new InfoPreference(
@@ -488,31 +471,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showInfoDialog(
                     R.string.self_control_keyword_exempt_apps_title,
                     R.string.self_control_keyword_exempt_apps_info));
-    mKeywordExemptAppsPreference.setTitle("✅ Exempt Safe / Study Apps from Screen Scanner");
+    mKeywordExemptAppsPreference.setTitle("✅ Whitelist & Safe App Exemptions");
     mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
     mKeywordExemptAppsPreference.setOnPreferenceClickListener(
         pref -> {
-          showKeywordExemptAppsPicker();
+          showWhitelistAndSafeAppsHubDialog();
           return true;
         });
     a11yCategory.addPreference(mKeywordExemptAppsPreference);
-
-    mBlockedEventsLogPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_blocked_logs_title,
-                    R.string.self_control_blocked_logs_info));
-    mBlockedEventsLogPreference.setTitle("📋 Block Action Feedback & Audit Log");
-    mBlockedEventsLogPreference.setKey("blocked_events_log");
-    mBlockedEventsLogPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockActionFeedbackAndAuditLogDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBlockedEventsLogPreference);
 
     // 5. Browser & WebView Hardening
     PreferenceCategory browserCategory = new PreferenceCategory(prefContext);
@@ -1078,10 +1044,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       mLockDefaultAppsPreference.setSummary(sb.toString());
     }
     List<String> blockedUrls = SelfControlManager.getBrowserUrlBlocklist(context);
-    mBrowserBlocklistPreference.setSummary(
-        blockedUrls.isEmpty()
-            ? getString(R.string.self_control_browser_blocklist_empty)
-            : TextUtils.join(", ", blockedUrls));
+    if (mBrowserBlocklistPreference != null) {
+      mBrowserBlocklistPreference.setSummary(
+          blockedUrls.isEmpty()
+              ? getString(R.string.self_control_browser_blocklist_empty)
+              : TextUtils.join(", ", blockedUrls));
+    }
     if (mBrowserExtensionsPreference != null) {
       List<String> customExts = SelfControlManager.getCustomBrowserExtensions(context);
       boolean plucky = SelfControlManager.isEdgePluckyEnforced(context);
@@ -1135,32 +1103,27 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mBlockedKeywordsPreference != null) {
       List<String> kws = SelfControlManager.getBlockedKeywords(context);
-      Set<String> exempt = SelfControlManager.getKeywordExemptPackages(context);
-      String exemptSuffix =
-          exempt.isEmpty() ? "" : (" • " + exempt.size() + " exempt app(s)");
-      if (kws.isEmpty()) {
-        mBlockedKeywordsPreference.setSummary(
-            getString(R.string.self_control_keywords_empty) + exemptSuffix);
-      } else {
-        int previewCount = Math.min(5, kws.size());
-        String preview = TextUtils.join(", ", kws.subList(0, previewCount));
-        if (kws.size() > previewCount) {
-          preview += "…";
-        }
-        mBlockedKeywordsPreference.setSummary(
-            kws.size() + " blocked keywords active (" + preview + ")" + exemptSuffix);
-      }
+      List<String> urls = SelfControlManager.getBrowserUrlBlocklist(context);
+      String urlStr =
+          urls.isEmpty() ? "Websites: 0 blocked" : ("Websites: " + urls.size() + " blocked");
+      String kwStr =
+          kws.isEmpty() ? "Keywords: 0 blocked" : ("Keywords: " + kws.size() + " blocked");
+      mBlockedKeywordsPreference.setSummary(
+          urlStr + " • " + kwStr + " (Tap to add or edit)");
     }
     if (mKeywordExemptAppsPreference != null) {
+      Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(context);
       Set<String> exempt = SelfControlManager.getKeywordExemptPackages(context);
-      if (exempt.isEmpty()) {
-        mKeywordExemptAppsPreference.setSummary(
-            "Default safe apps exempt (Docs, Keep, Gmail, WhatsApp…). Tap to customize or auto-select study apps.");
-      } else {
-        mKeywordExemptAppsPreference.setSummary(
-            exempt.size()
-                + " custom safe/study app(s) exempt from on-screen keyword & content scanner. Tap to edit.");
-      }
+      String wlStr =
+          ex.isEmpty()
+              ? "Whitelist: 0 domains/words"
+              : ("Whitelist: " + ex.size() + " domain/word exception(s)");
+      String appStr =
+          exempt.isEmpty()
+              ? "Safe Apps: Default set"
+              : ("Safe Apps: " + exempt.size() + " custom exempt");
+      mKeywordExemptAppsPreference.setSummary(
+          wlStr + " • " + appStr + " (Tap to manage or check 📋 Log)");
     }
     if (mProtectedCompanionsPreference != null) {
       Set<String> companions = SelfControlManager.getProtectedCompanionApps(context);
@@ -2117,26 +2080,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
 
-    // 2. Enforcement Layers
-    TextView layersTitle = new TextView(activity);
-    layersTitle.setText("2. Enforcement Layers:");
-    layersTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-    layersTitle.setTextColor(0xFF1A237E);
-    layersTitle.setTextSize(14f);
-    root.addView(layersTitle);
-
-    final CheckBox systemBox = new CheckBox(activity);
-    systemBox.setText("Enforce Android System Private DNS (DoT — covers all apps)");
-    systemBox.setChecked(Util.SDK_INT >= VERSION_CODES.Q);
-    if (Util.SDK_INT < VERSION_CODES.Q) {
-      systemBox.setEnabled(false);
-    }
-    root.addView(systemBox);
-
-    final CheckBox browserBox = new CheckBox(activity);
-    browserBox.setText("Enforce Browser Secure DNS (DoH — Chrome, Edge, Brave)");
-    browserBox.setChecked(true);
-    root.addView(browserBox);
+    // 2. Unified Synchronization Info
+    TextView syncInfo = new TextView(activity);
+    syncInfo.setText(
+        "🔒 Unified Enforcement: Applying a DNS policy automatically synchronizes both Android System Private DNS (DoT across all apps) and Browser Secure DNS (DoH in Chrome, Edge, Brave & WebViews) together.");
+    syncInfo.setTextSize(12.5f);
+    syncInfo.setTextColor(0xFF455A64);
+    root.addView(syncInfo);
 
     // 3. Separate Public Wi-Fi / Captive Portal Assist Section
     View divider = new View(activity);
@@ -2189,12 +2139,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     }
                   }
 
-                  if (systemBox.isChecked() && Util.SDK_INT >= VERSION_CODES.Q) {
+                  if (Util.SDK_INT >= VERSION_CODES.Q) {
                     requestSetPrivateDnsHost(targetDotHost);
                   }
-                  if (browserBox.isChecked()) {
-                    requestSetBrowserDoh(targetDohMode, targetDohTemplate);
-                  }
+                  requestSetBrowserDoh(targetDohMode, targetDohTemplate);
                 })
             .setNegativeButton(android.R.string.cancel, null)
             .create();
@@ -4493,8 +4441,116 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
-            .setTitle("🔞 Built-in Adult Keyword & Domain Filter")
+            .setTitle("🛡️ Built-in Keyword & Domain Filter")
             .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showCustomWebsitesAndKeywordsHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<String> urls = SelfControlManager.getBrowserUrlBlocklist(activity);
+    List<String> kws = SelfControlManager.getBlockedKeywords(activity);
+    boolean urlAsKw = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity);
+
+    String[] items = {
+      "🌐 Custom Website URL Blocklist ("
+          + urls.size()
+          + " blocked • "
+          + (urlAsKw ? "URLs + Keywords" : "URLs Only")
+          + ")…",
+      "🔤 Custom On-Screen Blocked Keywords & Phrases (" + kws.size() + " blocked)…",
+      "✅ Manage Whitelist & Safe App Exemptions…",
+      "📋 View Blocked Events Audit Log…"
+    };
+
+    new AlertDialog.Builder(activity)
+        .setTitle("🚫 Custom Blocked Websites & Keywords")
+        .setItems(
+            items,
+            (d, which) -> {
+              if (which == 0) {
+                showUrlBlocklistDialog();
+              } else if (which == 1) {
+                showBlockedKeywordsDialog();
+              } else if (which == 2) {
+                showWhitelistAndSafeAppsHubDialog();
+              } else if (which == 3) {
+                showBlockedEventsLogDialog();
+              }
+            })
+        .setPositiveButton("Done", null)
+        .show();
+  }
+
+  private void showWhitelistAndSafeAppsHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(activity);
+    Set<String> exemptApps = SelfControlManager.getKeywordExemptPackages(activity);
+    List<SelfControlManager.BlockedEvent> logs = SelfControlManager.getBlockedEventsLog(activity);
+
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    TextView tip = new TextView(activity);
+    tip.setTextSize(13f);
+    tip.setTextColor(0xFF37474F);
+    tip.setPadding(0, 0, 0, pad / 2);
+    tip.setText(
+        "💡 How to Troubleshoot a False Positive:\n"
+            + "1. Tap '📋 View Blocked Events Audit Log' below (or the 📋 Log button in the top bar) to see the exact domain or keyword that triggered the block.\n"
+            + "2. Add that domain/word to 'Allowed Domain & Keyword Whitelist', or exempt a trusted study/productivity app from the screen scanner.");
+    root.addView(tip);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    android.widget.Button wlBtn = new android.widget.Button(activity);
+    wlBtn.setAllCaps(false);
+    wlBtn.setText("✅ Allowed Domain & Keyword Whitelist (" + ex.size() + " whitelisted)…");
+    wlBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBuiltinPackExceptionsDialog();
+        });
+    root.addView(wlBtn);
+
+    android.widget.Button appBtn = new android.widget.Button(activity);
+    appBtn.setAllCaps(false);
+    appBtn.setText(
+        "📱 Exempt Safe / Study Apps from Screen Scanner ("
+            + (exemptApps.isEmpty() ? "Default safe set" : exemptApps.size() + " custom apps")
+            + ")…");
+    appBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showKeywordExemptAppsPicker();
+        });
+    root.addView(appBtn);
+
+    android.widget.Button logBtn = new android.widget.Button(activity);
+    logBtn.setAllCaps(false);
+    logBtn.setText("📋 View Blocked Events Audit Log (" + logs.size() + " events)…");
+    logBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showBlockedEventsLogDialog();
+        });
+    root.addView(logBtn);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("✅ Whitelist & Safe App Exemptions")
+            .setView(root)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
@@ -4581,7 +4637,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     dlg.show();
   }
 
-  private void showBlockActionFeedbackAndAuditLogDialog() {
+  public void showBlockActionFeedbackAndAuditLogDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
@@ -4699,13 +4755,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     input.setText(SelfControlManager.getBuiltinPackExceptionsRaw(activity));
 
     new AlertDialog.Builder(activity)
-        .setTitle("✅ Allowed Exceptions (Global Whitelist)")
+        .setTitle("✅ Allowed Domain & Keyword Whitelist")
         .setMessage(
-            "How Allowed Exceptions Work:\n"
+            "How the Whitelist Works:\n"
                 + "• Any domain or keyword entered here is whitelisted across BOTH the Built-in 22,300+ Filter Pack AND the On-Screen Keyword / URL Scanner (preventing false positives).\n"
-                + "• Note: If a domain is also blocked by an external DNS provider (like CleanBrowsing), DNS-level blocks are controlled by the DNS server itself.\n"
+                + "• 💡 Tip: Not sure which exact word or domain triggered a block? Tap '📋 Check Log' below (or '📋 Log' in the top bar) to see the exact trigger!\n"
+                + "• Note: External DNS-level blocks (like CleanBrowsing) are controlled by the DNS server itself.\n"
                 + "• Adding new exceptions requires waiting out your cooldown delay:")
         .setView(input)
+        .setNeutralButton(
+            "📋 Check Log",
+            (dialog, which) -> showBlockedEventsLogDialog())
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
@@ -5326,6 +5386,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setTitle(R.string.self_control_blocked_logs_title)
         .setView(scrollView)
         .setPositiveButton(android.R.string.ok, null)
+        .setNegativeButton(
+            "✅ Whitelist / Exempt…",
+            (dialog, which) -> showWhitelistAndSafeAppsHubDialog())
         .setNeutralButton(
             "Clear Logs",
             (dialog, which) -> {
@@ -5406,7 +5469,35 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showCustomDelayPrompt();
               }
             })
+        .setNeutralButton(
+            "💡 Delay Guide & Recommendations",
+            (dialog, which) -> showDelayRecommendationsGuideDialog())
         .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showDelayRecommendationsGuideDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("💡 Cooldown Delay Guide & Recommendations")
+        .setMessage(
+            "How Cooldown Delay Works:\n"
+                + "• Tightening protection (adding blocks or increasing delay) takes effect immediately.\n"
+                + "• Loosening protection (turning off a filter or reducing delay) starts a countdown timer. Once the countdown finishes, you have a 30-minute confirmation window to tap 'Apply Now' before the request automatically expires.\n\n"
+                + "Recommended Delay Progression:\n"
+                + "• Day 1 (Setup & Testing — 0m or 5m): Keep the delay at 0 or 5 minutes while you test your DNS, websites, and app rules so you can fix any mistake right away.\n"
+                + "• Week 1 (Initial Buffer — 15m to 30m): Long enough for a sudden urge or impulse to pass, while still allowing same-day adjustments.\n"
+                + "• Everyday Sweet Spot (1 hour to 6 hours): Strong protection against impulsive changes without locking you out overnight.\n"
+                + "• Maximum Protection (12h to 48h): Forces you to sleep on any decision before weakening your setup.\n\n"
+                + "🔒 Pro Tip — Two-Tier Delay:\n"
+                + "In Settings -> 'Minimum Delay for Critical Protections', you can set a longer minimum delay (e.g. 6h or 24h) specifically for your Adult Filter, DNS, and SafeSearch while keeping your main delay short (e.g. 5m or 15m) for normal apps!")
+        .setPositiveButton(
+            "Choose Delay…",
+            (d, w) -> showDelaySelectionDialog())
+        .setNegativeButton(android.R.string.ok, null)
         .show();
   }
 
@@ -5480,24 +5571,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private String formatDelayOptionLabel(int minutes) {
     if (minutes == 0) {
       return getString(R.string.self_control_delay_zero);
+    } else if (minutes == 5) {
+      return "5 minutes (Quick friction against accidental taps)";
     } else if (minutes == 15) {
-      return "15 minutes (Beginner Calibration)";
+      return "15 minutes (Short urge cooling-off buffer)";
     } else if (minutes == 30) {
-      return "30 minutes (Standard Cooldown)";
+      return "30 minutes (Standard impulse buffer)";
     } else if (minutes == 60) {
-      return "1 hour (Daily Sweet Spot - Recommended)";
-    } else if (minutes == 120) {
-      return "2 hours (Hardcore Focus)";
-    } else if (minutes == 240) {
-      return "4 hours (Deep Work)";
-    } else if (minutes == 480) {
-      return "8 hours (Workday Lock)";
+      return "1 hour (Recommended everyday balance)";
+    } else if (minutes == 180) {
+      return "3 hours (Extended cooling-off wait)";
+    } else if (minutes == 360) {
+      return "6 hours (Strong multi-hour buffer)";
     } else if (minutes == 720) {
-      return "12 hours (Half Day)";
+      return "12 hours (Overnight / Next-day wait)";
     } else if (minutes == 1440) {
-      return "24 hours (1 day - Sleep On It)";
+      return "24 hours (1 Day — Sleep on it before changing)";
     } else if (minutes == 2880) {
-      return "48 hours (2 days - Maximum Safety Cap)";
+      return "48 hours (2 Days — Maximum safety cap)";
     } else {
       return formatMinutesLabel(minutes);
     }

@@ -131,6 +131,9 @@ public class PolicyManagementActivity extends DumpableActivity
 
   @Override
   public boolean onCreateOptionsMenu(Menu menu) {
+    MenuItem logItem = menu.add(Menu.NONE, 9998, Menu.NONE, "📋 Log");
+    logItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+
     MenuItem searchItem = menu.add(Menu.NONE, R.id.action_show_search, Menu.NONE, R.string.menu_search_title);
     searchItem.setIcon(R.drawable.ic_search);
     searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
@@ -145,6 +148,10 @@ public class PolicyManagementActivity extends DumpableActivity
   public boolean onPrepareOptionsMenu(Menu menu) {
     Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
     boolean isSearching = currFragment instanceof com.afwsamples.testdpc.search.PolicySearchFragment;
+    MenuItem logItem = menu.findItem(9998);
+    if (logItem != null) {
+      logItem.setVisible(!isSearching);
+    }
     MenuItem searchItem = menu.findItem(R.id.action_show_search);
     if (searchItem != null) {
       searchItem.setVisible(!isSearching);
@@ -163,6 +170,22 @@ public class PolicyManagementActivity extends DumpableActivity
     int itemId = item.getItemId();
     if (itemId == id.home) {
       getFragmentManager().popBackStack();
+      return true;
+    } else if (itemId == 9998) {
+      Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
+      if (currFragment instanceof SelfControlFragment) {
+        ((SelfControlFragment) currFragment).showBlockActionFeedbackAndAuditLogDialog();
+      } else {
+        while (getFragmentManager().getBackStackEntryCount() > 0) {
+          getFragmentManager().popBackStackImmediate();
+        }
+        switchToPoliciesTab();
+        getFragmentManager().executePendingTransactions();
+        Fragment f = getFragmentManager().findFragmentById(R.id.container);
+        if (f instanceof SelfControlFragment) {
+          ((SelfControlFragment) f).showBlockActionFeedbackAndAuditLogDialog();
+        }
+      }
       return true;
     } else if (itemId == R.id.action_show_search) {
       Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);

@@ -475,7 +475,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       actions.add(() -> promptEarlyUnlockWithDelay(remainingMillis));
 
       if (SelfControlManager.hasPartnerPasscode(activity)) {
-        options.add("Partner Passcode Instant Unlock");
+        options.add("Use Emergency Override Passcode");
         actions.add(this::promptPartnerPasscodeToStopPanic);
       }
 
@@ -690,11 +690,11 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     }
     final EditText input = new EditText(activity);
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-    input.setHint("Enter Partner Passcode");
+    input.setHint("Enter Emergency Override Passcode");
 
     new AlertDialog.Builder(activity)
         .setTitle("End Lockdown Early")
-        .setMessage("Enter your Accountability Partner Passcode to lift the active lockdown session:")
+        .setMessage("Enter your Emergency Override Passcode to lift the active lockdown session:")
         .setView(input)
         .setPositiveButton(
             android.R.string.ok,
@@ -704,7 +704,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 Toast.makeText(activity, "Lockdown session ended early", Toast.LENGTH_SHORT).show();
                 refreshAllUi();
               } else {
-                Toast.makeText(activity, "Invalid Partner Passcode", Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "Invalid Emergency Passcode", Toast.LENGTH_SHORT).show();
               }
             })
         .setNegativeButton(android.R.string.cancel, null)

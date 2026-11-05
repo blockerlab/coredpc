@@ -1550,6 +1550,17 @@ public class SelfControlManager {
   private static final Set<String> SYSTEM_BENIGN_KEYWORDS =
       new HashSet<>(
           Arrays.asList(
+              "home", "back", "next", "more", "menu", "info", "help", "free", "open", "play",
+              "view", "page", "site", "main", "work", "time", "chat", "news", "mail", "file",
+              "save", "edit", "copy", "link", "send", "call", "text", "read", "find", "book",
+              "note", "apps", "data", "wifi", "sync", "dark", "lock", "safe", "test", "core",
+              "search", "settings", "account", "support", "start", "phone", "delay", "move",
+              "hide", "power", "private", "now", "net", "land", "men", "adult", "alt", "angel",
+              "aurora", "bedroom", "bun", "crypt", "dim", "din", "dispute", "east", "express",
+              "firefly", "freedom", "gauge", "herein", "homestead", "lender", "literally",
+              "mandatory", "maxim", "moral", "mysterious", "nifty", "onion", "orca", "pan",
+              "passion", "pawn", "plush", "pluto", "polaris", "priced", "prior", "proxy", "pub",
+              "radical", "recipe", "restrict", "ribbon", "google", "youtube", "android", "chrome",
               "facebook", "articles", "article", "signup", "signin", "login", "tools", "users",
               "user", "profiles", "profile", "projects", "project", "groups", "group", "styles",
               "style", "previews", "preview", "redirects", "redirect", "recruits", "recruit",
@@ -1560,12 +1571,27 @@ public class SelfControlManager {
               "deeper", "avalon", "best10", "skype", "imgur", "comodo", "fantasti", "fantastic",
               "fastsurf", "fastpic", "fastpics", "faithweb", "list"));
 
-  private static void appendJsonArrayToCsv(JSONObject obj, String key, StringBuilder sb, Set<String> exceptions) {
+  public static boolean isBenignSystemKeyword(String word) {
+    if (word == null) {
+      return true;
+    }
+    return SYSTEM_BENIGN_KEYWORDS.contains(word.trim().toLowerCase(Locale.ROOT));
+  }
+
+  private static void appendJsonArrayToCsv(
+      JSONObject obj,
+      String key,
+      StringBuilder sb,
+      Set<String> exceptions,
+      Set<String> excludedDomainStems) {
     JSONArray arr = obj.optJSONArray(key);
     if (arr != null) {
       for (int i = 0; i < arr.length(); i++) {
         String k = arr.optString(i, "").trim().toLowerCase(Locale.ROOT);
-        if (!k.isEmpty() && !exceptions.contains(k) && !SYSTEM_BENIGN_KEYWORDS.contains(k)) {
+        if (!k.isEmpty()
+            && !exceptions.contains(k)
+            && !SYSTEM_BENIGN_KEYWORDS.contains(k)
+            && (excludedDomainStems == null || !excludedDomainStems.contains(k))) {
           if (sb.length() > 0) {
             sb.append(',');
           }
@@ -1614,6 +1640,7 @@ public class SelfControlManager {
       boolean subProxy = isPackSubProxiesEnabled(context);
       boolean subAi = isPackSubAiNsfwEnabled(context);
       boolean subViewers = isPackSubAnonViewersEnabled(context);
+      boolean domainsAsKeywords = isBuiltinPackDomainsAsKeywordsEnabled(context);
 
       if (subAdult || subProxy || subAi || subViewers) {
         appendJsonArrayToList(sCachedPackJson, "domains", domains, exceptions);
@@ -1621,42 +1648,51 @@ public class SelfControlManager {
       if (subAdult) {
         appendJsonArrayToSet(sCachedPackJson, "roots", roots, exceptions);
         appendJsonArrayToSet(sCachedPackJson, "subdomains", subdomains, exceptions);
-        appendJsonArrayToList(sCachedPackJson, "substrings", substrings, exceptions);
+        if (domainsAsKeywords) {
+          appendJsonArrayToList(sCachedPackJson, "substrings", substrings, exceptions);
+        }
+      }
+      Set<String> excludedDomainStems = null;
+      if (!domainsAsKeywords) {
+        // When Domain-as-Keywords is OFF, exclude single-word domain stems from "keywords"
+        // so domains are only blocked when visited as URLs, while keeping performer names & phrases.
+        excludedDomainStems = new HashSet<>(4500);
+        JSONArray rArr = sCachedPackJson.optJSONArray("roots");
+        if (rArr != null) {
+          for (int i = 0; i < rArr.length(); i++) {
+            String r = rArr.optString(i, "");
+            int dot = r.indexOf('.');
+            if (dot > 0) {
+              excludedDomainStems.add(r.substring(0, dot).toLowerCase(Locale.ROOT));
+            }
+          }
+        }
       }
       if (subPerf) {
-        appendJsonArrayToCsv(sCachedPackJson, "keywords", kwBuilder, exceptions);
+        appendJsonArrayToCsv(
+            sCachedPackJson, "keywords", kwBuilder, exceptions, excludedDomainStems);
       }
       if (subProxy) {
         appendJsonArrayToSet(sCachedPackJson, "proxy_roots", roots, exceptions);
         appendJsonArrayToSet(sCachedPackJson, "proxy_subs", subdomains, exceptions);
-        appendJsonArrayToList(sCachedPackJson, "proxy_substrings", substrings, exceptions);
-        appendJsonArrayToCsv(sCachedPackJson, "proxy_keywords", kwBuilder, exceptions);
+        if (domainsAsKeywords) {
+          appendJsonArrayToList(sCachedPackJson, "proxy_substrings", substrings, exceptions);
+        }
+        appendJsonArrayToCsv(sCachedPackJson, "proxy_keywords", kwBuilder, exceptions, null);
       }
       if (subAi) {
         appendJsonArrayToSet(sCachedPackJson, "ai_roots", roots, exceptions);
         appendJsonArrayToSet(sCachedPackJson, "ai_subs", subdomains, exceptions);
-        appendJsonArrayToList(sCachedPackJson, "ai_substrings", substrings, exceptions);
-        appendJsonArrayToCsv(sCachedPackJson, "ai_keywords", kwBuilder, exceptions);
+        if (domainsAsKeywords) {
+          appendJsonArrayToList(sCachedPackJson, "ai_substrings", substrings, exceptions);
+        }
+        appendJsonArrayToCsv(sCachedPackJson, "ai_keywords", kwBuilder, exceptions, null);
       }
       if (subViewers) {
         appendJsonArrayToSet(sCachedPackJson, "viewer_roots", roots, exceptions);
         appendJsonArrayToSet(sCachedPackJson, "viewer_subs", subdomains, exceptions);
-        appendJsonArrayToList(sCachedPackJson, "viewer_substrings", substrings, exceptions);
-      }
-      if (isBuiltinPackDomainsAsKeywordsEnabled(context)) {
-        for (String root : roots) {
-          int dotIdx = root.indexOf('.');
-          if (dotIdx >= 4) {
-            String stem = root.substring(0, dotIdx).toLowerCase(Locale.ROOT);
-            if (!exceptions.contains(stem)
-                && !exceptions.contains(root)
-                && !SYSTEM_BENIGN_KEYWORDS.contains(stem)) {
-              if (kwBuilder.length() > 0) {
-                kwBuilder.append(',');
-              }
-              kwBuilder.append(stem);
-            }
-          }
+        if (domainsAsKeywords) {
+          appendJsonArrayToList(sCachedPackJson, "viewer_substrings", substrings, exceptions);
         }
       }
     } catch (Exception e) {
@@ -3110,6 +3146,27 @@ public class SelfControlManager {
       browserRestrictions.putBoolean("AllowDeletingBrowserHistory", false);
     }
     List<String> blockedUrls = new ArrayList<>(getBrowserUrlBlocklist(context));
+    if (isBrowserSafeSearchForced(context)) {
+      // Multi-engine SafeSearch enforcement: block SafeSearch-Off URL flags & preference pages
+      blockedUrls.add("google.com/safesearch*");
+      blockedUrls.add("www.google.com/safesearch*");
+      blockedUrls.add("google.com/preferences*");
+      blockedUrls.add("www.google.com/preferences*");
+      blockedUrls.add("duckduckgo.com/?*kp=-2*");
+      blockedUrls.add("duckduckgo.com/?*kp=-1*");
+      blockedUrls.add("duckduckgo.com/settings*");
+      blockedUrls.add("start.duckduckgo.com/?*kp=-2*");
+      blockedUrls.add("bing.com/*adlt=off*");
+      blockedUrls.add("bing.com/*adlt=demote*");
+      blockedUrls.add("www.bing.com/*adlt=off*");
+      blockedUrls.add("www.bing.com/account/general*");
+      blockedUrls.add("search.brave.com/*safesearch=off*");
+      blockedUrls.add("search.yahoo.com/preferences*");
+      blockedUrls.add("search.yahoo.com/*vm=p*");
+      blockedUrls.add("ecosia.org/*safesearch=0*");
+      blockedUrls.add("www.ecosia.org/*safesearch=0*");
+      blockedUrls.add("qwant.com/*&s=0*");
+    }
     if (isShortsAndReelsBlocked(context)) {
       blockedUrls.add("youtube.com/shorts*");
       blockedUrls.add("m.youtube.com/shorts*");

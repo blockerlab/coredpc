@@ -271,9 +271,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     statusCategory.addPreference(mManagementStatusPreference);
 
-    // 2. Ratchet & Core Red-Line Vault Rules (Cooldown Delay itself lives at the top of Policies)
+    // 2. Ratchet & Minimum Delay for Critical Protections (Main Cooldown Delay lives at the top of Policies)
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle("⏱️ Ratchet & Core Red-Line Delay Rules");
+    delayCategory.setTitle("⏱️ Ratchet & Minimum Delay Rules");
     screen.addPreference(delayCategory);
 
     mInstantTighteningPreference =
@@ -302,7 +302,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_baseline_floor_title,
                     R.string.self_control_baseline_floor_info));
-    mBaselineFloorPreference.setTitle("🛡️ Core Red-Line Vault (Minimum Delay Floor)");
+    mBaselineFloorPreference.setTitle("🔒 Minimum Delay for Critical Protections");
     mBaselineFloorPreference.setKey("baseline_floor");
     mBaselineFloorPreference.setOnPreferenceClickListener(
         pref -> {
@@ -554,14 +554,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       Set<String> policies = SelfControlManager.getBaselinePolicies(context);
       if (floorMin <= 0 || policies.isEmpty()) {
         mBaselineFloorPreference.setSummary(
-            "Off — All policies use your standard Cooldown Delay");
+            "Off — All policies use your main Cooldown Delay");
       } else {
         mBaselineFloorPreference.setSummary(
-            "Minimum "
+            "Enforces at least "
                 + formatMinutesLabel(floorMin)
-                + " delay enforced on "
+                + " delay on "
                 + policies.size()
-                + " core red-line protections (even when standard delay is 0m)");
+                + " critical protections (even when main delay is 0m)");
       }
     }
     if (mPartnerPasscodePreference != null) {
@@ -714,20 +714,27 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (!SelfControlManager.hasPartnerPasscode(activity)) {
       final EditText input = new EditText(activity);
       input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-      input.setHint("Enter new Partner Passcode");
+      input.setHint("Enter Emergency Override Passcode");
 
       new AlertDialog.Builder(activity)
           .setTitle(R.string.self_control_passcode_title)
           .setMessage(
-              "Have your trusted friend or accountability partner enter a passcode. Only its SHA-256 hash is saved.")
+              "💡 Why Cooldown Delay is Better:\n"
+                  + "• Time-based Cooldown Delay is the primary, most reliable way to use CoreDPC — you don't need any password at all.\n"
+                  + "• This passcode is strictly an OPTIONAL backup to override the timer in an emergency.\n\n"
+                  + "🛡️ How to Store a Backup Passcode Safely (Never Memorize It!):\n"
+                  + "1. Time-Delayed Lockbox: Generate a random passcode and store it in lockbox.pluckeye.net (a free time-delayed lockbox).\n"
+                  + "2. Trusted Person: Or ask a trusted family member/friend to type a secret code below.\n\n"
+                  + "(Only an irreversible SHA-256 hash is stored on your device.)")
           .setView(input)
           .setPositiveButton(
-              android.R.string.ok,
+              "Save Backup Passcode",
               (dialog, which) -> {
                 String code = input.getText().toString().trim();
                 if (!code.isEmpty()) {
                   SelfControlManager.setPartnerPasscode(activity, code);
-                  Toast.makeText(activity, "Partner Passcode set", Toast.LENGTH_SHORT).show();
+                  Toast.makeText(activity, "Emergency Override Passcode set", Toast.LENGTH_SHORT)
+                      .show();
                   refreshUi();
                 }
               })
@@ -736,9 +743,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     } else {
       new AlertDialog.Builder(activity)
           .setTitle(R.string.self_control_passcode_title)
-          .setMessage("A Partner Passcode is currently active. Would you like to queue clearing it?")
+          .setMessage(
+              "An Emergency Override Passcode is currently active (as an optional backup to your Cooldown Delay).\n\n"
+                  + "Would you like to queue removing it?")
           .setPositiveButton(
-              "Queue Clear (Delayed)",
+              "Queue Removal (Delayed)",
               (dialog, which) -> {
                 if (SelfControlManager.getDelayMinutes(activity) == 0) {
                   SelfControlManager.setPartnerPasscode(activity, "");
@@ -833,16 +842,16 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     info.setTextColor(0xFF455A64);
     info.setPadding(0, 0, 0, pad / 2);
     info.setText(
-        "ℹ️ Why Use the Core Red-Line Vault?\n"
-            + "• Suppose you want a 0-minute or 5-minute everyday delay so you can easily adjust normal apps or settings, BUT you never want to impulsively disable your Adult Filter, DNS, or SafeSearch.\n"
-            + "• Any policy checked in your Core Red-Line Vault will ALWAYS require at least the Vault Minimum Delay Floor to disable — even when your main Cooldown Delay is set to 0 minutes.");
+        "ℹ️ How Minimum Delay for Critical Protections Works:\n"
+            + "• Suppose you want to keep your main Cooldown Delay short (e.g. 0 or 5 minutes) so you can easily adjust everyday apps or settings, BUT you still want a longer waiting period before you can turn off your core filters (like the 22,300+ Filter, Unified DNS, or SafeSearch).\n"
+            + "• Any protection checked below will ALWAYS require waiting out at least this Minimum Delay before it can be turned off — even when your main Cooldown Delay is set to 0 minutes.");
     root.addView(info);
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
     android.widget.Button floorBtn = new android.widget.Button(activity);
     floorBtn.setAllCaps(false);
-    floorBtn.setText("⏱️ Vault Minimum Delay Floor: " + floorLabel + " (Tap to Change)");
+    floorBtn.setText("⏱️ Minimum Delay Duration: " + floorLabel + " (Tap to Change)");
     floorBtn.setOnClickListener(
         v -> {
           if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -853,7 +862,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     android.widget.Button polBtn = new android.widget.Button(activity);
     polBtn.setAllCaps(false);
     polBtn.setText(
-        "🛡️ Choose Core Red-Line Policies ("
+        "🛡️ Select Critical Protections ("
             + policies.size()
             + " / "
             + BASELINE_POLICY_KEYS.length
@@ -867,7 +876,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
-            .setTitle("🛡️ Core Red-Line Vault (Two-Tier Delay)")
+            .setTitle("🔒 Minimum Delay for Critical Protections")
             .setView(root)
             .setPositiveButton("Done", (d, w) -> refreshUi())
             .create();
@@ -961,7 +970,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         getString(R.string.self_control_delay_custom_option);
 
     new AlertDialog.Builder(activity)
-        .setTitle("Vault Minimum Delay Floor")
+        .setTitle("Select Minimum Delay Duration")
         .setItems(
             options,
             (dialog, which) -> {

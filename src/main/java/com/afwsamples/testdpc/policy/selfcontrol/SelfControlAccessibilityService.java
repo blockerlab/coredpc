@@ -581,13 +581,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               int dot = hostNoWww.indexOf('.');
               if (dot >= 3) {
                 String stem = hostNoWww.substring(0, dot);
-                if (!exceptions.contains(stem)) {
+                if (!exceptions.contains(stem)
+                    && !SelfControlManager.isBenignSystemKeyword(stem)) {
                   idx.addRule(stem);
                 }
               }
             }
           } else {
-            idx.addRule(clean);
+            if (!SelfControlManager.isBenignSystemKeyword(clean)) {
+              idx.addRule(clean);
+            }
           }
         }
         idx.addDomainPack(roots, subs, null);
@@ -1074,6 +1077,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           return true;
         }
       }
+
+      // 7. Passive Audit Logging for Browser Policy & DNS Web Filter Blocks
+      if (isBrowserPackage(pkg)) {
+        checkAndLogBrowserOrDnsErrorPage(pkg, scanRoot);
+      }
     } finally {
       if (scanRoot != root && scanRoot != null) {
         scanRoot.recycle();
@@ -1349,6 +1357,51 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     return null;
+  }
+
+  private long mLastBrowserErrorLogMillis = 0L;
+  private String mLastBrowserErrorLogKey = "";
+
+  private void checkAndLogBrowserOrDnsErrorPage(String pkg, AccessibilityNodeInfo root) {
+    if (root == null) {
+      return;
+    }
+    StringBuilder sb = new StringBuilder();
+    collectVisibleTextInTree(root, sb, 0);
+    String lower = sb.toString().toLowerCase(Locale.ROOT);
+    String blockType = null;
+    if (lower.contains("err_blocked_by_administrator")
+        || lower.contains("blocked by your administrator")) {
+      blockType = "Browser URL Blocklist";
+    } else if (lower.contains("dns_probe_finished_nxdomain")
+        || lower.contains("err_name_not_resolved")
+        || lower.contains("dns_probe_possible")) {
+      blockType = "DNS / Web Filter Block";
+    }
+    if (blockType == null) {
+      return;
+    }
+    // Extract the first domain-like token from the visible text to include in the Audit Log
+    String detectedHost = "blocked-site";
+    for (String tok : lower.split("[\\s/\"'<>(),]+")) {
+      if (tok.length() >= 4
+          && tok.contains(".")
+          && !tok.startsWith(".")
+          && !tok.endsWith(".")
+          && !tok.contains("err_")
+          && !tok.contains("dns_")) {
+        detectedHost = tok;
+        break;
+      }
+    }
+    long now = System.currentTimeMillis();
+    String key = pkg + ":" + blockType + ":" + detectedHost;
+    if (key.equals(mLastBrowserErrorLogKey) && (now - mLastBrowserErrorLogMillis) < 10000L) {
+      return;
+    }
+    mLastBrowserErrorLogKey = key;
+    mLastBrowserErrorLogMillis = now;
+    SelfControlManager.logBlockedEvent(this, pkg, blockType, detectedHost);
   }
 
   private void clearEditableNodeText(AccessibilityNodeInfo editableNode) {
