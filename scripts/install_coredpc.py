@@ -341,11 +341,21 @@ def get_secondary_users(adb_cmd, serial):
 def get_device_accounts(adb_cmd, serial):
     out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "account"])
     accounts = []
-    pattern = re.compile(r"Account\s*\{\s*name=([^,\}]+),\s*type=([^,\}]+)")
-    for match in pattern.finditer(out):
-        name = match.group(1).strip()
-        atype = match.group(2).strip()
-        accounts.append((name, atype))
+    in_accounts_block = False
+    for line in out.splitlines():
+        line_strip = line.strip()
+        if line_strip.startswith("Accounts:") or line_strip.startswith("Accounts count:"):
+            in_accounts_block = True
+            continue
+        if in_accounts_block:
+            if not line_strip or "Accounts History" in line_strip or "AccountId" in line_strip or line_strip.startswith("User UserInfo"):
+                in_accounts_block = False
+                continue
+            m = re.match(r"Account\s*\{\s*name=([^,\}]+),\s*type=([^,\}]+)\}", line_strip)
+            if m:
+                accounts.append((m.group(1).strip(), m.group(2).strip()))
+            elif not line.startswith("    "):
+                in_accounts_block = False
     return accounts
 
 
@@ -353,12 +363,13 @@ def locate_or_download_apk():
     """Finds local APK or downloads the latest release APK from GitHub."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
+        os.path.join(script_dir, "..", "CoreDPC-v9.0.17-release.apk"),
+        os.path.join(script_dir, "CoreDPC-v9.0.17-release.apk"),
         "CoreDPC-v9.0.17-release.apk",
         "CoreDPC-release.apk",
-        "TestDPC-Policy-Release.apk",
-        os.path.join(script_dir, "CoreDPC-v9.0.17-release.apk"),
-        os.path.join(script_dir, "TestDPC-Policy-Release.apk"),
         os.path.join(script_dir, "..", "TestDPC-Policy-Release.apk"),
+        os.path.join(script_dir, "TestDPC-Policy-Release.apk"),
+        "TestDPC-Policy-Release.apk",
         os.path.join(script_dir, "..", "bazel-bin", "testdpc.apk"),
     ]
     # Also check any CoreDPC-*.apk in current or script dir
@@ -595,13 +606,29 @@ def main():
     run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-n", ACTIVITY_COMPONENT])
     log_success("CoreDPC is now open on your phone.")
 
-    print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
-    print("                 COREDPC SETUP COMPLETE & VERIFIED                  ")
-    print("=" * 68 + f"{Colors.RESET}")
-    print("\nNext Steps:")
-    print("  1. Re-add your Google or other accounts in Settings -> Accounts.")
-    print("  2. Configure your filters, DNS, and apps in CoreDPC (keep delay at 0m or 5m while testing).")
-    print("  3. Once verified, increase your Cooldown Delay (e.g. 1 hour to 24 hours).\n")
+    # Final Verification
+    final_is_do, final_is_po, _, _ = check_management_status(adb_cmd, serial)
+    if final_is_do:
+        print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
+        print("                 COREDPC SETUP COMPLETE & VERIFIED                  ")
+        print("=" * 68 + f"{Colors.RESET}")
+        print("\nNext Steps:")
+        print("  1. Re-add your Google or other accounts in Settings -> Accounts.")
+        print("  2. Configure your filters, DNS, and apps in CoreDPC (keep delay at 0m or 5m while testing).")
+        print("  3. Once verified, increase your Cooldown Delay (e.g. 1 hour to 24 hours).\n")
+    else:
+        print(f"\n{Colors.BOLD}{Colors.YELLOW}" + "=" * 68)
+        print("       COREDPC INSTALLED (PARTIAL SETUP - DEVICE OWNER PENDING)     ")
+        print("=" * 68 + f"{Colors.RESET}")
+        print("\nStatus:")
+        print("  - CoreDPC APK: Installed")
+        print("  - Accessibility Guard Service: Enabled")
+        print("  - WRITE_SECURE_SETTINGS: Granted")
+        print("  - Device Owner Authority: PENDING (blocked by active accounts)")
+        print("\nTo complete full Device Owner activation (tamper-proofing & package suspension):")
+        print("  1. Open Settings -> Accounts on your phone and temporarily remove remaining accounts.")
+        print("  2. Re-run this script to provision Device Owner in 1 second.")
+        print("  3. Sign right back into your accounts immediately after.\n")
 
 
 if __name__ == "__main__":
