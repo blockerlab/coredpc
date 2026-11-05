@@ -27,6 +27,7 @@ if [ -z "$ADB_BIN" ]; then
     "$SCRIPT_DIR/.platform-tools/platform-tools/adb" \
     "./.platform-tools/platform-tools/adb" \
     "$HOME/Library/Android/sdk/platform-tools/adb" \
+    "$HOME/android-tools/sdk/platform-tools/adb" \
     "$HOME/Android/Sdk/platform-tools/adb" \
     "/opt/homebrew/bin/adb" \
     "/usr/local/bin/adb"; do
