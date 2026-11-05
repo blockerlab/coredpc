@@ -1,135 +1,121 @@
-Test Device Policy Control (Test DPC) App
-=========================================
+# CoreDPC (Enterprise Self-Control & Accountability DPC)
+=========================================================
 
-Test DPC is an app designed to help EMMs, ISVs, and OEMs to test their applications and platforms in a Android enterprise managed profile (i.e. work profile). It serves as both a sample Device Policy Controller and a testing application to flex the APIs available for Android enterprise. It supports devices running Android 5.0 Lollipop or later.
+**CoreDPC** is an enterprise-grade Android Device Policy Controller (built upon Android Enterprise and TestDPC APIs) designed for digital wellbeing, content filtering, and robust self-control.
 
-See the [documentation](https://developer.android.com/work/index.html) to learn more about Android in the enterprise.
+By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enforces protection policies at the OS kernel level—making rules tamper-proof and immune to standard uninstallation, task killing, or settings tampering.
 
-## Getting Started
+---
 
-This sample uses the Bazel build system. To build this project, use the "bazel build testdpc" command.
+## 🚀 Key Features
 
-This app can also be found [on the Play store](https://play.google.com/store/apps/details?id=com.afwsamples.testdpc).
+* **⏱️ Asymmetric Cooldown Delay Shield**:
+  * Tightening protections (adding domain blocks, enforcing SafeSearch, enabling DNS) takes effect **immediately**.
+  * Loosening protections or reducing delay requires waiting out an enforced **Cooldown Delay** (e.g. 15m, 1h, 12h, 24h, 48h). Once elapsed, an explicit 30-minute confirmation window prevents impulse decisions.
+  * **Two-Tier Minimum Delay**: Keep everyday delay short (e.g. 5m) for normal apps while locking critical filters (Adult Pack, DNS, SafeSearch) behind a longer minimum delay floor.
 
-## Provisioning
+* **🌐 Unified DNS Filtering (DoT & Browser DoH)**:
+  * Automatically synchronizes **Android System Private DNS** (DNS-over-TLS across all apps) and **Browser Secure DNS** (DoH across Chrome, Edge, Brave, and WebViews).
+  * One-tap curated resolvers: CleanBrowsing Family, CleanBrowsing Adult, AdGuard Family, Cloudflare 1.1.1.3 Family, Mullvad, Control D, and custom NextDNS profiles.
+  * **✈️ Public Wi-Fi / Captive Portal Sign-In Assist**: Hardware-verified assist that temporarily resolves portal splash pages without allowing bypass on validated connections.
 
-You can find various kinds of provisioning methods [here](https://developers.google.com/android/work/prov-devices#Key_provisioning_differences_across_android_releases). Let's take a few of them as an example.
+* **🛡️ Content, Keyword & Website Scanner**:
+  * **Built-in Filter (22,300+ Rules)**: Curated adult domains, performer names, proxy services, AI-NSFW tools, and anonymous viewers indexed in $O(1)$ memory.
+  * **Zero-False-Positive On-Screen Scanner**: Word-boundary matching prevents accidental blocking of dictionary words (e.g. *home*, *chat*, *document*).
+  * **Custom Blocklists & Whitelist**: Block custom domains and keywords, with an allowed whitelist for false positives and 1-tap safe study app exemptions (Docs, Keep, Notion, etc.).
+  * **Browser & DNS Block Audit Log**: View blocked events directly from the top-bar `📋 Log` button.
 
-### AFW# code provisioning (Device Owner M+)
-1. Factory reset your device.
-2. Setup Wi-Fi
-3. When prompted to sign in, enter **afw#testdpc**
-4. Follow onscreen instructions
-  - Choose 'Use for work only' for fully managed setup.
+* **🧭 Browser & Android System WebView Hardening**:
+  * **Multi-Engine SafeSearch**: Enforces SafeSearch across Google, Bing, DuckDuckGo, Brave Search, Yahoo, Ecosia, and Qwant.
+  * **Incognito / Private Mode Lock**: Disables private browsing across Chromium browsers.
+  * **Browser History Lock**: Prevents deleting or clearing browsing history.
+  * **Enforced Browser Extensions**: Silently provisions and locks extensions (e.g. uBlock Origin, Plucky Lite, Blocksi, AdGuard) into Microsoft Edge.
+  * **Smart WebView Shield**: Enforces your URL blocklist and SafeSearch inside embedded in-app WebViews (Reddit, X, news apps).
 
-### QR code provisioning (Device Owner N+ only)
-1. Factory reset your device and tap the welcome screen in setup wizard 6 times.
-1. On Android O or older, the setup wizard prompts the user to connect to the Internet so the setup wizard can download a QR code reader.
-   Android P and newer devices already have the QR code reader available.
-1. Generate a QR code with the content:
-   ```
-    {
-    	"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
-    	"android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "gJD2YwtOiWJHkSMkkIfLRlj-quNqG1fb6v100QmzM9w=",
-    	"android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://testdpc-latest-apk.appspot.com"
-    }
-   ```
-   or use this pre-made QR code:  
-   ![testdpc_provisioning](qrcode.png)
-1. Scan the QR code and follow onscreen instructions
+* **📱 Application Controls & Guardian Mode**:
+  * **Smart Installation Mode**: Automatically enforces rules on newly installed apps or blocks unauthorized app installers.
+  * **Temporary Unsuspend Leases**: Unsuspend an app with an automatic re-lock timer (e.g. 15m or 30m).
+  * **🛡️ Protected Apps (Guardian Mode)**: Root-level armor for companion blockers (e.g. AppBlock, StayFree, NextDNS) against uninstallation, force-stopping, clearing data, or disabling accessibility.
 
-#### Note
+* **🔒 Anti-Tamper & Bypass Prevention**:
+  * Blocks Safe Mode boot, USB debugging / ADB, Settings factory reset, network settings resets, and Wi-Fi hotspot / tethering modifications.
+  * Blocks specific sensitive Android Settings screens (Private DNS, Developer options, Device admin apps, Proxy, IP settings).
+  * **Silent Auto-Recovery**: Automatically restores background accessibility services in < 5ms if killed by OEM battery savers.
 
-If using this QR code your device is stuck on the configuring screen, it may due to a problem connecting to the `appspot.com` domain.
+* **🎯 Focus Sessions, Schedules & Daily Quotas**:
+  * **Timed Blocklist & Strict Kiosk Mode**: Suspend distraction apps or lock the screen to whitelisted productivity tools.
+  * **Recurring Routines**: Configure Bedtime, Work, or Study schedules with day-of-week recurrence.
+  * **Daily Usage Quotas**: Automatically suspend apps after a maximum daily screen-time limit.
 
-In these cases you can use the [latest release](https://github.com/googlesamples/android-testdpc/releases/latest) available on github.
-You can also upload this version on your own server and use that as your download location.
+* **💾 Backup & Automatic GitHub Updates**:
+  * Export/import device-named JSON configurations to Google Drive or local storage.
+  * Built-in silent background updates directly from GitHub releases.
 
-Replace the link used for `PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION` with a link to your APK. After that, regenerate the QR code.
+---
 
-### ADB command
+## 📲 Provisioning & Installation
 
-#### Device Owner (DO)
+### Option 1: QR Code Provisioning (Fresh / Factory-Reset Device — Recommended)
 
-*   Run the `adb` command:
+This is the standard Android Enterprise setup method for establishing **Device Owner** status on Android 7.0+:
 
-    ```console
-    adb shell dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver
-    ```
+1. Factory reset your target Android device (or start a new device out of the box).
+2. On the first **"Welcome / Hi there"** setup screen, **tap any blank space 6 times consecutively**.
+3. The device will launch its built-in Android Enterprise QR code camera scanner.
+4. Connect to Wi-Fi if prompted, then scan this QR code:
 
-#### Profile Owner - Personal device (PO - BYOD)
+<p align="center">
+  <img src="qrcode.png" alt="CoreDPC Android Enterprise Provisioning QR Code" width="280">
+</p>
 
-*   Create a managed profile by launching the “Set up TestDPC” app
-*   Skip adding an account at the end of the flow
-
-#### Profile Owner - Corporate-owned device (PO - COPE)
-
-*   Create a managed profile by launching the “Set up TestDPC” app
-*   Skip adding an account at the end of the flow
-*   Run the `adb` command:
-
-    ```console
-    adb shell dpm mark-profile-owner-on-organization-owned-device --user 10 com.afwsamples.testdpc/.DeviceAdminReceiver`
-    ```
-
-#### TestDPC as DM role holder
-
-TestDPC v9.0.5+ can be setup as Device Management Role Holder.
-
-*   Running the following `adb` commands:
-
-    ```console
-    adb shell cmd role set-bypassing-role-qualification true
-    adb shell cmd role add-role-holder android.app.role.DEVICE_POLICY_MANAGEMENT com.afwsamples.testdpc
-    ```
-
-    Note: unlike DO/PO, this change is not persisted so TestDPC needs to be
-    marked as role holder again if the device reboots.
-
-## Android Studio import
-
-To import this repository in Android Studio, you need to use the 
-[Bazel for Android Studio](https://plugins.jetbrains.com/plugin/9185-bazel-for-android-studio)
-Plugin.
-
-When importing the project you have to select the folder containing the Bazel's
-`BUILD` file. When prompted to select a "project view", you can choose the
-option "Copy external" and choose the `scripts/ij.bazelproject` available in
-this repository.
-
-Once Bazel has complete the import operation and the first sync of the
-project, you can create a "Run Configuration".
-Select "Bazel Command" as Configuration type and add `//:testdpc` as
-"target expression".
-
-You can now run the project from inside Android Studio.
-
-## Building with Bazel
-
-The repository includes a `build.sh` script to build the application. The required
-[setupdesign library](https://android.googlesource.com/platform/external/setupdesign/+/refs/heads/main)
-is now imported and patched dynamically using the command line utility `ed`. This needs to be
-available on the path to successfully build the project.
-
-### `ANDROID_HOME` environment setup
-
-Bazel requires that you set the `ANDROID_HOME` environment variable to the path of your Android SDK.
-As an example, you can add to your `.bashrc` on linux:
-```
-export ANDROID_HOME=<Path to the Android SDK>
+#### Provisioning Payload
+```json
+{
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU=",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://github.com/John889/coredpc/releases/download/v9.0.17/CoreDPC-v9.0.17-release.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM": "5Ld4Ny5aoG6n9QfI0q0GWIG61We5UIzGzHyzM4Iwmuw=",
+  "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
+}
 ```
 
-## Support
+---
 
-If you've found an error in this sample, please file an issue:
-https://github.com/googlesamples/android-testdpc/issues
+### Option 2: ADB Setup (No Factory Reset Required)
 
-Patches are encouraged, and may be submitted by forking this project and submitting a pull request through GitHub.
+If your device is already in use, you can provision CoreDPC via a computer with USB debugging (ensure all accounts under **Settings → Accounts** are temporarily removed before running the command, as required by Android):
 
-## License
+1. Download the latest release APK from [Releases](https://github.com/John889/coredpc/releases/latest).
+2. Install and grant Device Owner via ADB:
 
-Licensed under the Apache 2.0 license. See the LICENSE file for details.
+```console
+adb install -r CoreDPC-v9.0.17-release.apk
+adb shell dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver
+adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS
+adb shell appops set com.afwsamples.testdpc GET_USAGE_STATS allow
+```
 
-## How to make contributions?
+3. Launch CoreDPC, configure your desired delay and policies, then re-add your personal accounts.
 
-Please read and follow the steps in the CONTRIB file.
+---
+
+## 🛠️ Building from Source
+
+CoreDPC builds with [Bazel](https://bazel.build/):
+
+```console
+# Set Android SDK path
+export ANDROID_HOME=/path/to/android-sdk
+
+# Build signed release APK
+./scripts/build_release_apk.sh
+
+# Run unit and integration tests
+bazel test //:PendingChangeTest
+```
+
+---
+
+## 📄 License
+
+Licensed under the [Apache 2.0 License](LICENSE).
