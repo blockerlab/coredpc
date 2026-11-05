@@ -371,6 +371,52 @@ def get_authenticator_package_map(adb_cmd, serial):
     return type_to_pkg
 
 
+def backup_and_uninstall_package(adb_cmd, serial, pkg, backup_dir):
+    """Backs up an app's APKs (including split APKs) and uninstalls it to purge account."""
+    out, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "path", pkg])
+    if code != 0 or not out:
+        log_warn(f"Could not locate APK for {pkg} (may already be uninstalled).")
+        run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
+        return []
+
+    pkg_backup_dir = os.path.join(backup_dir, pkg)
+    os.makedirs(pkg_backup_dir, exist_ok=True)
+    pulled_apks = []
+
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("package:"):
+            remote_path = line[len("package:"):].strip()
+            apk_filename = os.path.basename(remote_path)
+            local_dest = os.path.join(pkg_backup_dir, apk_filename)
+            log_info(f"Backing up {pkg} ({apk_filename}) ...")
+            p_out, p_err, p_code = run_adb(adb_cmd, ["-s", serial, "pull", remote_path, local_dest])
+            if p_code == 0 and os.path.isfile(local_dest):
+                pulled_apks.append(local_dest)
+
+    log_info(f"Temporarily uninstalling {pkg} to clear system account ...")
+    run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
+    return pulled_apks
+
+
+def restore_backed_up_package(adb_cmd, serial, pkg, apk_list):
+    """Reinstalls backed up package using adb install or adb install-multiple."""
+    if not apk_list:
+        return False
+    log_info(f"Restoring {pkg} from local backup ...")
+    if len(apk_list) == 1:
+        out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", apk_list[0]])
+    else:
+        out, err, code = run_adb(adb_cmd, ["-s", serial, "install-multiple", "-r", "-d"] + apk_list)
+
+    if code == 0 and ("Success" in out or "Success" in err):
+        log_success(f"Restored {pkg} successfully.")
+        return True
+    else:
+        log_warn(f"Could not auto-restore {pkg}: {out} {err}. You can reinstall it from Google Play.")
+        return False
+
+
 def locate_or_download_apk():
     """Finds local APK or downloads the latest release APK from GitHub."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -489,6 +535,8 @@ def main():
         log_warn("Another application is currently set as Device Owner on this device.")
 
     # 5. Secondary Users Check
+    backed_up_apps = {}
+    temp_backup_dir = None
     if not is_do:
         log_step("Checking for Secondary User Profiles...")
         secondary_users = get_secondary_users(adb_cmd, serial)
@@ -531,7 +579,8 @@ def main():
             print("\nOptions:")
             print("  [1] Open 'Accounts' settings screen on your phone now")
             if removable_pkgs:
-                print(f"  [2] Auto-remove third-party account apps via ADB ({', '.join(sorted(removable_pkgs))})")
+                print(f"  [2] Auto-backup APKs, purge accounts, and auto-restore after Device Owner setup")
+                print(f"      (Target apps: {', '.join(sorted(removable_pkgs))})")
                 print("  [3] Re-check accounts")
                 print("  [4] Try provisioning anyway")
                 c = safe_input("\nSelect [1-4] (default 1): ", "1")
@@ -539,11 +588,14 @@ def main():
                     run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
                     safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
                 elif c == "2":
-                    confirm = safe_input(f"Uninstall {len(removable_pkgs)} app(s) via ADB to clear their accounts? (You can reinstall them after setup) [Y/n]: ", "y").lower()
+                    confirm = safe_input(f"Backup & temporarily uninstall {len(removable_pkgs)} app(s)? (Will be automatically restored after setup) [Y/n]: ", "y").lower()
                     if confirm in ("y", "yes", ""):
+                        if not temp_backup_dir:
+                            temp_backup_dir = tempfile.mkdtemp(prefix="coredpc_app_backup_")
                         for pkg in sorted(removable_pkgs):
-                            log_info(f"Uninstalling {pkg} ...")
-                            run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
+                            apks = backup_and_uninstall_package(adb_cmd, serial, pkg, temp_backup_dir)
+                            if apks:
+                                backed_up_apps[pkg] = apks
                         time.sleep(1.5)
                     continue
                 elif c == "3":
@@ -643,7 +695,19 @@ def main():
     run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
     log_success("Enabled CoreDPC Accessibility Guard service.")
 
-    # 10. Launch CoreDPC
+    # 10. Restore Backed Up Apps (if any were temporarily uninstalled to clear accounts)
+    if backed_up_apps:
+        log_step("Restoring Temporarily Removed Apps...")
+        for pkg, apk_list in backed_up_apps.items():
+            restore_backed_up_package(adb_cmd, serial, pkg, apk_list)
+        if temp_backup_dir and os.path.isdir(temp_backup_dir):
+            try:
+                shutil.rmtree(temp_backup_dir)
+            except Exception:
+                pass
+        log_success("Temporary app backups cleaned up.")
+
+    # 11. Launch CoreDPC
     log_step("Launching CoreDPC...")
     run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-n", ACTIVITY_COMPONENT])
     log_success("CoreDPC is now open on your phone.")
