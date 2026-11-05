@@ -64,6 +64,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
+  private static final int REQUEST_CODE_LINK_SHARED_BACKUP = 9103;
 
   private static final int[] PRESET_DELAY_MINUTES = {0, 15, 30, 60, 120, 240, 480, 720, 1440, 2880};
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
@@ -784,10 +785,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     if (mGoogleDriveLinkPreference != null) {
       String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(context);
-      mGoogleDriveLinkPreference.setSummary(
-          TextUtils.isEmpty(linkedUri)
-              ? getString(R.string.self_control_gdrive_not_linked)
-              : getString(R.string.self_control_gdrive_linked));
+      if (TextUtils.isEmpty(linkedUri)) {
+        mGoogleDriveLinkPreference.setSummary(getString(R.string.self_control_gdrive_not_linked));
+      } else {
+        String fileName = SelfControlManager.getLinkedBackupDisplayName(context);
+        mGoogleDriveLinkPreference.setSummary(
+            "Auto-Sync Active ("
+                + fileName
+                + ") — Tap to create device profile, link shared file, or sync");
+      }
     }
     if (mDisallowDebuggingPreference != null) {
       mDisallowDebuggingPreference.setChecked(
@@ -830,6 +836,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               + GitHubUpdateManager.getCurrentVersionCode(context)
               + ") — Tap to check for updates");
     }
+
+    SelfControlManager.checkAndNotifyZeroDelay(context);
+    SelfControlManager.triggerAutoBackupSync(context);
   }
 
   private InfoSwitchPreference createRestrictionSwitch(
@@ -1610,11 +1619,118 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   }
 
   private void startLinkGoogleDriveBackupFlow() {
-    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-    intent.addCategory(Intent.CATEGORY_OPENABLE);
-    intent.setType("application/json");
-    intent.putExtra(Intent.EXTRA_TITLE, "self_control_backup.json");
-    startActivityForResult(intent, REQUEST_CODE_LINK_GDRIVE_BACKUP);
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(activity);
+    boolean isLinked = !TextUtils.isEmpty(linkedUri);
+    String linkedName = isLinked ? SelfControlManager.getLinkedBackupDisplayName(activity) : "";
+    String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
+
+    java.util.List<String> optionList = new java.util.ArrayList<>();
+    optionList.add("📄 Create New Device Profile (" + defaultDeviceFile + ")…");
+    optionList.add("🌐 Create Shared Multi-Device Profile (self_control_shared.json)…");
+    optionList.add("🔗 Link Existing Shared Cloud File (Multi-Device Sync)…");
+    if (isLinked) {
+      optionList.add("⬇️ Pull / Sync Latest Changes from Linked File (" + linkedName + ")");
+      optionList.add("⬆️ Push Current Device Config to Linked File Now");
+      optionList.add("❌ Unlink Current Auto-Sync File");
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_gdrive_link_title)
+        .setItems(
+            optionList.toArray(new String[0]),
+            (dialog, which) -> {
+              if (which == 0) {
+                showBackupFilenamePrompt(defaultDeviceFile);
+              } else if (which == 1) {
+                showBackupFilenamePrompt("self_control_shared.json");
+              } else if (which == 2) {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                startActivityForResult(intent, REQUEST_CODE_LINK_SHARED_BACKUP);
+              } else if (which == 3 && isLinked) {
+                String json = SelfControlManager.readBackupFromUri(activity, Uri.parse(linkedUri));
+                if (!TextUtils.isEmpty(json)) {
+                  handleRestoredBackupJson(json);
+                } else {
+                  Toast.makeText(
+                          activity,
+                          "Could not read from linked file. Please re-link it.",
+                          Toast.LENGTH_LONG)
+                      .show();
+                }
+              } else if (which == 4 && isLinked) {
+                boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
+                Toast.makeText(
+                        activity,
+                        ok
+                            ? "Pushed latest configuration to " + linkedName
+                            : "Failed writing to linked file. Please re-link.",
+                        Toast.LENGTH_SHORT)
+                    .show();
+              } else if (which == 5 && isLinked) {
+                SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
+                Toast.makeText(activity, "Cloud Auto-Sync unlinked", Toast.LENGTH_SHORT).show();
+                refreshUi();
+              }
+            })
+        .setNeutralButton(
+            "💡 How Cloud Picker Works",
+            (dialog, which) ->
+                showInfoDialog(
+                    R.string.self_control_gdrive_link_title,
+                    R.string.self_control_gdrive_link_info))
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showBackupFilenamePrompt(String suggestedName) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final EditText input = new EditText(activity);
+    input.setText(suggestedName);
+    input.setSelection(suggestedName.length());
+
+    new AlertDialog.Builder(activity)
+        .setTitle("Name Your Configuration Profile")
+        .setMessage(
+            "Enter a profile filename (e.g. device-specific '"
+                + SelfControlManager.getDefaultDeviceBackupFilename()
+                + "' or shared 'self_control_shared.json').\n\n"
+                + "💡 Tip: In the system file picker that opens next, tap the top-left menu (☰) to select Google Drive (if the Google Drive app is installed and signed in; otherwise Android defaults to your local Downloads folder).")
+        .setView(input)
+        .setPositiveButton(
+            "Choose Save Location…",
+            (dialog, which) -> {
+              String fileName = input.getText().toString().trim();
+              if (TextUtils.isEmpty(fileName)) {
+                fileName = suggestedName;
+              }
+              if (!fileName.toLowerCase().endsWith(".json")) {
+                fileName += ".json";
+              }
+              Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+              intent.addCategory(Intent.CATEGORY_OPENABLE);
+              intent.setType("application/json");
+              intent.putExtra(Intent.EXTRA_TITLE, fileName);
+              intent.addFlags(
+                  Intent.FLAG_GRANT_READ_URI_PERMISSION
+                      | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+              startActivityForResult(intent, REQUEST_CODE_LINK_GDRIVE_BACKUP);
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
   private void showRestoreBackupOptionsDialog() {
@@ -1622,26 +1738,63 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    String[] options = {
-      "Restore from Google Drive / Cloud File…",
-      "Manual JSON Paste / Text Edit…",
-      "Export & View Current JSON Config"
-    };
+    String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(activity);
+    boolean isLinked = !TextUtils.isEmpty(linkedUri);
+    String linkedName = isLinked ? SelfControlManager.getLinkedBackupDisplayName(activity) : "";
+
+    String[] options =
+        isLinked
+            ? new String[] {
+              "⬇️ Pull / Sync Changes from Linked File (" + linkedName + ")",
+              "📂 Import Another Device's Profile from Cloud / Storage…",
+              "📋 Manual JSON Paste / Text Import…",
+              "🔍 Export & View Current JSON Config"
+            }
+            : new String[] {
+              "📂 Import Profile from Google Drive / Cloud / Storage…",
+              "📋 Manual JSON Paste / Text Import…",
+              "🔍 Export & View Current JSON Config"
+            };
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_restore_title)
         .setItems(
             options,
             (dialog, which) -> {
-              if (which == 0) {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-              } else if (which == 1) {
-                showManualJsonPasteDialog();
-              } else if (which == 2) {
-                showCurrentJsonConfigDialog();
+              if (isLinked) {
+                if (which == 0) {
+                  String json =
+                      SelfControlManager.readBackupFromUri(activity, Uri.parse(linkedUri));
+                  if (!TextUtils.isEmpty(json)) {
+                    handleRestoredBackupJson(json);
+                  } else {
+                    Toast.makeText(
+                            activity,
+                            "Could not read from linked file.",
+                            Toast.LENGTH_SHORT)
+                        .show();
+                  }
+                } else if (which == 1) {
+                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                  intent.setType("*/*");
+                  startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+                } else if (which == 2) {
+                  showManualJsonPasteDialog();
+                } else if (which == 3) {
+                  showCurrentJsonConfigDialog();
+                }
+              } else {
+                if (which == 0) {
+                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                  intent.setType("*/*");
+                  startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+                } else if (which == 1) {
+                  showManualJsonPasteDialog();
+                } else if (which == 2) {
+                  showCurrentJsonConfigDialog();
+                }
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
@@ -1723,12 +1876,47 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
 
     if (requestCode == REQUEST_CODE_LINK_GDRIVE_BACKUP) {
-      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
-      Toast.makeText(activity, "Google Drive Auto-Sync linked & backed up!", Toast.LENGTH_SHORT)
+      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri, true);
+      String name = SelfControlManager.getLinkedBackupDisplayName(activity);
+      Toast.makeText(
+              activity, "Auto-Sync linked & backed up to " + name + "!", Toast.LENGTH_SHORT)
           .show();
       refreshUi();
+    } else if (requestCode == REQUEST_CODE_LINK_SHARED_BACKUP) {
+      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri, false);
+      String name = SelfControlManager.getLinkedBackupDisplayName(activity);
+      refreshUi();
+      new AlertDialog.Builder(activity)
+          .setTitle("Shared Cloud File Linked: " + name)
+          .setMessage(
+              "This device is now linked to '"
+                  + name
+                  + "' for Multi-Device Auto-Sync.\n\n"
+                  + "Would you like to Pull (import) the configuration currently inside '"
+                  + name
+                  + "' onto this device now, or Push this device's current configuration into '"
+                  + name
+                  + "'?")
+          .setPositiveButton(
+              "⬇️ Pull from Shared File",
+              (d, w) -> {
+                String json = SelfControlManager.readBackupFromUri(activity, uri);
+                handleRestoredBackupJson(json);
+              })
+          .setNeutralButton(
+              "⬆️ Push This Device's Config",
+              (d, w) -> {
+                SelfControlManager.writeBackupToUri(activity, uri);
+                Toast.makeText(
+                        activity,
+                        "Pushed this device's configuration to " + name,
+                        Toast.LENGTH_SHORT)
+                    .show();
+              })
+          .setNegativeButton("Later", null)
+          .show();
     } else if (requestCode == REQUEST_CODE_RESTORE_GDRIVE_BACKUP) {
-      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri);
+      SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri, false);
       String json = SelfControlManager.readBackupFromUri(activity, uri);
       handleRestoredBackupJson(json);
     }

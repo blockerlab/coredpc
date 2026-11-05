@@ -282,6 +282,70 @@ public class GitHubUpdateManager {
     });
   }
 
+  /**
+   * Automatically checks GitHub Releases every 24 hours in the background when enabled, and
+   * silently downloads & installs any newer release via Device Owner PackageInstaller.
+   */
+  public static void checkAndAutoUpdateIfDue(Context context) {
+    if (context == null || !isAutoCheckEnabled(context)) {
+      return;
+    }
+    String slug = getRepoSlug(context);
+    if (TextUtils.isEmpty(slug)) {
+      return;
+    }
+    long lastCheck = SelfControlManager.getPrefs(context).getLong(KEY_LAST_UPDATE_CHECK_TIME, 0L);
+    long now = System.currentTimeMillis();
+    if (now - lastCheck < 24L * 60L * 60L * 1000L) {
+      return;
+    }
+    final Context appContext = context.getApplicationContext();
+    checkForUpdate(
+        appContext,
+        new CheckCallback() {
+          @Override
+          public void onSuccess(ReleaseInfo release) {
+            if (release != null && release.isNewer && !TextUtils.isEmpty(release.downloadUrl)) {
+              downloadUpdate(
+                  appContext,
+                  release.downloadUrl,
+                  new DownloadCallback() {
+                    @Override
+                    public void onProgress(int percent, long downloadedBytes, long totalBytes) {}
+
+                    @Override
+                    public void onSuccess(File downloadedApk) {
+                      installUpdateSilently(
+                          appContext,
+                          downloadedApk,
+                          new InstallCallback() {
+                            @Override
+                            public void onSuccess() {
+                              Log.i(TAG, "Background silent self-update committed: " + release.tagName);
+                            }
+
+                            @Override
+                            public void onError(String error) {
+                              Log.w(TAG, "Background silent self-update install failed: " + error);
+                            }
+                          });
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                      Log.w(TAG, "Background silent self-update download failed: " + error);
+                    }
+                  });
+            }
+          }
+
+          @Override
+          public void onError(String error) {
+            Log.d(TAG, "Background update check skipped/failed: " + error);
+          }
+        });
+  }
+
   public static boolean isVersionNewer(String currentVer, String remoteVer) {
     if (TextUtils.isEmpty(remoteVer)) return false;
     String c = currentVer.trim().replaceAll("^[vV]", "");

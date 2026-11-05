@@ -41,6 +41,8 @@ public class BootReceiver extends BroadcastReceiver {
       SelfControlManager.scheduleNextExactReconcileAlarm(context);
       SelfControlManager.applyBrowserAndWebViewPolicies(context);
       SelfControlManager.reconcileAccessibilityTamperGuard(context);
+      SelfControlManager.checkAndNotifyZeroDelay(context);
+      com.afwsamples.testdpc.policy.selfcontrol.GitHubUpdateManager.checkAndAutoUpdateIfDue(context);
       if (SelfControlManager.isCaptivePortalAssistActive(context)) {
         SelfControlManager.finishCaptivePortalAssist(context, "System reboot");
       }

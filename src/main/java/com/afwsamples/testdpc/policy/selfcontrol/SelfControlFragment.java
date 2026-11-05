@@ -137,6 +137,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoSwitchPreference mDisallowSafeBootPreference;
   private InfoSwitchPreference mDisallowUnknownSourcesPreference;
   private InfoSwitchPreference mDisallowAppsControlPreference;
+  private InfoSwitchPreference mDisallowNetworkResetPreference;
+  private InfoSwitchPreference mDisallowConfigTetheringPreference;
 
   private InfoPreference mProtectionPresetPreference;
   private InfoPreference mAccessibilityGuardPreference;
@@ -544,6 +546,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_unknown_sources_info,
             false);
     armorCategory.addPreference(mDisallowUnknownSourcesPreference);
+
+    if (Util.SDK_INT >= VERSION_CODES.M) {
+      mDisallowNetworkResetPreference =
+          createRestrictionSwitch(
+              prefContext,
+              UserManager.DISALLOW_NETWORK_RESET,
+              R.string.self_control_disallow_network_reset_title,
+              R.string.self_control_disallow_network_reset_summary,
+              R.string.self_control_disallow_network_reset_info,
+              false);
+      armorCategory.addPreference(mDisallowNetworkResetPreference);
+    }
+
+    mDisallowConfigTetheringPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_CONFIG_TETHERING,
+            R.string.self_control_disallow_tethering_title,
+            R.string.self_control_disallow_tethering_summary,
+            R.string.self_control_disallow_tethering_info,
+            false);
+    armorCategory.addPreference(mDisallowConfigTetheringPreference);
 
     mBlockUnmanagedBrowsersPreference =
         new InfoSwitchPreference(
@@ -1277,6 +1301,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (mDisallowAppsControlPreference != null) {
       mDisallowAppsControlPreference.setChecked(
           restrictions.getBoolean(UserManager.DISALLOW_APPS_CONTROL, false));
+    }
+    if (mDisallowNetworkResetPreference != null) {
+      mDisallowNetworkResetPreference.setChecked(
+          restrictions.getBoolean(UserManager.DISALLOW_NETWORK_RESET, false));
+    }
+    if (mDisallowConfigTetheringPreference != null) {
+      mDisallowConfigTetheringPreference.setChecked(
+          restrictions.getBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
     }
 
     SelfControlManager.triggerAutoBackupSync(context);
@@ -3455,9 +3487,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       "Disable Browser Incognito / Private Mode",
       "Smart Android System WebView Filter",
       "Lock Browser History Deletion",
-      "Block VPN Bypass (DISALLOW_CONFIG_VPN)"
+      "Block VPN Bypass (DISALLOW_CONFIG_VPN)",
+      "Block Network Settings Reset (DISALLOW_NETWORK_RESET)"
     };
     boolean[] checked = {
+      true,
       true,
       true,
       true,
@@ -3503,6 +3537,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (checked[6]) {
                 SelfControlManager.applyUserRestrictionWithAutoTime(
                     activity, UserManager.DISALLOW_CONFIG_VPN, true);
+              }
+              if (checked[7] && Util.SDK_INT >= VERSION_CODES.M) {
+                SelfControlManager.applyUserRestrictionWithAutoTime(
+                    activity, UserManager.DISALLOW_NETWORK_RESET, true);
               }
               Toast.makeText(
                       activity,

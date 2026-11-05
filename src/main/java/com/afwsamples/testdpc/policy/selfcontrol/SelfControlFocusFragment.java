@@ -290,6 +290,8 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         }
       }
     }
+
+    SelfControlManager.triggerAutoBackupSync(context);
   }
 
   private void refreshCountdownTimers() {

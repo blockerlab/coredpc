@@ -756,6 +756,21 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
+        // B1.7. Network Reset Anti-Tamper Guard (Hardens OEM Settings such as Xiaomi/HyperOS when DISALLOW_NETWORK_RESET is active)
+        android.os.UserManager um = getSystemService(android.os.UserManager.class);
+        if (um != null && um.hasUserRestriction(android.os.UserManager.DISALLOW_NETWORK_RESET)) {
+          boolean isNetworkResetScreen =
+              visibleScreen.contains("reset wi-fi, mobile")
+                  || visibleScreen.contains("reset network settings")
+                  || (visibleScreen.contains("reset all network settings")
+                      && visibleScreen.contains("bluetooth"));
+          if (isNetworkResetScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Network Settings Reset locked by policy", "network_reset_lock");
+            return true;
+          }
+        }
+
         // B2. Protected Companion Apps (Guardian Mode: block App Info, Usage Access, and Accessibility disabling)
         Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
         if (!companions.isEmpty()) {

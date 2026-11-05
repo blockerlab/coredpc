@@ -744,6 +744,7 @@ public class SelfControlManager {
     reconcileDailyQuotas(context);
     reconcileAccessibilityTamperGuard(context);
     reconcilePrivateDns(context);
+    checkAndNotifyZeroDelay(context);
 
     if (getInstallMode(context) != INSTALL_MODE_SMART) {
       return;
@@ -3781,6 +3782,10 @@ public class SelfControlManager {
     dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES);
     dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL);
     dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN);
+    if (Util.SDK_INT >= VERSION_CODES.M) {
+      dpm.clearUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET);
+    }
+    dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_TETHERING);
     dpm.clearUserRestriction(admin, "no_change_wifi_state");
     dpm.clearUserRestriction(admin, "no_config_wifi");
     dpm.clearUserRestriction(admin, "no_wifi_direct");
@@ -4469,15 +4474,68 @@ public class SelfControlManager {
 
   // --- Google Drive Auto-Sync & Configuration Backup / Restore ---
 
+  private static final java.util.concurrent.ExecutorService sBackupSyncExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor();
+  private static volatile String sLastSyncedJson = null;
+
+  public static String getDefaultDeviceBackupFilename() {
+    String rawName = (Build.MANUFACTURER + "_" + Build.MODEL).trim();
+    String clean = rawName.replaceAll("[^a-zA-Z0-9_-]", "_").replaceAll("_+", "_");
+    if (TextUtils.isEmpty(clean)) {
+      clean = "Device";
+    }
+    return "self_control_" + clean + ".json";
+  }
+
   public static String getLinkedGoogleDriveBackupUri(Context context) {
     return getPrefs(context).getString(KEY_GDRIVE_BACKUP_URI, "");
   }
 
+  public static String getLinkedBackupDisplayName(Context context) {
+    String uriStr = getLinkedGoogleDriveBackupUri(context);
+    if (TextUtils.isEmpty(uriStr)) {
+      return "";
+    }
+    try {
+      Uri uri = Uri.parse(uriStr);
+      try (android.database.Cursor cursor =
+          context
+              .getContentResolver()
+              .query(
+                  uri,
+                  new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                  null,
+                  null,
+                  null)) {
+        if (cursor != null && cursor.moveToFirst()) {
+          String displayName = cursor.getString(0);
+          if (!TextUtils.isEmpty(displayName)) {
+            return displayName;
+          }
+        }
+      } catch (Exception ignored) {
+      }
+      String lastSeg = uri.getLastPathSegment();
+      if (!TextUtils.isEmpty(lastSeg)) {
+        return lastSeg;
+      }
+    } catch (Exception ignored) {
+    }
+    return "self_control_backup.json";
+  }
+
   public static void setLinkedGoogleDriveBackupUri(Context context, Uri uri) {
+    setLinkedGoogleDriveBackupUri(context, uri, true);
+  }
+
+  public static void setLinkedGoogleDriveBackupUri(
+      Context context, Uri uri, boolean writeImmediately) {
     String uriStr = uri != null ? uri.toString() : "";
     getPrefs(context).edit().putString(KEY_GDRIVE_BACKUP_URI, uriStr).apply();
-    if (uri != null) {
-      writeBackupToUri(context, uri);
+    sLastSyncedJson = null;
+    if (uri != null && writeImmediately) {
+      final Context appContext = context.getApplicationContext();
+      sBackupSyncExecutor.execute(() -> writeBackupToUri(appContext, uri));
     }
   }
 
@@ -4487,26 +4545,47 @@ public class SelfControlManager {
 
   /**
    * Automatically notifies Android's Google Account Backup service AND writes the latest config
-   * JSON to the linked Google Drive backup document (if linked).
+   * JSON to the linked Google Drive backup document (if linked) asynchronously on a background
+   * thread with change deduplication.
    */
   public static void triggerAutoBackupSync(Context context) {
-    try {
-      BackupManager.dataChanged(context.getPackageName());
-    } catch (Exception e) {
-      Log.d(TAG, "BackupManager notification not supported or failed: " + e.getMessage());
+    if (context == null) {
+      return;
     }
-    String uriStr = getLinkedGoogleDriveBackupUri(context);
-    if (!TextUtils.isEmpty(uriStr)) {
-      writeBackupToUri(context, Uri.parse(uriStr));
-    }
+    final Context appContext = context.getApplicationContext();
+    sBackupSyncExecutor.execute(
+        () -> {
+          try {
+            BackupManager.dataChanged(appContext.getPackageName());
+          } catch (Exception e) {
+            Log.d(TAG, "BackupManager notification not supported or failed: " + e.getMessage());
+          }
+          String uriStr = getLinkedGoogleDriveBackupUri(appContext);
+          if (!TextUtils.isEmpty(uriStr)) {
+            String json = exportConfigToJson(appContext);
+            if (!json.equals(sLastSyncedJson)) {
+              if (writeJsonStringToUri(appContext, Uri.parse(uriStr), json)) {
+                sLastSyncedJson = json;
+              }
+            }
+          }
+        });
   }
 
   public static boolean writeBackupToUri(Context context, Uri uri) {
+    String json = exportConfigToJson(context);
+    boolean ok = writeJsonStringToUri(context, uri, json);
+    if (ok) {
+      sLastSyncedJson = json;
+    }
+    return ok;
+  }
+
+  private static boolean writeJsonStringToUri(Context context, Uri uri, String json) {
     try (OutputStream os = context.getContentResolver().openOutputStream(uri, "wt")) {
       if (os == null) {
         return false;
       }
-      String json = exportConfigToJson(context);
       os.write(json.getBytes(StandardCharsets.UTF_8));
       os.flush();
       return true;
@@ -4546,7 +4625,8 @@ public class SelfControlManager {
 
     JSONObject root = new JSONObject();
     try {
-      root.put("version", 1);
+      root.put("version", 2);
+      root.put("device_name", (Build.MANUFACTURER + " " + Build.MODEL).trim());
       root.put(KEY_DELAY_MINUTES, getDelayMinutes(context));
       root.put(KEY_ALLOW_INSTANT_TIGHTENING, isInstantTighteningAllowed(context));
       root.put(KEY_BASELINE_FLOOR_MINUTES, getBaselineFloorMinutes(context));
@@ -4557,9 +4637,17 @@ public class SelfControlManager {
       root.put(KEY_SCHEDULE_START_MINUTE_OF_DAY, getScheduleStartMinute(context));
       root.put(KEY_SCHEDULE_END_MINUTE_OF_DAY, getScheduleEndMinute(context));
       root.put(KEY_SCHEDULE_PACKAGES, new JSONArray(getScheduledPackages(context)));
+      root.put(KEY_NAMED_SCHEDULES_JSON, prefs.getString(KEY_NAMED_SCHEDULES_JSON, "[]"));
+      root.put(KEY_DAILY_QUOTAS_JSON, prefs.getString(KEY_DAILY_QUOTAS_JSON, "{}"));
 
       root.put(KEY_BROWSER_DISABLE_INCOGNITO, isBrowserIncognitoDisabled(context));
       root.put(KEY_BROWSER_SAFE_SEARCH, isBrowserSafeSearchForced(context));
+      root.put(
+          SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE,
+          SearchEngineCatalog.getSearchEngineMode(context));
+      root.put(
+          SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES,
+          new JSONArray(SearchEngineCatalog.getAllowedMajorEngineIds(context)));
       root.put(KEY_YOUTUBE_RESTRICTED_MODE, getYouTubeRestrictedMode(context));
       root.put(KEY_VPN_GUARD_MODE, getVpnGuardMode(context));
       if (getAlwaysOnVpnPackage(context) != null) {
@@ -4569,21 +4657,53 @@ public class SelfControlManager {
       root.put(KEY_BROWSER_URL_BLOCKLIST, getBrowserUrlBlocklistRaw(context));
       root.put(KEY_SMART_WEBVIEW_ENFORCEMENT, isSmartWebViewEnforcementEnabled(context));
       root.put(KEY_BLOCK_IN_APP_BROWSERS, isBlockInAppBrowsersEnabled(context));
+      root.put(
+          KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES,
+          new JSONArray(getBlockedInAppWebViewPackages(context)));
       root.put(KEY_LOCK_DEFAULT_BROWSER, isLockDefaultBrowserEnabled(context));
       root.put(KEY_LOCKED_DEFAULT_BROWSER_PKG, getLockedDefaultBrowserPackage(context));
       root.put(KEY_EXCLUSIVE_BROWSER_MODE, isExclusiveBrowserModeEnabled(context));
       root.put(KEY_LOCK_DEFAULT_LAUNCHER, isLockDefaultLauncherEnabled(context));
       root.put(KEY_LOCK_DEFAULT_APPS_SETTINGS, isLockDefaultAppsSettingsEnabled(context));
       root.put(KEY_EDGE_PLUCKY_ENFORCED, isEdgePluckyEnforced(context));
+      root.put(
+          KEY_CUSTOM_BROWSER_EXTENSIONS,
+          prefs.getString(KEY_CUSTOM_BROWSER_EXTENSIONS, ""));
+      root.put(KEY_BROWSER_DOH_MODE, getBrowserDohMode(context));
+      root.put(KEY_BROWSER_DOH_TEMPLATE, getBrowserDohTemplate(context));
       root.put(KEY_LOCKED_PRIVATE_DNS_HOST, getLockedPrivateDnsHost(context));
+      root.put(KEY_BLOCK_UNMANAGED_BROWSERS, isBlockUnmanagedBrowsersEnabled(context));
+      root.put(
+          KEY_ALLOWED_UNMANAGED_BROWSERS,
+          new JSONArray(getAllowedUnmanagedBrowsers(context)));
       root.put(KEY_KIOSK_ALLOWED_PACKAGES, new JSONArray(getKioskAllowedPackages(context)));
+      root.put(KEY_PANIC_LOCK_PACKAGES, new JSONArray(getPanicLockPackages(context)));
+      root.put(KEY_PROTECTED_COMPANION_APPS, new JSONArray(getProtectedCompanionApps(context)));
       root.put(KEY_BLOCK_SHORTS_REELS, isShortsAndReelsBlocked(context));
       root.put(KEY_BLOCKED_KEYWORDS, getBlockedKeywordsRaw(context));
+      root.put(KEY_KEYWORD_EXEMPT_PACKAGES, new JSONArray(getKeywordExemptPackages(context)));
       root.put(KEY_BLOCKED_SETTINGS_SECTIONS, getBlockedSettingsSectionsRaw(context));
       root.put(KEY_TELEGRAM_ADULT_SHIELD, isTelegramAdultShieldEnabled(context));
       root.put(KEY_TELEGRAM_BLOCK_GLOBAL_SEARCH, isTelegramGlobalSearchBlocked(context));
       root.put(KEY_TELEGRAM_WHITELIST, getTelegramWhitelistRaw(context));
       root.put(KEY_BUILTIN_ADULT_PACK_ENABLED, isBuiltinAdultPackEnabled(context));
+      root.put(KEY_PACK_SUB_ADULT_DOMAINS, isPackSubAdultDomainsEnabled(context));
+      root.put(KEY_PACK_SUB_PERFORMERS, isPackSubPerformersEnabled(context));
+      root.put(KEY_PACK_SUB_PROXIES, isPackSubProxiesEnabled(context));
+      root.put(KEY_PACK_SUB_AI_NSFW, isPackSubAiNsfwEnabled(context));
+      root.put(KEY_PACK_SUB_ANON_VIEWERS, isPackSubAnonViewersEnabled(context));
+      root.put(KEY_BUILTIN_PACK_EXCEPTIONS, getBuiltinPackExceptionsRaw(context));
+      root.put(
+          KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
+          isLockAccessibilityInSettingsEnabled(context));
+      root.put(KEY_SCREEN_BLOCK_TOAST_MODE, getScreenBlockToastMode(context));
+      root.put(KEY_CUSTOM_TOAST_MESSAGE, getCustomToastMessage(context));
+      root.put(
+          GitHubUpdateManager.KEY_GITHUB_REPO_SLUG,
+          GitHubUpdateManager.getRepoSlug(context));
+      root.put(
+          GitHubUpdateManager.KEY_AUTO_CHECK_UPDATES,
+          GitHubUpdateManager.isAutoCheckEnabled(context));
 
       // Export currently suspended and hidden packages
       JSONArray suspendedArr = new JSONArray();
@@ -4632,6 +4752,17 @@ public class SelfControlManager {
       safeRestrictions.put(
           UserManager.DISALLOW_CONFIG_VPN,
           restrictions.getBoolean(UserManager.DISALLOW_CONFIG_VPN, false));
+      safeRestrictions.put(
+          UserManager.DISALLOW_APPS_CONTROL,
+          restrictions.getBoolean(UserManager.DISALLOW_APPS_CONTROL, false));
+      if (Util.SDK_INT >= VERSION_CODES.M) {
+        safeRestrictions.put(
+            UserManager.DISALLOW_NETWORK_RESET,
+            restrictions.getBoolean(UserManager.DISALLOW_NETWORK_RESET, false));
+      }
+      safeRestrictions.put(
+          UserManager.DISALLOW_CONFIG_TETHERING,
+          restrictions.getBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
       root.put("safe_restrictions", safeRestrictions);
 
       return root.toString(2);
@@ -4690,10 +4821,28 @@ public class SelfControlManager {
         editor.putStringSet(
             KEY_SCHEDULE_PACKAGES, jsonArrayToSet(root.optJSONArray(KEY_SCHEDULE_PACKAGES)));
       }
+      if (root.has(KEY_NAMED_SCHEDULES_JSON)) {
+        editor.putString(KEY_NAMED_SCHEDULES_JSON, root.optString(KEY_NAMED_SCHEDULES_JSON, "[]"));
+      }
+      if (root.has(KEY_DAILY_QUOTAS_JSON)) {
+        editor.putString(KEY_DAILY_QUOTAS_JSON, root.optString(KEY_DAILY_QUOTAS_JSON, "{}"));
+      }
 
       editor.putBoolean(
           KEY_BROWSER_DISABLE_INCOGNITO, root.optBoolean(KEY_BROWSER_DISABLE_INCOGNITO, false));
       editor.putBoolean(KEY_BROWSER_SAFE_SEARCH, root.optBoolean(KEY_BROWSER_SAFE_SEARCH, false));
+      if (root.has(SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE)) {
+        editor.putInt(
+            SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE,
+            root.optInt(
+                SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE,
+                SearchEngineCatalog.MODE_UNRESTRICTED));
+      }
+      if (root.has(SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES)) {
+        editor.putStringSet(
+            SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES,
+            jsonArrayToSet(root.optJSONArray(SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES)));
+      }
       editor.putInt(
           KEY_YOUTUBE_RESTRICTED_MODE,
           root.optInt(KEY_YOUTUBE_RESTRICTED_MODE, YOUTUBE_RESTRICT_OFF));
@@ -4712,18 +4861,51 @@ public class SelfControlManager {
           KEY_SMART_WEBVIEW_ENFORCEMENT, root.optBoolean(KEY_SMART_WEBVIEW_ENFORCEMENT, false));
       editor.putBoolean(
           KEY_BLOCK_IN_APP_BROWSERS, root.optBoolean(KEY_BLOCK_IN_APP_BROWSERS, false));
+      if (root.has(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES)) {
+        editor.putStringSet(
+            KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES,
+            jsonArrayToSet(root.optJSONArray(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES)));
+      }
       boolean lockBrowser = root.optBoolean(KEY_LOCK_DEFAULT_BROWSER, false);
       editor.putBoolean(KEY_LOCK_DEFAULT_BROWSER, lockBrowser);
       if (root.has(KEY_LOCKED_DEFAULT_BROWSER_PKG)) {
-        editor.putString(KEY_LOCKED_DEFAULT_BROWSER_PKG, root.optString(KEY_LOCKED_DEFAULT_BROWSER_PKG, ""));
+        editor.putString(
+            KEY_LOCKED_DEFAULT_BROWSER_PKG, root.optString(KEY_LOCKED_DEFAULT_BROWSER_PKG, ""));
       }
-      editor.putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, root.optBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false));
-      editor.putBoolean(KEY_LOCK_DEFAULT_LAUNCHER, root.optBoolean(KEY_LOCK_DEFAULT_LAUNCHER, false));
-      editor.putBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, root.optBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, true));
+      editor.putBoolean(
+          KEY_EXCLUSIVE_BROWSER_MODE, root.optBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false));
+      editor.putBoolean(
+          KEY_LOCK_DEFAULT_LAUNCHER, root.optBoolean(KEY_LOCK_DEFAULT_LAUNCHER, false));
+      editor.putBoolean(
+          KEY_LOCK_DEFAULT_APPS_SETTINGS, root.optBoolean(KEY_LOCK_DEFAULT_APPS_SETTINGS, true));
       editor.putBoolean(
           KEY_EDGE_PLUCKY_ENFORCED, root.optBoolean(KEY_EDGE_PLUCKY_ENFORCED, false));
+      if (root.has(KEY_CUSTOM_BROWSER_EXTENSIONS)) {
+        editor.putString(
+            KEY_CUSTOM_BROWSER_EXTENSIONS, root.optString(KEY_CUSTOM_BROWSER_EXTENSIONS, ""));
+      }
+      if (root.has(KEY_BROWSER_DOH_MODE)) {
+        editor.putString(KEY_BROWSER_DOH_MODE, root.optString(KEY_BROWSER_DOH_MODE, "off"));
+      }
+      if (root.has(KEY_BROWSER_DOH_TEMPLATE)) {
+        editor.putString(KEY_BROWSER_DOH_TEMPLATE, root.optString(KEY_BROWSER_DOH_TEMPLATE, ""));
+      }
+      if (root.has(KEY_BLOCK_UNMANAGED_BROWSERS)) {
+        editor.putBoolean(
+            KEY_BLOCK_UNMANAGED_BROWSERS, root.optBoolean(KEY_BLOCK_UNMANAGED_BROWSERS, false));
+      }
+      if (root.has(KEY_ALLOWED_UNMANAGED_BROWSERS)) {
+        editor.putStringSet(
+            KEY_ALLOWED_UNMANAGED_BROWSERS,
+            jsonArrayToSet(root.optJSONArray(KEY_ALLOWED_UNMANAGED_BROWSERS)));
+      }
       editor.putBoolean(KEY_BLOCK_SHORTS_REELS, root.optBoolean(KEY_BLOCK_SHORTS_REELS, false));
       editor.putString(KEY_BLOCKED_KEYWORDS, root.optString(KEY_BLOCKED_KEYWORDS, ""));
+      if (root.has(KEY_KEYWORD_EXEMPT_PACKAGES)) {
+        editor.putStringSet(
+            KEY_KEYWORD_EXEMPT_PACKAGES,
+            jsonArrayToSet(root.optJSONArray(KEY_KEYWORD_EXEMPT_PACKAGES)));
+      }
       editor.putString(
           KEY_BLOCKED_SETTINGS_SECTIONS, root.optString(KEY_BLOCKED_SETTINGS_SECTIONS, ""));
       editor.putBoolean(
@@ -4735,13 +4917,73 @@ public class SelfControlManager {
       editor.putBoolean(
           KEY_BUILTIN_ADULT_PACK_ENABLED,
           root.optBoolean(KEY_BUILTIN_ADULT_PACK_ENABLED, false));
+      if (root.has(KEY_PACK_SUB_ADULT_DOMAINS)) {
+        editor.putBoolean(
+            KEY_PACK_SUB_ADULT_DOMAINS, root.optBoolean(KEY_PACK_SUB_ADULT_DOMAINS, true));
+      }
+      if (root.has(KEY_PACK_SUB_PERFORMERS)) {
+        editor.putBoolean(
+            KEY_PACK_SUB_PERFORMERS, root.optBoolean(KEY_PACK_SUB_PERFORMERS, true));
+      }
+      if (root.has(KEY_PACK_SUB_PROXIES)) {
+        editor.putBoolean(
+            KEY_PACK_SUB_PROXIES, root.optBoolean(KEY_PACK_SUB_PROXIES, true));
+      }
+      if (root.has(KEY_PACK_SUB_AI_NSFW)) {
+        editor.putBoolean(
+            KEY_PACK_SUB_AI_NSFW, root.optBoolean(KEY_PACK_SUB_AI_NSFW, true));
+      }
+      if (root.has(KEY_PACK_SUB_ANON_VIEWERS)) {
+        editor.putBoolean(
+            KEY_PACK_SUB_ANON_VIEWERS, root.optBoolean(KEY_PACK_SUB_ANON_VIEWERS, true));
+      }
+      if (root.has(KEY_BUILTIN_PACK_EXCEPTIONS)) {
+        editor.putString(
+            KEY_BUILTIN_PACK_EXCEPTIONS, root.optString(KEY_BUILTIN_PACK_EXCEPTIONS, ""));
+      }
+      if (root.has(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS)) {
+        editor.putBoolean(
+            KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
+            root.optBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, true));
+      }
+      if (root.has(KEY_SCREEN_BLOCK_TOAST_MODE)) {
+        editor.putInt(
+            KEY_SCREEN_BLOCK_TOAST_MODE,
+            root.optInt(KEY_SCREEN_BLOCK_TOAST_MODE, TOAST_MODE_CHECK_LOGS));
+      }
+      if (root.has(KEY_CUSTOM_TOAST_MESSAGE)) {
+        editor.putString(
+            KEY_CUSTOM_TOAST_MESSAGE,
+            root.optString(KEY_CUSTOM_TOAST_MESSAGE, "Restricted by Device Policy"));
+      }
+      if (root.has(GitHubUpdateManager.KEY_GITHUB_REPO_SLUG)) {
+        editor.putString(
+            GitHubUpdateManager.KEY_GITHUB_REPO_SLUG,
+            root.optString(GitHubUpdateManager.KEY_GITHUB_REPO_SLUG, ""));
+      }
+      if (root.has(GitHubUpdateManager.KEY_AUTO_CHECK_UPDATES)) {
+        editor.putBoolean(
+            GitHubUpdateManager.KEY_AUTO_CHECK_UPDATES,
+            root.optBoolean(GitHubUpdateManager.KEY_AUTO_CHECK_UPDATES, true));
+      }
 
       if (root.has(KEY_KIOSK_ALLOWED_PACKAGES)) {
         Set<String> kioskSet = jsonArrayToSet(root.optJSONArray(KEY_KIOSK_ALLOWED_PACKAGES));
         kioskSet.add(context.getPackageName());
         editor.putStringSet(KEY_KIOSK_ALLOWED_PACKAGES, kioskSet);
       }
+      if (root.has(KEY_PANIC_LOCK_PACKAGES)) {
+        editor.putStringSet(
+            KEY_PANIC_LOCK_PACKAGES, jsonArrayToSet(root.optJSONArray(KEY_PANIC_LOCK_PACKAGES)));
+      }
+      if (root.has(KEY_PROTECTED_COMPANION_APPS)) {
+        editor.putStringSet(
+            KEY_PROTECTED_COMPANION_APPS,
+            jsonArrayToSet(root.optJSONArray(KEY_PROTECTED_COMPANION_APPS)));
+      }
       editor.apply();
+
+      sLastBuiltinPackConfigSignature = null;
 
       if (Util.isDeviceOwner(context) || Util.isProfileOwner(context)) {
         DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
@@ -4750,6 +4992,7 @@ public class SelfControlManager {
         setInstallModeDirect(context, root.optInt(KEY_INSTALL_MODE, INSTALL_MODE_OFF));
         applyBrowserAndWebViewPolicies(context);
         updatePersistentDefaultBrowserLock(context, lockBrowser);
+        setProtectedCompanionAppsDirect(context, getProtectedCompanionApps(context));
 
         if (Util.SDK_INT >= VERSION_CODES.Q && root.has(KEY_LOCKED_PRIVATE_DNS_HOST)) {
           setLockedPrivateDnsHostDirect(context, root.optString(KEY_LOCKED_PRIVATE_DNS_HOST, ""));
@@ -4793,11 +5036,32 @@ public class SelfControlManager {
               context,
               UserManager.DISALLOW_CONFIG_VPN,
               safeRes.optBoolean(UserManager.DISALLOW_CONFIG_VPN, false));
+          if (safeRes.has(UserManager.DISALLOW_APPS_CONTROL)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_APPS_CONTROL,
+                safeRes.optBoolean(UserManager.DISALLOW_APPS_CONTROL, false));
+          }
+          if (Util.SDK_INT >= VERSION_CODES.M && safeRes.has(UserManager.DISALLOW_NETWORK_RESET)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_NETWORK_RESET,
+                safeRes.optBoolean(UserManager.DISALLOW_NETWORK_RESET, false));
+          }
+          if (safeRes.has(UserManager.DISALLOW_CONFIG_TETHERING)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_CONFIG_TETHERING,
+                safeRes.optBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
+          }
         }
 
         reconcileScheduledWindow(context);
+        reconcileUnmanagedBrowsers(context);
+        reconcileDailyQuotas(context);
       }
 
+      checkAndNotifyZeroDelay(context);
       removePendingChange(context, ACTION_TYPE_RESTORE_BACKUP);
       return true;
     } catch (JSONException e) {
