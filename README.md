@@ -69,18 +69,26 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
    * *Note for Xiaomi / Redmi / Poco (MIUI & HyperOS)*: In Developer Options, also enable **USB debugging (Security settings)** and **Install via USB**, and turn OFF **Turn on system optimization** (MIUI optimization) at the bottom of Developer Options.
 3. Temporarily remove accounts under **Settings -> Accounts** (Android requires zero signed-in accounts at the moment Device Owner is activated; you can add all of your accounts back immediately after the script finishes).
 
-#### Run the Installer:
+#### Run the Installer (Choose your Operating System):
 
-* **Cross-Platform Python Installer (Windows / macOS / Linux)**:
-  ```console
-  python3 scripts/install_coredpc.py
-  ```
-* **macOS / Linux Shell Installer (One-Line Download & Run)**:
+* **Windows Users (Recommended - No Python or setup needed)**:
+  1. Download [`install_coredpc.bat`](https://github.com/John889/coredpc/releases/latest/download/install_coredpc.bat) from the latest release.
+  2. Double-click `install_coredpc.bat` (or right-click and select "Open").
+  * *Why this is easiest for Windows*: Fresh Windows installations do not come with Python installed. The `.bat` installer uses native Windows PowerShell out-of-the-box to automatically fetch ADB platform-tools, download the APK, connect via USB or Wireless Debugging, and provision permissions without needing to install Python or configure environment variables.
+
+* **macOS and Linux Users (One-Line Terminal Command)**:
+  Open Terminal and run:
   ```console
   curl -sSL https://raw.githubusercontent.com/John889/coredpc/main/scripts/install_coredpc.sh -o install_coredpc.sh && chmod +x install_coredpc.sh && ./install_coredpc.sh
   ```
-* **Windows Batch Installer**:
-  Download [`install_coredpc.bat`](https://github.com/John889/coredpc/releases/latest/download/install_coredpc.bat) from the [Latest Release](https://github.com/John889/coredpc/releases/latest) and double-click it (or run `scripts\install_coredpc.bat` in Command Prompt / PowerShell).
+  * *Why this is easiest for macOS / Linux*: Modern macOS and Linux distributions have `curl` built-in. This script checks your environment, downloads ADB platform-tools if missing, and completes the setup.
+
+* **Cross-Platform Python Wizard (Any OS with Python 3 installed)**:
+  If you already have Python 3 installed on your computer, you can run the full interactive wizard directly:
+  ```console
+  python3 scripts/install_coredpc.py
+  ```
+  * Features an interactive menu with automatic IP and port detection, diagnostics, and guided Wireless Debugging pairing.
 
 ---
 
