@@ -734,7 +734,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return false;
     }
     return "com.android.settings".equals(pkg)
+        || pkg.contains(".settings")
         || pkg.endsWith(".settings")
+        || "com.samsung.accessibility".equals(pkg)
+        || "com.android.settings.intelligence".equals(pkg)
+        || (pkg.contains("accessibility") && !getPackageName().equals(pkg))
         || "com.miui.securitycenter".equals(pkg)
         || "com.miui.securityadd".equals(pkg)
         || "com.miui.cleanmaster".equals(pkg)
@@ -939,10 +943,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                       || visibleScreen.contains("stop " + label)
                       || (visibleScreen.contains("accessibility")
                           && visibleScreen.contains("shortcut"))
-                      || (visibleScreen.contains(label)
-                          && (visibleScreen.contains("shortcut")
-                              || visibleScreen.contains("full control")
-                              || (visibleScreen.contains("allow") && visibleScreen.contains("control"))));
+                      || (visibleScreen.contains(label) && isA11yToggleDetailScreen);
               if (lockA11y
                   && isA11yScreen
                   && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
