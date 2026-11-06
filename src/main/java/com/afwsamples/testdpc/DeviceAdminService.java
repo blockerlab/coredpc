@@ -74,12 +74,22 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
       new Runnable() {
         @Override
         public void run() {
-          Context appContext = getApplicationContext();
-          SelfControlManager.reconcileSmartInstallPackages(appContext);
-          SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
-          SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
-          updateForegroundGuardState();
-          mHeartbeatHandler.postDelayed(this, RECONCILE_INTERVAL_MS);
+          try {
+            Context appContext = getApplicationContext();
+            SelfControlManager.reconcileSmartInstallPackages(appContext);
+            SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+            SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
+            if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+                .isServiceConnected()) {
+              SelfControlManager.healStuckAccessibilityServices(
+                  appContext, false, "HeartbeatWatchdog");
+            }
+            updateForegroundGuardState();
+          } catch (Throwable t) {
+            Log.w(TAG, "Error in heartbeat reconciliation", t);
+          } finally {
+            mHeartbeatHandler.postDelayed(this, RECONCILE_INTERVAL_MS);
+          }
         }
       };
 
@@ -99,6 +109,15 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
       SelfControlManager.finishCaptivePortalAssist(this, "Service start");
     }
     mHeartbeatHandler.post(mReconcileRunnable);
+    mHeartbeatHandler.postDelayed(
+        () -> {
+          if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+              .isServiceConnected()) {
+            SelfControlManager.healStuckAccessibilityServices(
+                getApplicationContext(), true, "DeviceAdminService.onCreate");
+          }
+        },
+        900L);
   }
 
   @Override
@@ -294,10 +313,14 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
         new BroadcastReceiver() {
           @Override
           public void onReceive(Context context, Intent intent) {
-            Context appContext = context.getApplicationContext();
-            SelfControlManager.reconcileSmartInstallPackages(appContext);
-            SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
-            updateForegroundGuardState();
+            try {
+              Context appContext = context.getApplicationContext();
+              SelfControlManager.reconcileSmartInstallPackages(appContext);
+              SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+              updateForegroundGuardState();
+            } catch (Throwable t) {
+              Log.w(TAG, "Error handling system event broadcast", t);
+            }
           }
         };
     getApplicationContext().registerReceiver(mSystemEventReceiver, filter);

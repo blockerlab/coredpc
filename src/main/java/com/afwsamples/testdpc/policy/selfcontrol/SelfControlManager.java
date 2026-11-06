@@ -186,6 +186,7 @@ public class SelfControlManager {
       "builtin_pack_domain_as_keywords";
   private static final String KEY_URL_BLOCKLIST_AS_KEYWORDS = "url_blocklist_as_keywords";
   private static final String KEY_LOCK_ACCESSIBILITY_IN_SETTINGS = "lock_accessibility_in_settings";
+  private static final String KEY_LOCK_SPECIAL_ACCESS_SETTINGS = "lock_special_access_settings";
   private static final String KEY_KEYWORD_EXEMPT_PACKAGES = "keyword_exempt_packages";
   private static final String KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES = "blocked_in_app_webview_packages";
   private static final String KEY_SCREEN_BLOCK_TOAST_MODE = "screen_block_toast_mode";
@@ -279,6 +280,8 @@ public class SelfControlManager {
       "set_builtin_pack_exceptions";
   public static final String ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS =
       "set_lock_accessibility_settings";
+  public static final String ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS =
+      "set_lock_special_access_settings";
   public static final String ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES =
       "set_keyword_exempt_packages";
   public static final String ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS =
@@ -454,7 +457,8 @@ public class SelfControlManager {
   }
 
   /**
-   * Protects the DPC app itself from having its storage cleared or being force-stopped in Android
+   * Protects the DPC app itself and any Protected Companion Apps (with {@link #GUARDIAN_OPT_APP_INFO})
+   * from having their storage cleared, being disabled, or being force-stopped in Android
    * Settings -> Apps via {@link DevicePolicyManager#setUserControlDisabledPackages} (API 30+) and
    * {@link DevicePolicyManager#setUninstallBlocked}.
    */
@@ -469,14 +473,24 @@ public class SelfControlManager {
     try {
       dpm.setUninstallBlocked(admin, selfPkg, true);
       if (Util.SDK_INT >= VERSION_CODES.R) {
-        List<String> protectedPkgs = new ArrayList<>(dpm.getUserControlDisabledPackages(admin));
-        if (!protectedPkgs.contains(selfPkg)) {
-          protectedPkgs.add(selfPkg);
-          dpm.setUserControlDisabledPackages(admin, protectedPkgs);
+        Set<String> desiredProtected = new LinkedHashSet<>();
+        desiredProtected.add(selfPkg);
+        Set<String> companions = getExpandedProtectedCompanionPackages(context);
+        for (String compPkg : companions) {
+          if (!TextUtils.isEmpty(compPkg)
+              && hasGuardianAppOption(context, compPkg, GUARDIAN_OPT_APP_INFO)) {
+            desiredProtected.add(compPkg);
+          }
+        }
+        List<String> currentProtected = dpm.getUserControlDisabledPackages(admin);
+        if (currentProtected == null
+            || currentProtected.size() != desiredProtected.size()
+            || !currentProtected.containsAll(desiredProtected)) {
+          dpm.setUserControlDisabledPackages(admin, new ArrayList<>(desiredProtected));
         }
       }
     } catch (SecurityException | IllegalArgumentException e) {
-      Log.w(TAG, "Could not enforce DPC self-protection", e);
+      Log.w(TAG, "Could not enforce DPC and companion user-control protection", e);
     }
   }
 
@@ -596,6 +610,7 @@ public class SelfControlManager {
         return BASELINE_POLICY_PRIVATE_DNS;
 
       case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
+      case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
         return BASELINE_POLICY_LOCK_ACCESSIBILITY;
 
       case ACTION_TYPE_SET_YOUTUBE_RESTRICT:
@@ -1832,20 +1847,76 @@ public class SelfControlManager {
     reconcileAccessibilityTamperGuard(context);
   }
 
+  public static boolean isLockSpecialAccessSettingsEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false);
+  }
+
+  public static void setLockSpecialAccessSettingsDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS);
+  }
+
   // --- Protected Apps (Guardian Mode) ---
 
   public static Set<String> getProtectedCompanionApps(Context context) {
     return getPrefs(context).getStringSet(KEY_PROTECTED_COMPANION_APPS, Collections.emptySet());
   }
 
+  /**
+   * Returns {@link #getProtectedCompanionApps(Context)} expanded with any multi-package sibling
+   * components (for example, Samsung's {@code com.samsung.android.mdx} "Link to Windows Service"
+   * and Microsoft's {@code com.microsoft.appmanager} "Link to Windows" which owns the
+   * AccessibilityService), ensuring that selecting either package protects both.
+   */
+  public static Set<String> getExpandedProtectedCompanionPackages(Context context) {
+    Set<String> raw = getProtectedCompanionApps(context);
+    if (raw == null || raw.isEmpty()) {
+      return Collections.emptySet();
+    }
+    Set<String> expanded = new LinkedHashSet<>(raw);
+    if (raw.contains("com.samsung.android.mdx")
+        || raw.contains("com.microsoft.appmanager")
+        || raw.contains("com.samsung.android.mdx.kit")) {
+      expanded.add("com.samsung.android.mdx");
+      expanded.add("com.microsoft.appmanager");
+      expanded.add("com.samsung.android.mdx.kit");
+    }
+    return expanded;
+  }
+
+  private static String resolvePrimaryConfiguredCompanionPkg(Context context, String pkg) {
+    Set<String> raw = getProtectedCompanionApps(context);
+    if (raw.contains(pkg)) {
+      return pkg;
+    }
+    if ("com.microsoft.appmanager".equals(pkg)
+        || "com.samsung.android.mdx".equals(pkg)
+        || "com.samsung.android.mdx.kit".equals(pkg)) {
+      if (raw.contains("com.samsung.android.mdx")) {
+        return "com.samsung.android.mdx";
+      }
+      if (raw.contains("com.microsoft.appmanager")) {
+        return "com.microsoft.appmanager";
+      }
+      if (raw.contains("com.samsung.android.mdx.kit")) {
+        return "com.samsung.android.mdx.kit";
+      }
+    }
+    return pkg;
+  }
+
   public static int getGuardianAppOptionsMask(Context context, String pkg) {
     if (TextUtils.isEmpty(pkg)) {
       return GUARDIAN_OPT_ALL;
     }
+    String primaryPkg = resolvePrimaryConfiguredCompanionPkg(context, pkg);
     String raw = getPrefs(context).getString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}");
     try {
       JSONObject obj = new JSONObject(raw);
-      return obj.optInt(pkg, GUARDIAN_OPT_ALL);
+      if (obj.has(pkg)) {
+        return obj.optInt(pkg, GUARDIAN_OPT_ALL);
+      }
+      return obj.optInt(primaryPkg, GUARDIAN_OPT_ALL);
     } catch (JSONException e) {
       return GUARDIAN_OPT_ALL;
     }
@@ -1878,14 +1949,17 @@ public class SelfControlManager {
   }
 
   public static void setProtectedCompanionAppsDirect(Context context, Set<String> packages) {
-    Set<String> current = getProtectedCompanionApps(context);
+    Set<String> currentExpanded = getExpandedProtectedCompanionPackages(context);
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
     PackageManager pm = context.getPackageManager();
 
+    getPrefs(context).edit().putStringSet(KEY_PROTECTED_COMPANION_APPS, new HashSet<>(packages)).apply();
+    Set<String> newExpanded = getExpandedProtectedCompanionPackages(context);
+
     // 1. For packages that were removed: unblock uninstall
-    for (String pkg : current) {
-      if (!packages.contains(pkg)) {
+    for (String pkg : currentExpanded) {
+      if (!newExpanded.contains(pkg)) {
         try {
           dpm.setUninstallBlocked(admin, pkg, false);
         } catch (Exception e) {
@@ -1895,11 +1969,10 @@ public class SelfControlManager {
     }
 
     // 2. For newly added / active packages: armor them!
-    for (String pkg : packages) {
+    for (String pkg : newExpanded) {
       armorCompanionPackage(context, dpm, admin, pm, pkg);
     }
 
-    getPrefs(context).edit().putStringSet(KEY_PROTECTED_COMPANION_APPS, new HashSet<>(packages)).apply();
     removePendingChange(context, ACTION_TYPE_SET_PROTECTED_COMPANIONS);
     reconcileCompanionGuardian(context);
   }
@@ -1977,7 +2050,8 @@ public class SelfControlManager {
   }
 
   public static void reconcileCompanionGuardian(Context context) {
-    Set<String> protectedApps = getProtectedCompanionApps(context);
+    enforceDpcSelfProtection(context);
+    Set<String> protectedApps = getExpandedProtectedCompanionPackages(context);
     if (protectedApps.isEmpty()) {
       return;
     }
@@ -2010,15 +2084,191 @@ public class SelfControlManager {
         == PackageManager.PERMISSION_GRANTED;
   }
 
+  private static boolean isPackageActuallyBoundInAccessibilityManager(
+      android.view.accessibility.AccessibilityManager am, String pkg) {
+    if (am == null || TextUtils.isEmpty(pkg)) {
+      return true;
+    }
+    try {
+      List<android.accessibilityservice.AccessibilityServiceInfo> enabledList =
+          am.getEnabledAccessibilityServiceList(
+              android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+      if (enabledList == null) {
+        return true;
+      }
+      for (android.accessibilityservice.AccessibilityServiceInfo asi : enabledList) {
+        ServiceInfo si = asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
+        if (si != null && pkg.equals(si.packageName)) {
+          return true;
+        }
+        String id = asi.getId();
+        if (id != null && id.startsWith(pkg + "/")) {
+          return true;
+        }
+      }
+      return false;
+    } catch (Exception e) {
+      return true;
+    }
+  }
+
+  private static boolean writeEnabledAccessibilityServicesSetting(
+      Context context, String servicesValue) {
+    boolean directWriteSucceeded = false;
+    try {
+      Settings.Secure.putString(
+          context.getContentResolver(),
+          Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+          servicesValue);
+      Settings.Secure.putInt(
+          context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+      directWriteSucceeded = true;
+    } catch (SecurityException e) {
+      Log.d(TAG, "Direct Settings.Secure write permission not available: " + e.getMessage());
+    }
+
+    if (!directWriteSucceeded && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
+      try {
+        DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+        ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+        dpm.setPermittedAccessibilityServices(admin, null);
+        dpm.setSecureSetting(admin, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, servicesValue);
+        dpm.setSecureSetting(admin, Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+        directWriteSucceeded = true;
+      } catch (SecurityException | IllegalArgumentException e) {
+        Log.w(TAG, "dpm.setSecureSetting fallback failed for accessibility guard", e);
+      }
+    }
+    return directWriteSucceeded;
+  }
+
+  private static Handler sA11yHealHandler;
+  private static volatile boolean sIsHealingAccessibility = false;
+  private static volatile long sLastHealAttemptMs = 0L;
+
+  private static synchronized Handler getA11yHealHandler() {
+    if (sA11yHealHandler == null) {
+      try {
+        Looper mainLooper = Looper.getMainLooper();
+        if (mainLooper != null) {
+          sA11yHealHandler = new Handler(mainLooper);
+        }
+      } catch (Throwable t) {
+        Log.w(TAG, "Could not initialize sA11yHealHandler", t);
+      }
+    }
+    return sA11yHealHandler;
+  }
+
+  /**
+   * Permanently fixes Android's post-update "App is not working properly, turn it off above" state
+   * by performing an asynchronous two-phase unbind-and-rebind bounce with a 400ms settle window
+   * so {@code AccessibilityManagerService} completely clears the dead binder state before re-binding.
+   */
+  public static void healStuckAccessibilityServices(
+      Context context, boolean forceBounceSelf, String reason) {
+    if (context == null || sIsHealingAccessibility) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    if (!forceBounceSelf && (now - sLastHealAttemptMs < 15_000L)) {
+      return;
+    }
+    final Context appContext = context.getApplicationContext();
+    ComponentName cn = new ComponentName(appContext, SelfControlAccessibilityService.class);
+    final String flatFull = cn.flattenToString();
+    final String flatShort = cn.flattenToShortString();
+
+    boolean selfNeedsHeal =
+        forceBounceSelf
+            || (!SelfControlAccessibilityService.isServiceConnected()
+                && (isLockAccessibilityInSettingsEnabled(appContext)
+                    || isAccessibilityGuardServiceEnabled(appContext)));
+
+    if (!selfNeedsHeal) {
+      return;
+    }
+
+    sIsHealingAccessibility = true;
+    sLastHealAttemptMs = now;
+    Log.i(
+        TAG,
+        "Starting asynchronous Accessibility Service self-heal ("
+            + reason
+            + ", force="
+            + forceBounceSelf
+            + ")");
+
+    // Phase 1 (T = 0ms): Remove SelfControlAccessibilityService from ENABLED_ACCESSIBILITY_SERVICES
+    // so Android's AccessibilityManagerService tears down the stale/malfunctioning connection.
+    String existing =
+        Settings.Secure.getString(
+            appContext.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    if (existing == null) {
+      existing = "";
+    }
+    Set<String> listWithoutSelf = new LinkedHashSet<>();
+    for (String item : existing.split(":")) {
+      String trimmed = item.trim();
+      if (!trimmed.isEmpty()
+          && !trimmed.equals(flatFull)
+          && !trimmed.equals(flatShort)) {
+        listWithoutSelf.add(trimmed);
+      }
+    }
+    writeEnabledAccessibilityServicesSetting(appContext, TextUtils.join(":", listWithoutSelf));
+
+    // Phase 2 (T = 400ms): Re-add SelfControlAccessibilityService and all guarded companion services
+    Handler healHandler = getA11yHealHandler();
+    if (healHandler != null) {
+      healHandler.postDelayed(
+          () -> {
+            try {
+              sIsHealingAccessibility = false;
+              tryAutoReEnableAccessibilityService(appContext);
+              Log.i(TAG, "Completed Phase 2 of Accessibility Service self-heal (" + reason + ")");
+            } catch (Throwable t) {
+              sIsHealingAccessibility = false;
+              Log.w(TAG, "Error in Phase 2 of Accessibility Service self-heal", t);
+            }
+          },
+          400L);
+
+      // Phase 3 (T = 2200ms): Post-update verification — if package replacement was still settling at
+      // 400ms and the service is still not connected, perform one final clean bounce.
+      if (forceBounceSelf) {
+        healHandler.postDelayed(
+            () -> {
+              if (!SelfControlAccessibilityService.isServiceConnected()) {
+                Log.i(
+                    TAG,
+                    "Post-update verification at 2200ms: service still not connected, running follow-up bounce");
+                healStuckAccessibilityServices(appContext, false, reason + "-followup");
+              }
+            },
+            2200L);
+      }
+    } else {
+      sIsHealingAccessibility = false;
+      tryAutoReEnableAccessibilityService(appContext);
+    }
+  }
+
   /**
    * Attempts to silently re-enable {@link SelfControlAccessibilityService} and any protected
    * companion accessibility services with {@link #GUARDIAN_OPT_A11Y_WATCHDOG} in the background via:
    * 1. {@link Settings.Secure#putString} (when {@code WRITE_SECURE_SETTINGS} is granted), and
    * 2. {@link DevicePolicyManager#setSecureSetting} (on AOSP builds that permit it).
    *
+   * <p>Note: This method is intentionally purely additive and idempotent so that calling it from
+   * {@code ContentObserver.onChange()} never triggers a recursive write/bounce loop.
+   *
    * @return {@code true} if the Accessibility Service is now enabled.
    */
   public static boolean tryAutoReEnableAccessibilityService(Context context) {
+    if (sIsHealingAccessibility) {
+      return false;
+    }
     ComponentName cn = new ComponentName(context, SelfControlAccessibilityService.class);
     String flatFull = cn.flattenToString();
     String flatShort = cn.flattenToShortString();
@@ -2044,7 +2294,7 @@ public class SelfControlManager {
       missingServices.add(flatFull);
     }
 
-    Set<String> companionPkgs = getProtectedCompanionApps(context);
+    Set<String> companionPkgs = getExpandedProtectedCompanionPackages(context);
     if (!companionPkgs.isEmpty()) {
       PackageManager pm = context.getPackageManager();
       android.view.accessibility.AccessibilityManager am =
@@ -2068,14 +2318,11 @@ public class SelfControlManager {
           for (android.accessibilityservice.AccessibilityServiceInfo asi : installedServices) {
             ServiceInfo si =
                 asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
-            if (si != null && cPkg.equals(si.packageName)) {
+            if (si != null && cPkg.equals(si.packageName) && !TextUtils.isEmpty(si.name)) {
               foundFromAm = true;
-              String fullComp = cPkg + "/" + si.name;
-              String simpleName =
-                  si.name.contains(".")
-                      ? si.name.substring(si.name.lastIndexOf('.'))
-                      : "." + si.name;
-              String shortComp = cPkg + "/" + simpleName;
+              ComponentName compCn = new ComponentName(si.packageName, si.name);
+              String fullComp = compCn.flattenToString();
+              String shortComp = compCn.flattenToShortString();
               if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
                 missingServices.add(fullComp);
               }
@@ -2088,13 +2335,11 @@ public class SelfControlManager {
             PackageInfo pi = pm.getPackageInfo(cPkg, PackageManager.GET_SERVICES);
             if (pi != null && pi.services != null) {
               for (ServiceInfo si : pi.services) {
-                if ("android.permission.BIND_ACCESSIBILITY_SERVICE".equals(si.permission)) {
-                  String fullComp = cPkg + "/" + si.name;
-                  String simpleName =
-                      si.name.contains(".")
-                          ? si.name.substring(si.name.lastIndexOf('.'))
-                          : "." + si.name;
-                  String shortComp = cPkg + "/" + simpleName;
+                if ("android.permission.BIND_ACCESSIBILITY_SERVICE".equals(si.permission)
+                    && !TextUtils.isEmpty(si.name)) {
+                  ComponentName compCn = new ComponentName(cPkg, si.name);
+                  String fullComp = compCn.flattenToString();
+                  String shortComp = compCn.flattenToShortString();
                   if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
                     missingServices.add(fullComp);
                   }
@@ -2108,41 +2353,23 @@ public class SelfControlManager {
       }
     }
 
-    if (missingServices.isEmpty()) {
+    int a11yEnabled =
+        Settings.Secure.getInt(
+            context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0);
+
+    if (missingServices.isEmpty() && a11yEnabled == 1) {
       return true;
     }
 
-    Log.i(TAG, "tryAutoReEnableAccessibilityService: Missing services detected: " + missingServices);
-    currentList.addAll(missingServices);
+    if (!missingServices.isEmpty()) {
+      Log.i(
+          TAG,
+          "tryAutoReEnableAccessibilityService: Re-enabling missing services in < 2ms: "
+              + missingServices);
+      currentList.addAll(missingServices);
+    }
     String updated = TextUtils.join(":", currentList);
-    Log.i(TAG, "tryAutoReEnableAccessibilityService: Writing updated services: " + updated);
-
-    boolean directWriteSucceeded = false;
-    // Path 1: Direct Settings.Secure write (works whenever WRITE_SECURE_SETTINGS is granted via ADB)
-    try {
-      Settings.Secure.putString(
-          context.getContentResolver(),
-          Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-          updated);
-      Settings.Secure.putInt(
-          context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
-      directWriteSucceeded = true;
-    } catch (SecurityException e) {
-      Log.d(TAG, "Direct Settings.Secure write permission not available: " + e.getMessage());
-    }
-
-    // Path 2: DevicePolicyManager.setSecureSetting fallback
-    if (!directWriteSucceeded && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
-      try {
-        DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-        ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-        dpm.setPermittedAccessibilityServices(admin, null);
-        dpm.setSecureSetting(admin, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated);
-        dpm.setSecureSetting(admin, Settings.Secure.ACCESSIBILITY_ENABLED, "1");
-      } catch (SecurityException | IllegalArgumentException e) {
-        Log.w(TAG, "dpm.setSecureSetting fallback failed for accessibility guard", e);
-      }
-    }
+    writeEnabledAccessibilityServicesSetting(context, updated);
 
     return isAccessibilityGuardServiceEnabled(context);
   }
@@ -2728,13 +2955,18 @@ public class SelfControlManager {
     }
   }
 
+  private static final Map<String, Long> sLastUsageStatsGrantAttemptMs =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private static final Set<String> sUnsupportedUsageStatsSetModePkgs =
+      Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
   public static void reconcileUsageStatsGuard(Context context, String packageName) {
     if (TextUtils.isEmpty(packageName)) {
       return;
     }
     boolean isTarget = context.getPackageName().equals(packageName);
     if (!isTarget) {
-      Set<String> companions = getProtectedCompanionApps(context);
+      Set<String> companions = getExpandedProtectedCompanionPackages(context);
       if (companions.contains(packageName)
           && hasGuardianAppOption(context, packageName, GUARDIAN_OPT_PERMISSIONS)) {
         isTarget = true;
@@ -2746,7 +2978,12 @@ public class SelfControlManager {
   }
 
   public static void ensureUsageStatsAllowed(Context context, String packageName) {
-    if (TextUtils.isEmpty(packageName)) {
+    if (TextUtils.isEmpty(packageName) || sUnsupportedUsageStatsSetModePkgs.contains(packageName)) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    Long lastAttempt = sLastUsageStatsGrantAttemptMs.get(packageName);
+    if (lastAttempt != null && (now - lastAttempt) < 10_000L) {
       return;
     }
     try {
@@ -2758,14 +2995,31 @@ public class SelfControlManager {
       }
       int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, ai.uid, packageName);
       if (mode != AppOpsManager.MODE_ALLOWED) {
-        Log.i(TAG, "Usage access revoked for " + packageName + ", silently re-granting MODE_ALLOWED in < 5ms!");
+        sLastUsageStatsGrantAttemptMs.put(packageName, now);
+        Log.i(TAG, "Usage access revoked for " + packageName + ", attempting silent re-grant");
         try {
           java.lang.reflect.Method setModeMethod =
               AppOpsManager.class.getMethod(
                   "setMode", int.class, int.class, String.class, int.class);
           setModeMethod.invoke(appOps, 43, ai.uid, packageName, AppOpsManager.MODE_ALLOWED);
+          int newMode =
+              appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, ai.uid, packageName);
+          if (newMode != AppOpsManager.MODE_ALLOWED) {
+            sUnsupportedUsageStatsSetModePkgs.add(packageName);
+            Log.i(
+                TAG,
+                "AppOps setMode did not change mode for "
+                    + packageName
+                    + " (OEM/permission restriction); disabling background AppOps retry loop");
+          }
         } catch (Exception e) {
-          Log.w(TAG, "Failed to re-grant usage stats via reflection for " + packageName + ": " + e.getMessage());
+          sUnsupportedUsageStatsSetModePkgs.add(packageName);
+          Log.d(
+              TAG,
+              "AppOps setMode reflection not permitted for "
+                  + packageName
+                  + ": "
+                  + e.getMessage());
         }
       }
     } catch (Exception e) {
@@ -3826,34 +4080,36 @@ public class SelfControlManager {
     if (!TextUtils.isEmpty(lockedHost)
         && Util.isDeviceOwner(context)
         && Util.SDK_INT >= VERSION_CODES.Q) {
-      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-      try {
-        if (DNS_MODE_LOCKED_AUTOMATIC.equals(lockedHost)) {
-          dpm.setGlobalPrivateDnsModeOpportunistic(admin);
-        } else if (DNS_MODE_LOCKED_OFF.equals(lockedHost)) {
-          try {
-            android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
-          } catch (Exception ignored) {}
-        } else {
-          android.os.StrictMode.ThreadPolicy oldPolicy = android.os.StrictMode.getThreadPolicy();
-          android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder().permitAll().build());
-          try {
-            dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
-          } finally {
-            android.os.StrictMode.setThreadPolicy(oldPolicy);
-          }
-        }
-        dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
-        Log.i(
-            TAG,
-            "Captive Portal Assist finished ("
-                + reason
-                + "): Private DNS re-locked to "
-                + lockedHost);
-      } catch (Exception e) {
-        Log.e(TAG, "Failed to re-lock Private DNS after assist", e);
-      }
+      final Context appCtx = context.getApplicationContext();
+      final String hostToLock = lockedHost.trim();
+      java.util.concurrent.Executors.newSingleThreadExecutor()
+          .execute(
+              () -> {
+                DevicePolicyManager dpm = appCtx.getSystemService(DevicePolicyManager.class);
+                ComponentName admin = DeviceAdminReceiver.getComponentName(appCtx);
+                try {
+                  if (DNS_MODE_LOCKED_AUTOMATIC.equals(hostToLock)) {
+                    dpm.setGlobalPrivateDnsModeOpportunistic(admin);
+                  } else if (DNS_MODE_LOCKED_OFF.equals(hostToLock)) {
+                    try {
+                      android.provider.Settings.Global.putString(
+                          appCtx.getContentResolver(), "private_dns_mode", "off");
+                    } catch (Exception ignored) {
+                    }
+                  } else {
+                    dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, hostToLock);
+                  }
+                  dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
+                  Log.i(
+                      TAG,
+                      "Captive Portal Assist finished ("
+                          + reason
+                          + "): Private DNS re-locked to "
+                          + hostToLock);
+                } catch (Exception e) {
+                  Log.e(TAG, "Failed to re-lock Private DNS after assist", e);
+                }
+              });
     }
   }
 
@@ -3867,28 +4123,52 @@ public class SelfControlManager {
       return;
     }
     if (isCaptivePortalAssistActive(context)) {
-      getPrefs(context).edit().putBoolean(KEY_CAPTIVE_PORTAL_ASSIST_ACTIVE, false).apply();
+      return;
     }
-    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    final Context appCtx = context.getApplicationContext();
+    final String targetHost = lockedHost.trim();
+    DevicePolicyManager dpm = appCtx.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(appCtx);
     try {
-      if (DNS_MODE_LOCKED_AUTOMATIC.equals(lockedHost)) {
-        dpm.setGlobalPrivateDnsModeOpportunistic(admin);
-      } else if (DNS_MODE_LOCKED_OFF.equals(lockedHost)) {
-        try {
-          android.provider.Settings.Global.putString(context.getContentResolver(), "private_dns_mode", "off");
-        } catch (Exception ignored) {}
-      } else {
-        android.os.StrictMode.ThreadPolicy oldPolicy = android.os.StrictMode.getThreadPolicy();
-        android.os.StrictMode.setThreadPolicy(new android.os.StrictMode.ThreadPolicy.Builder().permitAll().build());
-        try {
-          dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, lockedHost.trim());
-        } finally {
-          android.os.StrictMode.setThreadPolicy(oldPolicy);
-        }
-      }
       dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
-      Log.i(TAG, "Reconciled Private DNS to locked host: " + lockedHost);
+      String currentMode =
+          android.provider.Settings.Global.getString(
+              appCtx.getContentResolver(), "private_dns_mode");
+      String currentSpec =
+          android.provider.Settings.Global.getString(
+              appCtx.getContentResolver(), "private_dns_specifier");
+
+      if (DNS_MODE_LOCKED_AUTOMATIC.equals(targetHost)) {
+        if (!"opportunistic".equals(currentMode)) {
+          dpm.setGlobalPrivateDnsModeOpportunistic(admin);
+        }
+      } else if (DNS_MODE_LOCKED_OFF.equals(targetHost)) {
+        if (!"off".equals(currentMode)) {
+          try {
+            android.provider.Settings.Global.putString(
+                appCtx.getContentResolver(), "private_dns_mode", "off");
+          } catch (Exception ignored) {
+          }
+        }
+      } else {
+        // Fast 0ms check: if already set to hostname + targetHost, skip network DNS resolution!
+        if ("hostname".equals(currentMode) && targetHost.equalsIgnoreCase(currentSpec)) {
+          return;
+        }
+        // Run setGlobalPrivateDnsModeSpecifiedHost on a background thread so InetAddress lookup
+        // never blocks the Main UI Thread or triggers ANR when network is slow/switching.
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+            .execute(
+                () -> {
+                  try {
+                    dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, targetHost);
+                    dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
+                    Log.i(TAG, "Reconciled Private DNS to locked host: " + targetHost);
+                  } catch (Exception e) {
+                    Log.e(TAG, "Failed to reconcile Private DNS in background", e);
+                  }
+                });
+      }
     } catch (Exception e) {
       Log.e(TAG, "Failed to reconcile Private DNS", e);
     }
@@ -4320,19 +4600,65 @@ public class SelfControlManager {
     return packageName;
   }
 
+  private static void addNormalizedLabelVariants(Set<String> out, String rawLabel) {
+    if (TextUtils.isEmpty(rawLabel)) {
+      return;
+    }
+    String lower = rawLabel.trim().toLowerCase(Locale.ROOT);
+    if (lower.length() < 3) {
+      return;
+    }
+    out.add(lower);
+
+    // Strip common suffixes like " service" or " accessibility" (e.g. "link to windows service" -> "link to windows")
+    String[] suffixes = {" service", " accessibility", " blocker", " app"};
+    for (String suffix : suffixes) {
+      if (lower.endsWith(suffix)) {
+        String stripped = lower.substring(0, lower.length() - suffix.length()).trim();
+        if (stripped.length() >= 4 && !isBenignSystemKeyword(stripped)) {
+          out.add(stripped);
+        }
+      }
+    }
+
+    // Extract primary brand prefix before separators like " - ", " – ", ": ", " ("
+    String[] separators = {" - ", " – ", ": ", " ("};
+    for (String sep : separators) {
+      int idx = lower.indexOf(sep);
+      if (idx >= 4) {
+        String prefix = lower.substring(0, idx).trim();
+        if (prefix.length() >= 4 && !isBenignSystemKeyword(prefix)) {
+          out.add(prefix);
+        }
+      }
+    }
+  }
+
   public static Set<String> getCompanionLabels(Context context, String packageName) {
     Set<String> labels = new HashSet<>();
     if (TextUtils.isEmpty(packageName)) {
       return labels;
     }
+    Set<String> targetPkgs = new LinkedHashSet<>();
+    targetPkgs.add(packageName);
+    if ("com.samsung.android.mdx".equals(packageName)
+        || "com.microsoft.appmanager".equals(packageName)
+        || "com.samsung.android.mdx.kit".equals(packageName)) {
+      targetPkgs.add("com.samsung.android.mdx");
+      targetPkgs.add("com.microsoft.appmanager");
+      targetPkgs.add("com.samsung.android.mdx.kit");
+    }
+
     PackageManager pm = context.getPackageManager();
-    try {
-      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
-      CharSequence appLabel = pm.getApplicationLabel(ai);
-      if (appLabel != null && appLabel.length() > 0) {
-        labels.add(appLabel.toString().toLowerCase(Locale.ROOT));
+    for (String pkg : targetPkgs) {
+      try {
+        ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+        CharSequence appLabel = pm.getApplicationLabel(ai);
+        if (appLabel != null && appLabel.length() > 0) {
+          addNormalizedLabelVariants(labels, appLabel.toString());
+        }
+      } catch (Exception ignored) {
       }
-    } catch (Exception ignored) {
     }
     try {
       android.view.accessibility.AccessibilityManager am =
@@ -4345,10 +4671,14 @@ public class SelfControlManager {
           for (android.accessibilityservice.AccessibilityServiceInfo asi : list) {
             ServiceInfo si =
                 asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
-            if (si != null && packageName.equals(si.packageName)) {
+            if (si != null && targetPkgs.contains(si.packageName)) {
               CharSequence sLabel = asi.getResolveInfo().loadLabel(pm);
               if (sLabel != null && sLabel.length() > 0) {
-                labels.add(sLabel.toString().toLowerCase(Locale.ROOT));
+                addNormalizedLabelVariants(labels, sLabel.toString());
+              }
+              CharSequence serviceDirectLabel = si.loadLabel(pm);
+              if (serviceDirectLabel != null && serviceDirectLabel.length() > 0) {
+                addNormalizedLabelVariants(labels, serviceDirectLabel.toString());
               }
               if (!TextUtils.isEmpty(si.name)) {
                 String simpleName =
@@ -4752,6 +5082,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
+        setLockSpecialAccessSettingsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES:
         Set<String> exemptSet = new HashSet<>();
         if (!TextUtils.isEmpty(change.targetValue)) {
@@ -5083,6 +5418,12 @@ public class SelfControlManager {
       root.put(
           KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
           isLockAccessibilityInSettingsEnabled(context));
+      root.put(
+          KEY_LOCK_SPECIAL_ACCESS_SETTINGS,
+          isLockSpecialAccessSettingsEnabled(context));
+      root.put(
+          KEY_GUARDIAN_APP_OPTIONS_JSON,
+          prefs.getString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}"));
       root.put(KEY_SCREEN_BLOCK_TOAST_MODE, getScreenBlockToastMode(context));
       root.put(KEY_CUSTOM_TOAST_MESSAGE, getCustomToastMessage(context));
       root.put(
@@ -5344,6 +5685,16 @@ public class SelfControlManager {
         editor.putBoolean(
             KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
             root.optBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, true));
+      }
+      if (root.has(KEY_LOCK_SPECIAL_ACCESS_SETTINGS)) {
+        editor.putBoolean(
+            KEY_LOCK_SPECIAL_ACCESS_SETTINGS,
+            root.optBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false));
+      }
+      if (root.has(KEY_GUARDIAN_APP_OPTIONS_JSON)) {
+        editor.putString(
+            KEY_GUARDIAN_APP_OPTIONS_JSON,
+            root.optString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}"));
       }
       if (root.has(KEY_SCREEN_BLOCK_TOAST_MODE)) {
         editor.putInt(

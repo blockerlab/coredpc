@@ -79,6 +79,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static CompiledKeywordIndex sTelegramGlobalSearchIndex = null;
   private static CompiledKeywordIndex sAccessibilitySelfLockIndex = null;
 
+  private static String sCachedCompanionAppsSig = null;
+  private static Map<String, Set<String>> sCachedCompanionLabelsMap = new HashMap<>();
+
+  private static volatile boolean sIsServiceConnected = false;
+
+  public static boolean isServiceConnected() {
+    return sIsServiceConnected;
+  }
+
   private static final String[] YOUTUBE_SHORTS_VIEW_IDS = {
     "com.google.android.youtube:id/reel_recycler",
     "com.google.android.youtube:id/reel_player_page_container",
@@ -629,18 +638,62 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return sCachedTelegramWhitelistIndex;
   }
 
+  private Map<String, Set<String>> getCompanionLabelsCached(Set<String> companions) {
+    if (companions == null || companions.isEmpty()) {
+      return java.util.Collections.emptyMap();
+    }
+    String sig = TextUtils.join(",", companions);
+    if (!TextUtils.equals(sig, sCachedCompanionAppsSig) || sCachedCompanionLabelsMap == null) {
+      Map<String, Set<String>> map = new HashMap<>();
+      for (String pkg : companions) {
+        Set<String> labels = SelfControlManager.getCompanionLabels(this, pkg);
+        String appLabel = SelfControlManager.getAppLabel(this, pkg).toLowerCase(Locale.ROOT);
+        if (appLabel.length() >= 3) {
+          labels.add(appLabel);
+        }
+        labels.add(pkg.toLowerCase(Locale.ROOT));
+        if ("com.microsoft.appmanager".equals(pkg)) {
+          labels.add("link to windows");
+          labels.add("com.samsung.android.mdx");
+        }
+        map.put(pkg, labels);
+      }
+      sCachedCompanionLabelsMap = map;
+      sCachedCompanionAppsSig = sig;
+    }
+    return sCachedCompanionLabelsMap;
+  }
+
   @Override
   protected void onServiceConnected() {
     super.onServiceConnected();
+    sIsServiceConnected = true;
     Log.i(TAG, "SelfControlAccessibilityService connected!");
-    SelfControlManager.checkAndNotifyZeroDelay(this);
-    // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
-    if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
-        && !SelfControlManager.hasPendingChange(
-            this, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
-      SelfControlManager.setLockAccessibilityInSettingsDirect(this, true);
-      Log.i(TAG, "Auto-enabled Lock Accessibility in Settings upon service connection");
+    try {
+      SelfControlManager.checkAndNotifyZeroDelay(this);
+      // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
+      if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
+          && !SelfControlManager.hasPendingChange(
+              this, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
+        SelfControlManager.setLockAccessibilityInSettingsDirect(this, true);
+        Log.i(TAG, "Auto-enabled Lock Accessibility in Settings upon service connection");
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "Error in onServiceConnected", t);
     }
+  }
+
+  @Override
+  public boolean onUnbind(Intent intent) {
+    sIsServiceConnected = false;
+    Log.w(TAG, "SelfControlAccessibilityService unbound!");
+    return super.onUnbind(intent);
+  }
+
+  @Override
+  public void onDestroy() {
+    sIsServiceConnected = false;
+    super.onDestroy();
   }
 
   @Override
@@ -648,65 +701,59 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (event == null) {
       return;
     }
+    try {
+      handleAccessibilityEventInternal(event);
+    } catch (Throwable t) {
+      Log.w(TAG, "Recovered from unexpected exception in onAccessibilityEvent", t);
+    }
+  }
+
+  private long mLastMultiWindowScanMillis = 0L;
+
+  private void handleAccessibilityEventInternal(AccessibilityEvent event) {
     String eventPkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
+    int eventType = event.getEventType();
 
-    // 0. Instant Activity Bypass Shield (In-App Browsers, OEM Task Killers, Assistant bypasses)
-    if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-      CharSequence clsSeq = event.getClassName();
-      if (clsSeq != null) {
-        String eventCls = clsSeq.toString();
-        mCurrentActivity = eventCls;
-        mCurrentPackage = eventPkg;
-        AccessibilityNodeInfo src = event.getSource();
-        try {
-          if (checkActivityBypassShield(eventPkg, eventCls, src != null ? src : getRootInActiveWindow())) {
-            return;
-          }
-        } finally {
-          if (src != null) {
-            src.recycle();
-          }
-        }
-      }
-    }
-
-    boolean isSettingsEvent = isSettingsPackage(eventPkg);
-    if (isSettingsEvent) {
-      Log.i(
-          TAG,
-          "Settings event: type=0x"
-              + Integer.toHexString(event.getEventType())
-              + ", cls="
-              + event.getClassName()
-              + ", pkg="
-              + eventPkg);
-    }
-
-    // Debounce high-frequency content changes and scroll events ONLY for non-Settings apps.
-    // Settings lock and window transitions always trigger with 0ms lag.
-    if (!isSettingsEvent) {
-      int eventType = event.getEventType();
-      long now = System.currentTimeMillis();
-      if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-        if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
-          return;
-        }
-        mLastScrollScanMillis = now;
-      } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-        if (now - mLastContentChangeScanMillis < CONTENT_CHANGE_DEBOUNCE_MS) {
-          return;
-        }
-        mLastContentChangeScanMillis = now;
-      }
-    }
-
-    // Fast path: inspect the active window or event source first (0ms latency, eliminates IPC populator stall)
+    // Fast path: obtain activeRoot once and reuse across bypass shield + window inspection (eliminating double IPC)
     AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
     if (activeRoot == null) {
       activeRoot = event.getSource();
     }
-    if (activeRoot != null) {
-      try {
+
+    try {
+      // 0. Instant Activity Bypass Shield (In-App Browsers, OEM Task Killers, Assistant bypasses)
+      if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        CharSequence clsSeq = event.getClassName();
+        if (clsSeq != null) {
+          String eventCls = clsSeq.toString();
+          mCurrentActivity = eventCls;
+          mCurrentPackage = eventPkg;
+          if (checkActivityBypassShield(eventPkg, eventCls, activeRoot)) {
+            return;
+          }
+        }
+      }
+
+      boolean isSettingsEvent = isSettingsPackage(eventPkg);
+
+      // Debounce high-frequency content changes and scroll events ONLY for non-Settings apps.
+      // Settings lock and window transitions always trigger with 0ms lag.
+      if (!isSettingsEvent) {
+        long now = System.currentTimeMillis();
+        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+          if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
+            return;
+          }
+          mLastScrollScanMillis = now;
+        } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+          if (now - mLastContentChangeScanMillis < CONTENT_CHANGE_DEBOUNCE_MS) {
+            return;
+          }
+          mLastContentChangeScanMillis = now;
+        }
+      }
+
+      if (activeRoot != null) {
         String activePkg =
             activeRoot.getPackageName() != null
                 ? activeRoot.getPackageName().toString()
@@ -714,39 +761,53 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (inspectWindowRoot(activeRoot, activePkg)) {
           return;
         }
-      } finally {
-        activeRoot.recycle();
+      }
+    } finally {
+      if (activeRoot != null) {
+        try {
+          activeRoot.recycle();
+        } catch (Exception ignored) {
+        }
       }
     }
 
     // Secondary path: Multi-Window / Split-Screen / Samsung Pop-up View Defense
-    // Inspect other visible interactive windows on screen via getWindows()
-    try {
-      List<AccessibilityWindowInfo> windows = getWindows();
-      if (windows != null && !windows.isEmpty()) {
-        for (int i = 0; i < windows.size(); i++) {
-          AccessibilityWindowInfo win = windows.get(i);
-          if (win == null || win.isActive()) {
-            continue;
-          }
-          AccessibilityNodeInfo winRoot = win.getRoot();
-          if (winRoot != null) {
-            try {
-              String winPkg =
-                  winRoot.getPackageName() != null
-                      ? winRoot.getPackageName().toString()
-                      : eventPkg;
-              if (inspectWindowRoot(winRoot, winPkg)) {
-                return;
+    // Throttle getWindows() IPC on content-change storms so the main looper stays at < 0.5ms latency.
+    long now = System.currentTimeMillis();
+    if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        || eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        || (now - mLastMultiWindowScanMillis >= 300L)) {
+      mLastMultiWindowScanMillis = now;
+      try {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null && windows.size() > 1) {
+          for (int i = 0; i < windows.size(); i++) {
+            AccessibilityWindowInfo win = windows.get(i);
+            if (win == null || win.isActive()) {
+              continue;
+            }
+            AccessibilityNodeInfo winRoot = win.getRoot();
+            if (winRoot != null) {
+              try {
+                String winPkg =
+                    winRoot.getPackageName() != null
+                        ? winRoot.getPackageName().toString()
+                        : eventPkg;
+                if (inspectWindowRoot(winRoot, winPkg)) {
+                  return;
+                }
+              } finally {
+                try {
+                  winRoot.recycle();
+                } catch (Exception ignored) {
+                }
               }
-            } finally {
-              winRoot.recycle();
             }
           }
         }
+      } catch (Exception e) {
+        Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
       }
-    } catch (Exception e) {
-      Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
     }
   }
 
@@ -757,16 +818,24 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return "com.android.settings".equals(pkg)
         || pkg.contains(".settings")
         || pkg.endsWith(".settings")
+        || pkg.contains("permissioncontroller")
+        || "com.google.android.permissioncontroller".equals(pkg)
+        || "com.android.permissioncontroller".equals(pkg)
+        || "com.samsung.android.permissioncontroller".equals(pkg)
+        || "com.android.packageinstaller".equals(pkg)
+        || "com.google.android.packageinstaller".equals(pkg)
         || "com.samsung.accessibility".equals(pkg)
         || "com.android.settings.intelligence".equals(pkg)
         || (pkg.contains("accessibility") && !getPackageName().equals(pkg))
         || "com.miui.securitycenter".equals(pkg)
         || "com.miui.securityadd".equals(pkg)
+        || "com.miui.permcenter".equals(pkg)
         || "com.miui.cleanmaster".equals(pkg)
         || "com.samsung.android.sm".equals(pkg)
         || "com.samsung.android.lool".equals(pkg)
         || "com.samsung.android.sm_cn".equals(pkg)
         || "com.coloros.safecenter".equals(pkg)
+        || "com.coloros.securitypermission".equals(pkg)
         || "com.oplus.battery".equals(pkg)
         || "com.oplus.safecenter".equals(pkg)
         || "com.nearme.safecenter".equals(pkg)
@@ -796,28 +865,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     // 1. Check Android Settings Section Guard & Anti-Tamper Hardening (0ms cooldown, multi-window hardened)
     if (isSettingsPackage(pkg) || "android".equals(pkg)) {
-      if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
+      boolean lockA11ySelf = SelfControlManager.isLockAccessibilityInSettingsEnabled(this);
+      boolean lockSpecialAccess = SelfControlManager.isLockSpecialAccessSettingsEnabled(this);
+      Set<String> companions = SelfControlManager.getExpandedProtectedCompanionPackages(this);
+
+      if (lockA11ySelf || lockSpecialAccess || !companions.isEmpty()) {
         SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root);
         String visibleScreen = settingsInfo.visibleScreen;
-        Log.i(
-            TAG,
-            "Settings inspectWindowRoot: visible=["
-                + visibleScreen
-                + "], hasSwitch="
-                + settingsInfo.hasSwitch
-                + ", act="
-                + mCurrentActivity);
-
-        // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
-        boolean isCoreDpcMentioned =
-            visibleScreen.contains("coredpc")
-                || visibleScreen.contains("core dpc")
-                || visibleScreen.contains("blockerdpc")
-                || visibleScreen.contains("blocker dpc")
-                || visibleScreen.contains("aegis guard")
-                || visibleScreen.contains("aegis policy")
-                || visibleScreen.contains("testdpc")
-                || visibleScreen.contains("test dpc");
 
         boolean isDetailsActivity =
             mCurrentActivity != null
@@ -842,38 +896,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 || visibleScreen.contains("allow coredpc")
                 || (visibleScreen.contains("allow") && visibleScreen.contains("control"));
 
-        String selfHit =
-            findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
-        if (selfHit != null || (isCoreDpcMentioned && isA11yToggleDetailScreen)) {
-          Log.i(
-              TAG,
-              "Instant 0ms ejection triggered for CoreDPC accessibility detail screen (hasSwitch="
-                  + settingsInfo.hasSwitch
-                  + ", isDetails="
-                  + isDetailsActivity
-                  + ", hit="
-                  + selfHit
-                  + ")");
-          triggerHardenedSettingsLockout(
-              root,
-              "Accessibility Guard locked in Settings",
-              selfHit != null ? selfHit : "coredpc_a11y_detail_lock");
-          return true;
-        }
-
-        // B. Usage Access Guard & Companion Guardian Active Defense
-        Log.i(TAG, "Settings inspect: visibleScreen=[" + visibleScreen + "], hasUsage=" + SelfControlManager.hasUsageStatsPermission(this));
-
-        // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
-        if (SelfControlManager.hasUsageStatsPermission(this)) {
-          boolean isUsageScreen =
-              visibleScreen.contains("usage access")
-                  || visibleScreen.contains("usage data")
-                  || visibleScreen.contains("permit usage")
-                  || visibleScreen.contains("allow usage")
-                  || visibleScreen.contains("track what other apps")
-                  || visibleScreen.contains("allows an app to track");
-          boolean isTestDpc =
+        if (lockA11ySelf) {
+          // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
+          boolean isCoreDpcMentioned =
               visibleScreen.contains("coredpc")
                   || visibleScreen.contains("core dpc")
                   || visibleScreen.contains("blockerdpc")
@@ -881,15 +906,117 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("aegis guard")
                   || visibleScreen.contains("aegis policy")
                   || visibleScreen.contains("testdpc")
-                  || visibleScreen.contains("testdpc policy");
-          boolean isUsageDetail =
-              settingsInfo.hasSwitch
-                  || visibleScreen.contains("permit")
-                  || visibleScreen.contains("allow")
-                  || visibleScreen.contains("tracking");
-          if (isUsageScreen && isTestDpc && isUsageDetail) {
+                  || visibleScreen.contains("test dpc");
+
+          String selfHit =
+              findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
+          if (selfHit != null || (isCoreDpcMentioned && isA11yToggleDetailScreen)) {
+            Log.i(
+                TAG,
+                "Instant 0ms ejection triggered for CoreDPC accessibility detail screen (hasSwitch="
+                    + settingsInfo.hasSwitch
+                    + ", isDetails="
+                    + isDetailsActivity
+                    + ", hit="
+                    + selfHit
+                    + ")");
             triggerHardenedSettingsLockout(
-                root, "Usage Access locked to prevent tamper", "testdpc_usage_access");
+                root,
+                "Accessibility Guard locked in Settings",
+                selfHit != null ? selfHit : "coredpc_a11y_detail_lock");
+            return true;
+          }
+
+          // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
+          if (SelfControlManager.hasUsageStatsPermission(this)) {
+            boolean isUsageScreen =
+                visibleScreen.contains("usage access")
+                    || visibleScreen.contains("usage data")
+                    || visibleScreen.contains("permit usage")
+                    || visibleScreen.contains("allow usage")
+                    || visibleScreen.contains("track what other apps")
+                    || visibleScreen.contains("allows an app to track");
+            boolean isTestDpc =
+                visibleScreen.contains("coredpc")
+                    || visibleScreen.contains("core dpc")
+                    || visibleScreen.contains("blockerdpc")
+                    || visibleScreen.contains("blocker dpc")
+                    || visibleScreen.contains("aegis guard")
+                    || visibleScreen.contains("aegis policy")
+                    || visibleScreen.contains("testdpc")
+                    || visibleScreen.contains("testdpc policy");
+            boolean isUsageDetail =
+                settingsInfo.hasSwitch
+                    || visibleScreen.contains("permit")
+                    || visibleScreen.contains("allow")
+                    || visibleScreen.contains("tracking");
+            if (isUsageScreen && isTestDpc && isUsageDetail) {
+              triggerHardenedSettingsLockout(
+                  root, "Usage Access locked to prevent tamper", "testdpc_usage_access");
+              return true;
+            }
+          }
+        }
+
+        // B1.4. Optional Special App Access & Installed Apps Accessibility Submenu Lock
+        // (Blocks flat toggle lists on Samsung, Xiaomi, Pixel + the "Installed apps" Accessibility submenu)
+        if (lockSpecialAccess) {
+          boolean isSpecialAccessHub =
+              (visibleScreen.contains("special app access") || visibleScreen.contains("special access"))
+                  && (visibleScreen.contains("display over other apps")
+                      || visibleScreen.contains("appear on top")
+                      || visibleScreen.contains("usage access")
+                      || visibleScreen.contains("usage data access")
+                      || visibleScreen.contains("modify system settings")
+                      || visibleScreen.contains("change system settings")
+                      || visibleScreen.contains("all files access")
+                      || visibleScreen.contains("notification access")
+                      || visibleScreen.contains("device & app notifications"));
+          boolean isSpecialAccessToggleScreen =
+              (visibleScreen.contains("usage access")
+                      || visibleScreen.contains("usage data access")
+                      || visibleScreen.contains("display over other apps")
+                      || visibleScreen.contains("appear on top")
+                      || visibleScreen.contains("modify system settings")
+                      || visibleScreen.contains("change system settings")
+                      || visibleScreen.contains("notification access")
+                      || visibleScreen.contains("device & app notifications")
+                      || visibleScreen.contains("alarms & reminders")
+                      || visibleScreen.contains("all files access")
+                      || visibleScreen.contains("device admin apps")
+                      || visibleScreen.contains("device administrators"))
+                  && (settingsInfo.hasSwitch
+                      || visibleScreen.contains("allow")
+                      || visibleScreen.contains("permit")
+                      || visibleScreen.contains("not allowed")
+                      || visibleScreen.contains("deactivate"));
+          // Also lock the "Installed apps" / "Downloaded apps" / "Installed services" Accessibility
+          // submenu on Samsung, Xiaomi, and AOSP while leaving the main Accessibility menu accessible!
+          boolean isMainAccessibilityMenu =
+              visibleScreen.contains("visibility enhancements")
+                  || visibleScreen.contains("hearing enhancements")
+                  || visibleScreen.contains("interaction and dexterity")
+                  || visibleScreen.contains("display size and text")
+                  || visibleScreen.contains("color and motion");
+          boolean isInstalledA11ySubmenu =
+              !isMainAccessibilityMenu
+                  && (visibleScreen.contains("installed apps")
+                      || visibleScreen.contains("downloaded apps")
+                      || visibleScreen.contains("installed services"))
+                  && (visibleScreen.contains("coredpc")
+                      || visibleScreen.contains("core dpc")
+                      || visibleScreen.contains("blockerdpc")
+                      || visibleScreen.contains("aegis")
+                      || visibleScreen.contains("testdpc")
+                      || (mCurrentActivity != null
+                          && mCurrentActivity.toLowerCase(Locale.ROOT).contains("accessibility")));
+          if (isSpecialAccessHub || isSpecialAccessToggleScreen || isInstalledA11ySubmenu) {
+            triggerHardenedSettingsLockout(
+                root,
+                isInstalledA11ySubmenu
+                    ? "Installed Apps Accessibility submenu locked by policy"
+                    : "Special App Access locked by policy",
+                isInstalledA11ySubmenu ? "installed_a11y_submenu_lock" : "special_access_lock");
             return true;
           }
         }
@@ -945,29 +1072,24 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
-        // B2. Protected Apps (Guardian Mode: per-app granular App Info, Permissions, and Accessibility lock)
-        Set<String> companions = SelfControlManager.getProtectedCompanionApps(this);
+        // B2. Protected Apps (Guardian Mode: universal per-app App Info, Permissions, and Accessibility lock)
         if (!companions.isEmpty()) {
-          for (String compPkg : companions) {
-            String label = SelfControlManager.getAppLabel(this, compPkg).toLowerCase(Locale.ROOT);
-            if (label.length() < 3) {
-              label = compPkg.toLowerCase(Locale.ROOT);
-            }
+          Map<String, Set<String>> cachedLabelsMap = getCompanionLabelsCached(companions);
+          boolean isPermissionControllerPkg = pkg.contains("permissioncontroller");
 
-            Set<String> companionLabels = SelfControlManager.getCompanionLabels(this, compPkg);
+          for (String compPkg : companions) {
+            Set<String> companionLabels = cachedLabelsMap.get(compPkg);
             boolean matchesCompanion = false;
-            for (String cLabel : companionLabels) {
-              if (cLabel.length() >= 3 && visibleScreen.contains(cLabel)) {
-                matchesCompanion = true;
-                break;
+            String matchedLabel = compPkg;
+            if (companionLabels != null) {
+              for (String cLabel : companionLabels) {
+                if (cLabel.length() >= 3 && visibleScreen.contains(cLabel)) {
+                  matchesCompanion = true;
+                  matchedLabel = cLabel;
+                  break;
+                }
               }
             }
-            if (!matchesCompanion
-                && (visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT))
-                    || (label.length() >= 3 && visibleScreen.contains(label)))) {
-              matchesCompanion = true;
-            }
-
             if (!matchesCompanion) {
               continue;
             }
@@ -982,22 +1104,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 SelfControlManager.hasGuardianAppOption(
                     this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
 
-            // App Info Screen (Force stop, Clear storage, Clear data, App Info)
-            boolean isAppInfo =
+            // 1. App Info & Storage Screen (Force stop, Disable, Clear storage, Clear data, Clear cache)
+            boolean isAppInfoOrStorage =
                 visibleScreen.contains("force stop")
                     || visibleScreen.contains("clear storage")
                     || visibleScreen.contains("clear data")
-                    || (visibleScreen.contains("app info")
+                    || visibleScreen.contains("clear cache")
+                    || visibleScreen.contains("uninstall updates")
+                    || visibleScreen.contains("storage usage")
+                    || ((visibleScreen.contains("app info") || visibleScreen.contains("app details"))
                         && (visibleScreen.contains("uninstall")
+                            || visibleScreen.contains("disable")
+                            || visibleScreen.contains("turn off")
                             || visibleScreen.contains("permissions")
-                            || visibleScreen.contains("storage & cache")));
-            if (lockAppInfo && isAppInfo) {
+                            || visibleScreen.contains("storage")
+                            || visibleScreen.contains("battery")));
+            if (lockAppInfo && isAppInfoOrStorage) {
               triggerHardenedSettingsLockout(
-                  root, "Protected App settings locked: " + label, compPkg);
+                  root, "Protected App settings locked: " + matchedLabel, compPkg);
               return true;
             }
 
-            // Usage Access subscreen (prevent revoking)
+            // 2. Permissions, Usage Access, Overlay, Battery & Special Access Screens
+            boolean isPermissionScreen =
+                isPermissionControllerPkg
+                    || visibleScreen.contains("app permissions")
+                    || (visibleScreen.contains("permissions")
+                        && (visibleScreen.contains("allowed")
+                            || visibleScreen.contains("not allowed")
+                            || visibleScreen.contains("don't allow")
+                            || visibleScreen.contains("remove permissions")));
             boolean isUsageScreen =
                 visibleScreen.contains("usage access")
                     || visibleScreen.contains("usage data")
@@ -1005,29 +1141,45 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     || visibleScreen.contains("allow usage")
                     || visibleScreen.contains("track what other apps")
                     || visibleScreen.contains("allows an app to track");
-            boolean isUsageDetail =
-                settingsInfo.hasSwitch
-                    || visibleScreen.contains("permit")
-                    || visibleScreen.contains("allow")
-                    || visibleScreen.contains("tracking");
+            boolean isOverlayScreen =
+                visibleScreen.contains("display over other apps")
+                    || visibleScreen.contains("appear on top")
+                    || visibleScreen.contains("draw over other apps");
+            boolean isBatteryScreen =
+                (visibleScreen.contains("battery") || visibleScreen.contains("power"))
+                    && (visibleScreen.contains("unrestricted")
+                        || visibleScreen.contains("optimized")
+                        || visibleScreen.contains("restricted")
+                        || visibleScreen.contains("optimize battery")
+                        || visibleScreen.contains("allow background")
+                        || visibleScreen.contains("background usage")
+                        || visibleScreen.contains("put app to sleep")
+                        || visibleScreen.contains("auto-launch"));
+            boolean isOtherSpecialAccess =
+                visibleScreen.contains("modify system settings")
+                    || visibleScreen.contains("change system settings")
+                    || visibleScreen.contains("alarms & reminders")
+                    || visibleScreen.contains("all files access")
+                    || visibleScreen.contains("notification access")
+                    || visibleScreen.contains("device & app notifications");
+
             if (lockPerms
-                && isUsageScreen
-                && isUsageDetail
-                && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
+                && (isPermissionScreen
+                    || isUsageScreen
+                    || isOverlayScreen
+                    || isBatteryScreen
+                    || isOtherSpecialAccess)) {
               triggerHardenedSettingsLockout(
-                  root, "Protected App Usage Access locked: " + label, compPkg);
+                  root, "Protected App permissions locked: " + matchedLabel, compPkg);
               return true;
             }
 
-            // Accessibility subscreen (prevent disabling - hardened across Samsung & AOSP)
-            boolean isA11yScreen = isA11yToggleDetailScreen;
-            if (lockA11y
-                && isA11yScreen
-                && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
+            // 3. Accessibility Detail Screen (hardened across Samsung, Xiaomi & AOSP)
+            if (lockA11y && isA11yToggleDetailScreen) {
               Log.i(
                   TAG,
                   "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
-                      + label
+                      + matchedLabel
                       + " (pkg="
                       + compPkg
                       + ", hasSwitch="
@@ -1036,41 +1188,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                       + isDetailsActivity
                       + ")");
               triggerHardenedSettingsLockout(
-                  root, "Protected App Accessibility locked: " + label, compPkg);
+                  root, "Protected App Accessibility locked: " + matchedLabel, compPkg);
               return true;
-            }
-
-              // Overlay / Appear on top subscreen (prevent revoking)
-              boolean isOverlayScreen =
-                  visibleScreen.contains("display over other apps")
-                      || visibleScreen.contains("appear on top")
-                      || visibleScreen.contains("draw over other apps");
-              if (lockPerms
-                  && isOverlayScreen
-                  && SelfControlManager.hasOverlayPermission(this, compPkg)) {
-                triggerHardenedSettingsLockout(
-                    root, "Protected App Overlay permission locked: " + label, compPkg);
-                return true;
-              }
-
-              // Battery Unrestricted / Background usage subscreen (prevent switching to optimized or restricted)
-              boolean isBatteryScreen =
-                  (visibleScreen.contains("battery") || visibleScreen.contains("power"))
-                      && (visibleScreen.contains("unrestricted")
-                          || visibleScreen.contains("optimize battery")
-                          || visibleScreen.contains("allow background activity")
-                          || visibleScreen.contains("auto-launch"));
-              if (lockPerms
-                  && isBatteryScreen
-                  && SelfControlManager.isIgnoringBatteryOptimizations(this, compPkg)) {
-                triggerHardenedSettingsLockout(
-                    root, "Protected App Battery settings locked: " + label, compPkg);
-                return true;
-              }
             }
           }
         }
-        if (isSettingsPackage(pkg)) {
+      }
+      if (isSettingsPackage(pkg)) {
         CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
         if (!secIdx.isEmpty) {
           String matchedSection = findCompiledMatchInTree(root, secIdx, false, 0);

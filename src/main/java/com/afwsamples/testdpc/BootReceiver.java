@@ -31,21 +31,34 @@ public class BootReceiver extends BroadcastReceiver {
 
   @Override
   public void onReceive(Context context, Intent intent) {
-    final String action = intent.getAction();
-    if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
-        || Intent.ACTION_BOOT_COMPLETED.equals(action)
-        || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
-        || "android.intent.action.QUICKBOOT_POWERON".equals(action)
-        || SelfControlManager.ACTION_ALARM_RECONCILE.equals(action)) {
-      SelfControlManager.reconcileSmartInstallPackages(context);
-      SelfControlManager.scheduleNextExactReconcileAlarm(context);
-      SelfControlManager.applyBrowserAndWebViewPolicies(context);
-      SelfControlManager.reconcileAccessibilityTamperGuard(context);
-      SelfControlManager.checkAndNotifyZeroDelay(context);
-      com.afwsamples.testdpc.policy.selfcontrol.GitHubUpdateManager.checkAndAutoUpdateIfDue(context);
-      if (SelfControlManager.isCaptivePortalAssistActive(context)) {
-        SelfControlManager.finishCaptivePortalAssist(context, "System reboot");
+    final String action = intent != null ? intent.getAction() : null;
+    try {
+      if (Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+          || Intent.ACTION_BOOT_COMPLETED.equals(action)
+          || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+          || "android.intent.action.QUICKBOOT_POWERON".equals(action)
+          || SelfControlManager.ACTION_ALARM_RECONCILE.equals(action)) {
+        SelfControlManager.reconcileSmartInstallPackages(context);
+        SelfControlManager.scheduleNextExactReconcileAlarm(context);
+        SelfControlManager.applyBrowserAndWebViewPolicies(context);
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+          SelfControlManager.healStuckAccessibilityServices(
+              context, true, "ACTION_MY_PACKAGE_REPLACED");
+        } else {
+          SelfControlManager.reconcileAccessibilityTamperGuard(context);
+          if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+              .isServiceConnected()) {
+            SelfControlManager.healStuckAccessibilityServices(context, false, String.valueOf(action));
+          }
+        }
+        SelfControlManager.checkAndNotifyZeroDelay(context);
+        com.afwsamples.testdpc.policy.selfcontrol.GitHubUpdateManager.checkAndAutoUpdateIfDue(context);
+        if (SelfControlManager.isCaptivePortalAssistActive(context)) {
+          SelfControlManager.finishCaptivePortalAssist(context, "System reboot");
+        }
       }
+    } catch (Throwable t) {
+      android.util.Log.w("BootReceiver", "Error during boot/alarm reconciliation", t);
     }
     if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
       if (!Util.isProfileOwner(context)

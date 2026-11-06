@@ -3957,6 +3957,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               handleLockAccessibilityToggle(newVal);
             }));
 
+    boolean specialLocked = SelfControlManager.isLockSpecialAccessSettingsEnabled(activity);
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Lock Special App Access Screens in Settings",
+            "Blocks opening Special App Access toggle lists (Usage Access, Appear on Top, Notification Access, Alarms, Modify System Settings, Device Admin). Grant needed permissions first before enabling.",
+            specialLocked,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleLockSpecialAccessToggle(newVal, this::showAccessibilityGuardHubDialog);
+            }));
+
+    android.widget.Button specialInfoBtn = new android.widget.Button(activity);
+    specialInfoBtn.setAllCaps(false);
+    specialInfoBtn.setText("ℹ️ About Special App Access Lock (Usage Access, Overlay, etc.)");
+    specialInfoBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showSpecialAccessLockInfoDialog(this::showAccessibilityGuardHubDialog);
+        });
+    root.addView(specialInfoBtn);
+
     android.widget.Button adbBtn = new android.widget.Button(activity);
     adbBtn.setAllCaps(false);
     adbBtn.setText(
@@ -4835,6 +4857,64 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
+  private void handleLockSpecialAccessToggle(boolean enable, Runnable onComplete) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS, "");
+
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setLockSpecialAccessSettingsDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable
+                  ? "Special App Access screens locked in Android Settings"
+                  : "Special App Access screens unlocked in Settings",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+      if (onComplete != null) {
+        onComplete.run();
+      }
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS,
+          "",
+          Boolean.toString(enable),
+          (enable ? "Enable" : "Disable") + " Special App Access Settings Lock");
+    }
+  }
+
+  private void showSpecialAccessLockInfoDialog(Runnable onBack) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String infoText =
+        "🔒 WHY LOCK SPECIAL APP ACCESS SCREENS?\n\n"
+            + "• On many OEMs (such as Samsung One UI and Xiaomi HyperOS), Android's 'Special app access' screens—including Usage Data Access, Appear on Top (Display over other apps), Notification Access, Alarms & Reminders, All Files Access, Modify System Settings, and Device Admin Apps—display toggle switches directly on a flat list of apps without opening a per-app detail page.\n\n"
+            + "• When this option is ON, CoreDPC immediately blocks opening the Special App Access menu and those toggle lists in Android Settings, preventing anyone from flipping off Usage Access or Overlay permissions for CoreDPC or your Protected Companion Apps.\n\n"
+            + "💡 SETUP TIP:\n"
+            + "1. First, grant Usage Access, Appear on Top, or Notification Access to CoreDPC and any companion apps you want to use.\n"
+            + "2. Then turn ON 'Lock Special App Access Screens in Settings'.\n"
+            + "3. Turning this option OFF later will require waiting out your Cooldown Delay.";
+    new AlertDialog.Builder(activity)
+        .setTitle("ℹ️ Special App Access Lock")
+        .setMessage(infoText)
+        .setPositiveButton(
+            android.R.string.ok,
+            (d, w) -> {
+              if (onBack != null) {
+                onBack.run();
+              }
+            })
+        .show();
+  }
+
   private void showKeywordExemptAppsPicker() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -5085,6 +5165,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     root.addView(addRemoveBtn);
 
+    boolean specialLocked = SelfControlManager.isLockSpecialAccessSettingsEnabled(activity);
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "🔒 Lock Special App Access Screens in Settings",
+            "Blocks flat-list Special Access toggle screens (Usage Access, Appear on Top, Notification Access, Alarms, Modify System Settings) across all OEMs. Grant needed permissions first before enabling.",
+            specialLocked,
+            newVal -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleLockSpecialAccessToggle(newVal, this::showProtectedCompanionsPicker);
+            }));
+
+    android.widget.Button specialInfoBtn = new android.widget.Button(activity);
+    specialInfoBtn.setAllCaps(false);
+    specialInfoBtn.setText("ℹ️ Info: How Special App Access Lock Works");
+    specialInfoBtn.setOnClickListener(
+        v -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          showSpecialAccessLockInfoDialog(this::showProtectedCompanionsPicker);
+        });
+    root.addView(specialInfoBtn);
+
     android.widget.Button oemBtn = new android.widget.Button(activity);
     oemBtn.setAllCaps(false);
     oemBtn.setText("⚡ Open OEM Autostart & Battery Manager");
@@ -5139,8 +5241,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     root.addView(
         createDialogSwitchRow(
             activity,
-            "2. Block Force Stop & Clear Storage (Lock App Info)",
-            "Prevents opening this app's App Info screen in Android Settings so it cannot be Force Stopped or have its data cleared.",
+            "2. Block Force Stop, Disable & Clear Storage (OS + UI Lock)",
+            "Uses Android's OS-level setUserControlDisabledPackages (API 30+) to grey out Force Stop, Disable, and Clear Data/Storage buttons on all OEMs, and blocks opening App Info.",
             (mask[0] & SelfControlManager.GUARDIAN_OPT_APP_INFO) != 0,
             newVal -> {
               if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_APP_INFO;
@@ -5207,7 +5309,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    List<String> rawPkgs = getLauncherPackageList(activity);
+    List<String> rawPkgs = getSafeSystemAndLauncherPackageList(activity);
     List<String> allPkgs = new ArrayList<>();
     String myPkg = activity.getPackageName();
     for (String pkg : rawPkgs) {
