@@ -727,6 +727,18 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     String eventPkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
     int eventType = event.getEventType();
 
+    // Pre-emptive click ejection: the moment the user taps a protected app's row in Settings
+    // (Accessibility list, Apps list...), eject BEFORE the detail page is even created.
+    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isSettingsPackage(eventPkg)) {
+      try {
+        if (handlePreemptiveProtectedClick(event, eventPkg)) {
+          return;
+        }
+      } catch (Throwable t) {
+        Log.w(TAG, "Preemptive click check failed", t);
+      }
+    }
+
     // Fast path: obtain activeRoot once and reuse across bypass shield + window inspection (eliminating double IPC)
     AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
     AccessibilityNodeInfo eventSource = event.getSource();
@@ -1520,6 +1532,89 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       mLockoutHandler = new Handler(Looper.getMainLooper());
     }
     return mLockoutHandler;
+  }
+
+  private static void appendNodeTexts(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
+    if (node == null || depth > 4 || sb.length() > 600) {
+      return;
+    }
+    CharSequence t = node.getText();
+    if (t != null) {
+      sb.append(t).append(' ');
+    }
+    CharSequence d = node.getContentDescription();
+    if (d != null) {
+      sb.append(d).append(' ');
+    }
+    for (int i = 0; i < node.getChildCount(); i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        appendNodeTexts(c, sb, depth + 1);
+      }
+    }
+  }
+
+  /** Ejects instantly when a protected app's row is tapped inside Settings. */
+  private boolean handlePreemptiveProtectedClick(AccessibilityEvent event, String settingsPkg) {
+    StringBuilder sb = new StringBuilder();
+    if (event.getText() != null) {
+      for (CharSequence cs : event.getText()) {
+        if (cs != null) {
+          sb.append(cs).append(' ');
+        }
+      }
+    }
+    AccessibilityNodeInfo src = event.getSource();
+    if (src != null) {
+      appendNodeTexts(src, sb, 0);
+      AccessibilityNodeInfo parent = src.getParent();
+      if (parent != null && sb.length() < 2) {
+        appendNodeTexts(parent, sb, 2);
+      }
+    }
+    String clicked = sb.toString().toLowerCase(Locale.ROOT).trim();
+    if (clicked.isEmpty()) {
+      return false;
+    }
+
+    Set<String> targets = new java.util.LinkedHashSet<>(
+        SelfControlManager.getExpandedProtectedCompanionPackages(this));
+    targets.add(getPackageName());
+    Map<String, Set<String>> labelsMap = getCompanionLabelsCached(targets);
+    for (String compPkg : targets) {
+      boolean isSelf = getPackageName().equals(compPkg);
+      boolean locked =
+          isSelf
+              || SelfControlManager.hasGuardianAppOption(
+                  this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG)
+              || SelfControlManager.hasGuardianAppOption(
+                  this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+      if (!locked) {
+        continue;
+      }
+      if (isSelf && !SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
+        // Accessibility self-lock toggle governs only the a11y rows; App Info is always locked.
+      }
+      Set<String> labels = labelsMap.get(compPkg);
+      if (labels == null) {
+        continue;
+      }
+      for (String label : labels) {
+        // Exact-ish match on the tapped row to avoid ejecting on unrelated rows.
+        if (label.length() >= 3 && (clicked.equals(label) || clicked.startsWith(label + " "))) {
+          // Never intercept Settings search results.
+          if (mCurrentActivity != null && mCurrentActivity.contains("Search")) {
+            return false;
+          }
+          Log.i(TAG, "Preemptive click ejection for protected row: " + label);
+          mLastInspectedProtectedCompanionPkg = compPkg;
+          mLastInspectedProtectedCompanionMs = System.currentTimeMillis();
+          triggerHardenedSettingsLockout(null, "Protected App locked: " + label, compPkg);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private void triggerHardenedSettingsLockout(
