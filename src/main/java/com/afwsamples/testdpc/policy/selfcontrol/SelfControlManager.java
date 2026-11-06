@@ -2728,6 +2728,51 @@ public class SelfControlManager {
     }
   }
 
+  public static void reconcileUsageStatsGuard(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    boolean isTarget = context.getPackageName().equals(packageName);
+    if (!isTarget) {
+      Set<String> companions = getProtectedCompanionApps(context);
+      if (companions.contains(packageName)
+          && hasGuardianAppOption(context, packageName, GUARDIAN_OPT_PERMISSIONS)) {
+        isTarget = true;
+      }
+    }
+    if (isTarget) {
+      ensureUsageStatsAllowed(context, packageName);
+    }
+  }
+
+  public static void ensureUsageStatsAllowed(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+      AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+      if (appOps == null) {
+        return;
+      }
+      int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, ai.uid, packageName);
+      if (mode != AppOpsManager.MODE_ALLOWED) {
+        Log.i(TAG, "Usage access revoked for " + packageName + ", silently re-granting MODE_ALLOWED in < 5ms!");
+        try {
+          java.lang.reflect.Method setModeMethod =
+              AppOpsManager.class.getMethod(
+                  "setMode", int.class, int.class, String.class, int.class);
+          setModeMethod.invoke(appOps, 43, ai.uid, packageName, AppOpsManager.MODE_ALLOWED);
+        } catch (Exception e) {
+          Log.w(TAG, "Failed to re-grant usage stats via reflection for " + packageName + ": " + e.getMessage());
+        }
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Error checking/re-granting usage stats for " + packageName + ": " + e.getMessage());
+    }
+  }
+
   public static boolean isAccessibilityServiceEnabled(Context context, String packageName) {
     if (TextUtils.isEmpty(packageName)) {
       return false;

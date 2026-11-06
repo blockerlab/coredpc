@@ -15,6 +15,7 @@
  */
 package com.afwsamples.testdpc;
 
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -65,6 +66,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   private LauncherApps mLauncherApps;
   private LauncherApps.Callback mLauncherAppsCallback;
   private ContentObserver mAccessibilitySettingObserver;
+  private AppOpsManager.OnOpChangedListener mAppOpsListener;
   private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
   private final Handler mHeartbeatHandler = new Handler(Looper.getMainLooper());
@@ -89,6 +91,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     registerDirectBinderLauncherCallback();
     registerSystemEventReceiver();
     registerAccessibilitySettingObserver();
+    registerAppOpsWatchdog();
     registerWifiNetworkCallback();
     SelfControlManager.applyBrowserAndWebViewPolicies(this);
     SelfControlManager.reconcileAccessibilityTamperGuard(this);
@@ -106,6 +109,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     unregisterDirectBinderLauncherCallback();
     unregisterSystemEventReceiver();
     unregisterAccessibilitySettingObserver();
+    unregisterAppOpsWatchdog();
     unregisterWifiNetworkCallback();
   }
 
@@ -137,6 +141,41 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
       } catch (Exception ignored) {
       }
       mAccessibilitySettingObserver = null;
+    }
+  }
+
+  private void registerAppOpsWatchdog() {
+    try {
+      AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+      if (appOps != null) {
+        mAppOpsListener =
+            new AppOpsManager.OnOpChangedListener() {
+              @Override
+              public void onOpChanged(String op, String packageName) {
+                if (AppOpsManager.OPSTR_GET_USAGE_STATS.equals(op)) {
+                  Log.i(TAG, "AppOps changed for OPSTR_GET_USAGE_STATS on package: " + packageName);
+                  SelfControlManager.reconcileUsageStatsGuard(getApplicationContext(), packageName);
+                }
+              }
+            };
+        appOps.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, null, mAppOpsListener);
+        Log.i(TAG, "Registered AppOps watchdog for Usage Access");
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Failed registering AppOps watchdog", e);
+    }
+  }
+
+  private void unregisterAppOpsWatchdog() {
+    if (mAppOpsListener != null) {
+      try {
+        AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+        if (appOps != null) {
+          appOps.stopWatchingMode(mAppOpsListener);
+        }
+      } catch (Exception ignored) {
+      }
+      mAppOpsListener = null;
     }
   }
 

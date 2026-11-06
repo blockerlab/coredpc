@@ -671,6 +671,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
 
     boolean isSettingsEvent = isSettingsPackage(eventPkg);
+    if (isSettingsEvent) {
+      Log.i(
+          TAG,
+          "Settings event: type=0x"
+              + Integer.toHexString(event.getEventType())
+              + ", cls="
+              + event.getClassName()
+              + ", pkg="
+              + eventPkg);
+    }
 
     // Debounce high-frequency content changes and scroll events ONLY for non-Settings apps.
     // Settings lock and window transitions always trigger with 0ms lag.
@@ -690,8 +700,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
-    // Fast path: inspect the active window first (0ms latency, eliminates IPC populator stall)
+    // Fast path: inspect the active window or event source first (0ms latency, eliminates IPC populator stall)
     AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+    if (activeRoot == null) {
+      activeRoot = event.getSource();
+    }
     if (activeRoot != null) {
       try {
         String activePkg =
@@ -786,6 +799,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
         SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root);
         String visibleScreen = settingsInfo.visibleScreen;
+        Log.i(
+            TAG,
+            "Settings inspectWindowRoot: visible=["
+                + visibleScreen
+                + "], hasSwitch="
+                + settingsInfo.hasSwitch
+                + ", act="
+                + mCurrentActivity);
 
         // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
         boolean isCoreDpcMentioned =
@@ -805,24 +826,21 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     || mCurrentActivity.contains("SecUseServiceToggle")
                     || mCurrentActivity.contains("InstalledServiceToggle"));
 
-        boolean isInstalledAppsList =
-            visibleScreen.contains("installed apps")
-                || visibleScreen.contains("installed services")
-                || visibleScreen.contains("downloaded apps")
-                || visibleScreen.contains("downloaded services");
-
-        // Only trigger on the specific detail page where the On/Off toggle lives,
-        // NEVER on the main "Installed apps" list screen.
+        // Detail markers: shortcut, disclaimers, On/Off toggle, confirmation words.
+        // These NEVER appear on the main Installed Apps list, guaranteeing 0ms ejection on the detail screen!
         boolean isA11yToggleDetailScreen =
             settingsInfo.hasSwitch
                 || isDetailsActivity
-                || (!isInstalledAppsList
-                    && (visibleScreen.contains("shortcut")
-                        || visibleScreen.contains("full control")
-                        || visibleScreen.contains("turn off")
-                        || visibleScreen.contains("stop")
-                        || visibleScreen.contains("use service")
-                        || (visibleScreen.contains("allow") && visibleScreen.contains("control"))));
+                || visibleScreen.contains("shortcut")
+                || visibleScreen.contains("full control")
+                || visibleScreen.contains("view and control")
+                || visibleScreen.contains("perform actions")
+                || visibleScreen.contains("turn off")
+                || visibleScreen.contains("stop")
+                || visibleScreen.contains("use service")
+                || visibleScreen.contains("use coredpc")
+                || visibleScreen.contains("allow coredpc")
+                || (visibleScreen.contains("allow") && visibleScreen.contains("control"));
 
         String selfHit =
             findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
@@ -844,13 +862,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
 
         // B. Usage Access Guard & Companion Guardian Active Defense
-        Log.d(TAG, "Settings inspect: visibleScreen=[" + visibleScreen + "], hasUsage=" + SelfControlManager.hasUsageStatsPermission(this));
+        Log.i(TAG, "Settings inspect: visibleScreen=[" + visibleScreen + "], hasUsage=" + SelfControlManager.hasUsageStatsPermission(this));
 
         // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
         if (SelfControlManager.hasUsageStatsPermission(this)) {
           boolean isUsageScreen =
-              visibleScreen.contains("permit usage access")
-                  || visibleScreen.contains("allow usage tracking")
+              visibleScreen.contains("usage access")
+                  || visibleScreen.contains("usage data")
+                  || visibleScreen.contains("permit usage")
+                  || visibleScreen.contains("allow usage")
                   || visibleScreen.contains("track what other apps")
                   || visibleScreen.contains("allows an app to track");
           boolean isTestDpc =
@@ -862,7 +882,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("aegis policy")
                   || visibleScreen.contains("testdpc")
                   || visibleScreen.contains("testdpc policy");
-          if (isUsageScreen && isTestDpc) {
+          boolean isUsageDetail =
+              settingsInfo.hasSwitch
+                  || visibleScreen.contains("permit")
+                  || visibleScreen.contains("allow")
+                  || visibleScreen.contains("tracking");
+          if (isUsageScreen && isTestDpc && isUsageDetail) {
             triggerHardenedSettingsLockout(
                 root, "Usage Access locked to prevent tamper", "testdpc_usage_access");
             return true;
@@ -956,12 +981,20 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
               // Usage Access subscreen (prevent revoking)
               boolean isUsageScreen =
-                  visibleScreen.contains("permit usage access")
-                      || visibleScreen.contains("allow usage tracking")
+                  visibleScreen.contains("usage access")
+                      || visibleScreen.contains("usage data")
+                      || visibleScreen.contains("permit usage")
+                      || visibleScreen.contains("allow usage")
                       || visibleScreen.contains("track what other apps")
                       || visibleScreen.contains("allows an app to track");
+              boolean isUsageDetail =
+                  settingsInfo.hasSwitch
+                      || visibleScreen.contains("permit")
+                      || visibleScreen.contains("allow")
+                      || visibleScreen.contains("tracking");
               if (lockPerms
                   && isUsageScreen
+                  && isUsageDetail
                   && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
                 triggerHardenedSettingsLockout(
                     root, "Protected App Usage Access locked: " + label, compPkg);
@@ -1408,6 +1441,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       sb.append(desc).append(' ');
     }
     if (!hasSwitch[0]) {
+      if (node.isCheckable()) {
+        hasSwitch[0] = true;
+      }
       CharSequence cls = node.getClassName();
       if (cls != null) {
         String clsStr = cls.toString();
