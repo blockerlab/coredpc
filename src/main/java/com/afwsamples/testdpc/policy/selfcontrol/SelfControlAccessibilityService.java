@@ -60,6 +60,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private int mConsecutiveBlocksInPackage = 0;
   private String mCurrentActivity = "";
   private String mCurrentPackage = "";
+  private String mLastInspectedProtectedCompanionPkg = "";
+  private long mLastInspectedProtectedCompanionMs = 0L;
 
   // Cached compiled indexes so SharedPreferences strings are never re-split on every scroll event
   private static String sCachedUserKeywordsRaw = null;
@@ -1087,6 +1089,19 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
+        // Storage Sub-Screen Guard (Catches App Info -> Storage subscreen where the companion app label is omitted)
+        if (!TextUtils.isEmpty(mLastInspectedProtectedCompanionPkg)
+            && (System.currentTimeMillis() - mLastInspectedProtectedCompanionMs < 5000L)) {
+          boolean isStorageScreen =
+              (visibleScreen.contains("clear data") || visibleScreen.contains("clear storage"))
+                  && visibleScreen.contains("clear cache");
+          if (isStorageScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Protected App Storage locked", mLastInspectedProtectedCompanionPkg);
+            return true;
+          }
+        }
+
         // B2. Protected Apps (Guardian Mode: universal per-app App Info, Permissions, and Accessibility lock)
         if (!companions.isEmpty()) {
           Map<String, Set<String>> cachedLabelsMap = getCompanionLabelsCached(companions);
@@ -1120,8 +1135,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
 
             // 1. App Info & Storage Screen (Force stop, Disable, Clear storage, Clear data, Clear cache)
+            boolean isInstalledAppDetails =
+                mCurrentActivity != null
+                    && (mCurrentActivity.contains("InstalledAppDetails")
+                        || mCurrentActivity.contains("AppInfoDashboard")
+                        || mCurrentActivity.contains("InstalledAppDetailsTop"));
+
             boolean isAppInfoOrStorage =
-                visibleScreen.contains("force stop")
+                isInstalledAppDetails
+                    || visibleScreen.contains("force stop")
                     || visibleScreen.contains("clear storage")
                     || visibleScreen.contains("clear data")
                     || visibleScreen.contains("clear cache")
@@ -1135,6 +1157,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                             || visibleScreen.contains("storage")
                             || visibleScreen.contains("battery")));
             if (lockAppInfo && isAppInfoOrStorage) {
+              mLastInspectedProtectedCompanionPkg = compPkg;
+              mLastInspectedProtectedCompanionMs = System.currentTimeMillis();
               triggerHardenedSettingsLockout(
                   root, "Protected App settings locked: " + matchedLabel, compPkg);
               return true;
