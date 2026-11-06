@@ -22,6 +22,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -1497,25 +1499,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
    * 2. Slowed animations in Developer Options (wipes the Settings task stack via Intent instead of waiting for Back animation).
    * 3. Split-Screen & Samsung Pop-up View floating windows (replaces the Settings activity inside the floating/split window itself).
    */
+  private Handler mLockoutHandler = null;
+
+  private Handler getLockoutHandler() {
+    if (mLockoutHandler == null) {
+      mLockoutHandler = new Handler(Looper.getMainLooper());
+    }
+    return mLockoutHandler;
+  }
+
   private void triggerHardenedSettingsLockout(
       AccessibilityNodeInfo root, String reasonToast, String matchedRule) {
     // 1. If a "Stop / Turn off Accessibility?" dialog is open, programmatically click its Cancel button immediately
     clickCancelButtonIfPresent(root);
 
-    // 2. Reset the Settings task to root Settings homepage to purge all SubSettings activities from the back stack
-    try {
-      Intent resetSettingsIntent = new Intent(android.provider.Settings.ACTION_SETTINGS);
-      resetSettingsIntent.addFlags(
-          Intent.FLAG_ACTIVITY_NEW_TASK
-              | Intent.FLAG_ACTIVITY_CLEAR_TASK
-              | Intent.FLAG_ACTIVITY_CLEAR_TOP
-              | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-      startActivity(resetSettingsIntent);
-    } catch (Exception e) {
-      Log.w(TAG, "Failed resetting Settings stack", e);
-    }
-
-    // 3. Immediately bring Home launcher to front with FLAG_ACTIVITY_NEW_TASK to instantly collapse Settings
+    // 2. Immediately bring Home launcher to front with 0ms lag
+    performGlobalAction(GLOBAL_ACTION_HOME);
     try {
       Intent homeIntent = new Intent(Intent.ACTION_MAIN);
       homeIntent.addCategory(Intent.CATEGORY_HOME);
@@ -1524,16 +1523,30 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     } catch (Exception e) {
       Log.w(TAG, "Failed launching home intent", e);
     }
-    performGlobalAction(GLOBAL_ACTION_HOME);
 
-    // 4. Kill the background Settings process now that it is pushed to the background
+    // 3. Post background Settings reset and process termination to avoid Binder IPC deadlock during window transitions
     try {
-      ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-      if (am != null) {
-        am.killBackgroundProcesses("com.android.settings");
-      }
-    } catch (Exception e) {
-      Log.w(TAG, "Failed killing background settings process", e);
+      getLockoutHandler().postDelayed(() -> {
+        try {
+          Intent resetSettingsIntent = new Intent(android.provider.Settings.ACTION_SETTINGS);
+          resetSettingsIntent.addFlags(
+              Intent.FLAG_ACTIVITY_NEW_TASK
+                  | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                  | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                  | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+          startActivity(resetSettingsIntent);
+        } catch (Exception ignored) {
+        }
+        try {
+          ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+          if (am != null) {
+            am.killBackgroundProcesses("com.android.settings");
+          }
+        } catch (Exception ignored) {
+        }
+      }, 250L);
+    } catch (Throwable t) {
+      Log.w(TAG, "Failed scheduling background settings purge", t);
     }
 
     long now = System.currentTimeMillis();
@@ -1701,7 +1714,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (isSettingsSearchEnvironment(pkg, mCurrentActivity)) {
       isSearch[0] = true;
     }
-    collectSettingsTree(root, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, 0);
+    collectSettingsTree(root, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, false, 0);
     return new SettingsScreenInfo(
         sb.toString().toLowerCase(Locale.ROOT),
         hasSwitch[0],
@@ -1717,6 +1730,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean[] isSearch,
       boolean[] hasInstalledA11yTitle,
       String[] toolbarTitle,
+      boolean inToolbar,
       int depth) {
     if (node == null || depth > 25) {
       return;
@@ -1729,24 +1743,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (!TextUtils.isEmpty(desc)) {
       sb.append(desc).append(' ');
     }
+    CharSequence cls = node.getClassName();
+    String clsStr = cls != null ? cls.toString() : "";
     CharSequence vid = node.getViewIdResourceName();
     String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
 
-    if (toolbarTitle[0] == null && depth <= 12) {
-      if (vidStr.contains("action_bar_title")
-          || vidStr.contains("toolbar_title")
-          || vidStr.contains("collapsing_toolbar")
-          || (vidStr.contains("title")
-              && (vidStr.contains("bar")
-                  || vidStr.contains("action")
-                  || vidStr.contains("toolbar")
-                  || vidStr.contains("header")))) {
-        String t = text != null ? text.toString().trim() : "";
-        String d = desc != null ? desc.toString().trim() : "";
+    boolean isToolbar = inToolbar
+        || vidStr.contains("action_bar")
+        || vidStr.contains("toolbar")
+        || vidStr.contains("app_bar")
+        || vidStr.contains("collapsing")
+        || clsStr.contains("Toolbar")
+        || clsStr.contains("ActionBar");
+
+    if (toolbarTitle[0] == null && isToolbar) {
+      if (clsStr.endsWith("TextView") && !TextUtils.isEmpty(text)) {
+        String t = text.toString().trim();
         if (!t.isEmpty()) {
           toolbarTitle[0] = t;
-        } else if (!d.isEmpty()) {
-          toolbarTitle[0] = d;
+          String tLower = t.toLowerCase(Locale.ROOT);
+          if (tLower.equals("installed apps")
+              || tLower.equals("downloaded apps")
+              || tLower.equals("installed services")
+              || tLower.equals("downloaded services")) {
+            hasInstalledA11yTitle[0] = true;
+          }
         }
       }
     }
@@ -1769,8 +1790,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     if (!isSearch[0]) {
-      CharSequence cls = node.getClassName();
-      String clsStr = cls != null ? cls.toString() : "";
       if (vidStr.contains("search_src_text")
           || vidStr.contains("search_edit_text")
           || vidStr.contains("open_search_view_edit_text")
@@ -1788,9 +1807,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (node.isCheckable()) {
         hasSwitch[0] = true;
       }
-      CharSequence cls = node.getClassName();
       if (cls != null) {
-        String clsStr = cls.toString();
         if (clsStr.contains("Switch")
             || clsStr.equals("android.widget.CompoundButton")
             || clsStr.endsWith(".SeslSwitchBar")
@@ -1810,7 +1827,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, depth + 1);
+        collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, isToolbar, depth + 1);
         child.recycle();
       }
     }
