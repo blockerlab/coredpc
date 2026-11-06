@@ -997,20 +997,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           // Also lock the "Installed apps" / "Downloaded apps" / "Installed services" Accessibility
           // submenu on Samsung, Xiaomi, and AOSP while leaving the main Accessibility menu accessible!
           boolean isMainAccessibilityMenu =
-              visibleScreen.contains("visibility enhancements")
+              visibleScreen.contains("vision enhancements")
+                  || visibleScreen.contains("visibility enhancements")
                   || visibleScreen.contains("hearing enhancements")
                   || visibleScreen.contains("interaction and dexterity")
                   || visibleScreen.contains("display size and text")
-                  || visibleScreen.contains("color and motion");
+                  || visibleScreen.contains("color and motion")
+                  || visibleScreen.contains("advanced settings")
+                  || visibleScreen.contains("recommended for you")
+                  || visibleScreen.contains("about accessibility");
+
+          boolean hasInstalledA11yHeader =
+              visibleScreen.contains("installed apps")
+                  || visibleScreen.contains("downloaded apps")
+                  || visibleScreen.contains("installed services")
+                  || visibleScreen.contains("downloaded services");
+
           boolean isInstalledA11ySubmenu =
               !isMainAccessibilityMenu
-                  && (visibleScreen.contains("installed apps")
-                      || visibleScreen.contains("downloaded apps")
-                      || visibleScreen.contains("installed services"))
-                  && (visibleScreen.contains("coredpc")
+                  && hasInstalledA11yHeader
+                  && (visibleScreen.contains("accessibility")
+                      || visibleScreen.contains("service")
+                      || visibleScreen.contains("installed")
+                      || visibleScreen.contains("downloaded")
+                      || visibleScreen.contains("coredpc")
                       || visibleScreen.contains("core dpc")
-                      || visibleScreen.contains("blockerdpc")
-                      || visibleScreen.contains("aegis")
                       || visibleScreen.contains("testdpc")
                       || (mCurrentActivity != null
                           && mCurrentActivity.toLowerCase(Locale.ROOT).contains("accessibility")));
