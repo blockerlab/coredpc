@@ -4320,6 +4320,52 @@ public class SelfControlManager {
     return packageName;
   }
 
+  public static Set<String> getCompanionLabels(Context context, String packageName) {
+    Set<String> labels = new HashSet<>();
+    if (TextUtils.isEmpty(packageName)) {
+      return labels;
+    }
+    PackageManager pm = context.getPackageManager();
+    try {
+      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+      CharSequence appLabel = pm.getApplicationLabel(ai);
+      if (appLabel != null && appLabel.length() > 0) {
+        labels.add(appLabel.toString().toLowerCase(Locale.ROOT));
+      }
+    } catch (Exception ignored) {
+    }
+    try {
+      android.view.accessibility.AccessibilityManager am =
+          (android.view.accessibility.AccessibilityManager)
+              context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+      if (am != null) {
+        List<android.accessibilityservice.AccessibilityServiceInfo> list =
+            am.getInstalledAccessibilityServiceList();
+        if (list != null) {
+          for (android.accessibilityservice.AccessibilityServiceInfo asi : list) {
+            ServiceInfo si =
+                asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
+            if (si != null && packageName.equals(si.packageName)) {
+              CharSequence sLabel = asi.getResolveInfo().loadLabel(pm);
+              if (sLabel != null && sLabel.length() > 0) {
+                labels.add(sLabel.toString().toLowerCase(Locale.ROOT));
+              }
+              if (!TextUtils.isEmpty(si.name)) {
+                String simpleName =
+                    si.name.contains(".")
+                        ? si.name.substring(si.name.lastIndexOf('.') + 1)
+                        : si.name;
+                labels.add(simpleName.toLowerCase(Locale.ROOT));
+              }
+            }
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return labels;
+  }
+
   // --- Pending Changes Queue (with automatic Apply Window expiration) ---
 
   public static List<PendingChange> getPendingChanges(Context context) {

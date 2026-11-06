@@ -1001,15 +1001,20 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 return true;
               }
 
+              Set<String> companionLabels = SelfControlManager.getCompanionLabels(this, compPkg);
+              boolean matchesCompanion = false;
+              for (String cLabel : companionLabels) {
+                if (visibleScreen.contains(cLabel)) {
+                  matchesCompanion = true;
+                  break;
+                }
+              }
+              if (!matchesCompanion && visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT))) {
+                matchesCompanion = true;
+              }
+
               // Accessibility subscreen (prevent disabling - hardened across Samsung & AOSP)
-              boolean isA11yScreen =
-                  visibleScreen.contains("use " + label)
-                      || visibleScreen.contains("turn off " + label)
-                      || visibleScreen.contains("stop " + label)
-                      || (visibleScreen.contains("accessibility")
-                          && visibleScreen.contains("shortcut"))
-                      || ((visibleScreen.contains(label) || visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT)))
-                          && isA11yToggleDetailScreen);
+              boolean isA11yScreen = matchesCompanion && isA11yToggleDetailScreen;
               if (lockA11y
                   && isA11yScreen
                   && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
@@ -1284,16 +1289,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     performGlobalAction(GLOBAL_ACTION_BACK);
     performGlobalAction(GLOBAL_ACTION_HOME);
 
-    // 3. Replace the Settings task stack in-place so floating Pop-up View windows and 10x slowed animations
-    // cannot keep the Accessibility toggle on screen
+    // 3. Immediately bring Home launcher to front with FLAG_ACTIVITY_NEW_TASK to instantly collapse Settings
     try {
-      Intent resetSettings = new Intent(Settings.ACTION_SETTINGS);
-      resetSettings.addFlags(
-          Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-      startActivity(resetSettings);
-      performGlobalAction(GLOBAL_ACTION_HOME);
+      Intent homeIntent = new Intent(Intent.ACTION_MAIN);
+      homeIntent.addCategory(Intent.CATEGORY_HOME);
+      homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+      startActivity(homeIntent);
     } catch (Exception e) {
-      Log.w(TAG, "Failed launching reset settings or home action", e);
+      Log.w(TAG, "Failed launching home intent", e);
     }
 
     long now = System.currentTimeMillis();
