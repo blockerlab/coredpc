@@ -492,6 +492,53 @@ public class SelfControlManager {
     } catch (SecurityException | IllegalArgumentException e) {
       Log.w(TAG, "Could not enforce DPC and companion user-control protection", e);
     }
+
+    // Auto-grant and permanently lock all declared runtime permissions for CoreDPC itself
+    // so the user cannot revoke them in Android Settings -> Apps -> Permissions
+    try {
+      PackageManager pm = context.getPackageManager();
+      PackageInfo pi = pm.getPackageInfo(selfPkg, PackageManager.GET_PERMISSIONS);
+      if (pi != null && pi.requestedPermissions != null) {
+        for (String perm : pi.requestedPermissions) {
+          try {
+            dpm.setPermissionGrantState(
+                admin,
+                selfPkg,
+                perm,
+                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED);
+          } catch (Exception ignored) {
+            // Non-runtime permissions are safely skipped
+          }
+        }
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Failed locking declared permissions for DPC self: " + selfPkg, e);
+    }
+
+    // Armor CoreDPC AppOps (Usage Stats, System Alert Window, Exact Alarms, Restricted Settings)
+    try {
+      PackageManager pm = context.getPackageManager();
+      AppOpsManager appOps = context.getSystemService(AppOpsManager.class);
+      ApplicationInfo ai = pm.getApplicationInfo(selfPkg, 0);
+      int uid = ai.uid;
+      java.lang.reflect.Method setModeMethod =
+          AppOpsManager.class.getMethod(
+              "setMode", int.class, int.class, String.class, int.class);
+      // OP_GET_USAGE_STATS = 43
+      setModeMethod.invoke(appOps, 43, uid, selfPkg, AppOpsManager.MODE_ALLOWED);
+      // OP_SYSTEM_ALERT_WINDOW = 24
+      setModeMethod.invoke(appOps, 24, uid, selfPkg, AppOpsManager.MODE_ALLOWED);
+      if (Util.SDK_INT >= VERSION_CODES.S) {
+        // OP_SCHEDULE_EXACT_ALARM = 107
+        setModeMethod.invoke(appOps, 107, uid, selfPkg, AppOpsManager.MODE_ALLOWED);
+      }
+      if (Util.SDK_INT >= VERSION_CODES.TIRAMISU) {
+        // OP_ACCESS_RESTRICTED_SETTINGS = 119
+        setModeMethod.invoke(appOps, 119, uid, selfPkg, AppOpsManager.MODE_ALLOWED);
+      }
+    } catch (Exception e) {
+      Log.d(TAG, "AppOps reflection not supported for self: " + e.getMessage());
+    }
   }
 
   // --- Cooldown Delay & Tightening ---
@@ -1360,6 +1407,15 @@ public class SelfControlManager {
     String expectedShort =
         new ComponentName(context, SelfControlAccessibilityService.class).flattenToShortString();
     return enabledServices.contains(expected) || enabledServices.contains(expectedShort);
+  }
+
+  /**
+   * Returns true only when CoreDPC's Accessibility Service is both configured ON in Android Settings
+   * and actively bound and running in memory.
+   */
+  public static boolean isAccessibilityGuardServiceRunning(Context context) {
+    return isAccessibilityGuardServiceEnabled(context)
+        && SelfControlAccessibilityService.isServiceConnected();
   }
 
   public static boolean isShortsAndReelsBlocked(Context context) {
@@ -2291,6 +2347,10 @@ public class SelfControlManager {
 
     if (coreDpcMissing) {
       missingServices.add(flatFull);
+    } else if (!SelfControlAccessibilityService.isServiceConnected()) {
+      // CoreDPC is configured in Settings.Secure, but the binder is dead or unbound (zombie state from process kill)
+      Log.i(TAG, "CoreDPC is listed in Settings.Secure but NOT bound! Healing stuck service...");
+      healStuckAccessibilityServices(context, false, "zombie-detected-in-re-enable");
     }
 
     Set<String> companionPkgs = getExpandedProtectedCompanionPackages(context);
@@ -2405,9 +2465,14 @@ public class SelfControlManager {
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
     boolean lockEnabled = isLockAccessibilityInSettingsEnabled(context);
-    boolean serviceRunning = isAccessibilityGuardServiceEnabled(context);
+    boolean serviceConfigured = isAccessibilityGuardServiceEnabled(context);
+    boolean serviceRunning = isAccessibilityGuardServiceRunning(context);
 
     if (!lockEnabled) {
+      if (serviceConfigured && !serviceRunning) {
+        // Even when lock is OFF, if user had accessibility configured ON but it's stuck in zombie state, auto-heal!
+        healStuckAccessibilityServices(context, false, "unlocked-zombie-heal");
+      }
       if (!suspendedByTamper.isEmpty()) {
         for (String pkg : suspendedByTamper) {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
@@ -2423,7 +2488,11 @@ public class SelfControlManager {
 
     // If locked and not currently running, try to auto-re-enable it silently right now!
     if (!serviceRunning) {
-      serviceRunning = tryAutoReEnableAccessibilityService(context);
+      if (serviceConfigured) {
+        healStuckAccessibilityServices(context, true, "tamper-guard-zombie-heal");
+      } else {
+        serviceRunning = tryAutoReEnableAccessibilityService(context);
+      }
     }
 
     if (serviceRunning) {

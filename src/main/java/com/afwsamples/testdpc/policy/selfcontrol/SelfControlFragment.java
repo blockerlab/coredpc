@@ -1085,7 +1085,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     // Optional Screen & In-App Content Guard
     if (mAccessibilityGuardPreference != null) {
-      boolean serviceActive = SelfControlManager.isAccessibilityGuardServiceEnabled(context);
+      boolean serviceConfigured = SelfControlManager.isAccessibilityGuardServiceEnabled(context);
+      boolean serviceConnected =
+          com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+              .isServiceConnected();
+      boolean serviceActive = serviceConfigured && serviceConnected;
+      if (serviceConfigured && !serviceConnected) {
+        SelfControlManager.healStuckAccessibilityServices(context, false, "UI-ZombieDetected");
+      }
       boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(context);
       if (serviceActive
           && !locked
@@ -1095,7 +1102,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         locked = true;
       }
       boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(context);
-      String svcStatus = serviceActive ? "Service: ✅ Active" : "Service: ⚠️ Off";
+      String svcStatus =
+          serviceActive
+              ? "Service: ✅ Active"
+              : (serviceConfigured ? "Service: 🔄 Re-binding" : "Service: ⚠️ Off");
       String lockStatus = locked ? "Settings Lock: ✅" : "Settings Lock: Off";
       String autoStatus = hasAutoReEnable ? "Silent Recovery: ✅" : "Silent Recovery: ADB Setup";
       mAccessibilityGuardPreference.setSummary(
@@ -3908,7 +3918,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    boolean serviceActive = SelfControlManager.isAccessibilityGuardServiceEnabled(activity);
+    boolean serviceConfigured = SelfControlManager.isAccessibilityGuardServiceEnabled(activity);
+    boolean serviceConnected =
+        com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+            .isServiceConnected();
+    boolean serviceActive = serviceConfigured && serviceConnected;
+    if (serviceConfigured && !serviceConnected) {
+      SelfControlManager.healStuckAccessibilityServices(activity, false, "HubDialog-ZombieDetected");
+    }
     boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(activity);
     boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(activity);
 
@@ -3922,9 +3939,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     android.widget.Button serviceBtn = new android.widget.Button(activity);
     serviceBtn.setAllCaps(false);
     serviceBtn.setText(
-        (serviceActive ? "✅ " : "⚠️ ")
+        (serviceActive ? "✅ " : (serviceConfigured ? "🔄 " : "⚠️ "))
             + "Screen Accessibility Service: "
-            + (serviceActive ? "ACTIVE (Tap to open Settings)" : "OFF (Tap to Enable)"));
+            + (serviceActive
+                ? "ACTIVE (Tap to open Settings)"
+                : (serviceConfigured ? "RE-BINDING (Tap to toggle)" : "OFF (Tap to Enable)")));
     serviceBtn.setOnClickListener(
         v -> {
           if (dlgRef[0] != null) dlgRef[0].dismiss();

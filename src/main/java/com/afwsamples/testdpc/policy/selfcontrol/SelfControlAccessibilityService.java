@@ -658,6 +658,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           labels.add(appLabel);
         }
         labels.add(pkg.toLowerCase(Locale.ROOT));
+        if (getPackageName().equals(pkg)) {
+          labels.add("coredpc");
+          labels.add("core dpc");
+          labels.add("testdpc");
+          labels.add("test dpc");
+          labels.add("coredpc service");
+        }
         if ("com.microsoft.appmanager".equals(pkg)) {
           labels.add("link to windows");
           labels.add("com.samsung.android.mdx");
@@ -892,7 +899,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean lockSpecialAccess = SelfControlManager.isLockSpecialAccessSettingsEnabled(this);
       Set<String> companions = SelfControlManager.getExpandedProtectedCompanionPackages(this);
 
-      if (lockA11ySelf || lockSpecialAccess || !companions.isEmpty()) {
+      // CoreDPC self-protection against App Info & Permissions tampering in Settings is always active
+      if (true) {
         SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root, pkg);
         if (settingsInfo.isSearchScreen) {
           // Allow searching and browsing search results within Android Settings freely
@@ -1143,38 +1151,45 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
 
         // B2. Protected Apps (Guardian Mode: universal per-app App Info, Permissions, and Accessibility lock)
-        if (!companions.isEmpty()) {
-          Map<String, Set<String>> cachedLabelsMap = getCompanionLabelsCached(companions);
-          boolean isPermissionControllerPkg = pkg.contains("permissioncontroller");
+        // CoreDPC itself is always self-protected against App Info (Force stop, Clear data/cache) and Permissions revocation!
+        Set<String> allProtectedTargets = new java.util.LinkedHashSet<>(companions);
+        allProtectedTargets.add(getPackageName());
 
-          for (String compPkg : companions) {
-            Set<String> companionLabels = cachedLabelsMap.get(compPkg);
-            boolean matchesCompanion = false;
-            String matchedLabel = compPkg;
-            if (companionLabels != null) {
-              for (String cLabel : companionLabels) {
-                if (cLabel.length() >= 3
-                    && (visibleScreen.contains(cLabel)
-                        || settingsInfo.toolbarTitle.contains(cLabel))) {
-                  matchesCompanion = true;
-                  matchedLabel = cLabel;
-                  break;
-                }
+        Map<String, Set<String>> cachedLabelsMap = getCompanionLabelsCached(allProtectedTargets);
+        boolean isPermissionControllerPkg = pkg.contains("permissioncontroller");
+
+        for (String compPkg : allProtectedTargets) {
+          Set<String> companionLabels = cachedLabelsMap.get(compPkg);
+          boolean matchesCompanion = false;
+          String matchedLabel = compPkg;
+          if (companionLabels != null) {
+            for (String cLabel : companionLabels) {
+              if (cLabel.length() >= 3
+                  && (visibleScreen.contains(cLabel)
+                      || settingsInfo.toolbarTitle.contains(cLabel))) {
+                matchesCompanion = true;
+                matchedLabel = cLabel;
+                break;
               }
             }
-            if (!matchesCompanion) {
-              continue;
-            }
+          }
+          if (!matchesCompanion) {
+            continue;
+          }
 
-            boolean lockAppInfo =
-                SelfControlManager.hasGuardianAppOption(
-                    this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
-            boolean lockPerms =
-                SelfControlManager.hasGuardianAppOption(
-                    this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
-            boolean lockA11y =
-                SelfControlManager.hasGuardianAppOption(
-                    this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
+          boolean isSelf = getPackageName().equals(compPkg);
+          boolean lockAppInfo =
+              isSelf
+                  || SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+          boolean lockPerms =
+              isSelf
+                  || SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
+          boolean lockA11y =
+              !isSelf
+                  && SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
 
             // 1. App Info & Storage Screen (Force stop, Disable, Clear storage, Clear data, Clear cache)
             boolean isInstalledAppDetails =
@@ -1283,7 +1298,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             }
           }
         }
-      }
       if (isSettingsPackage(pkg)) {
         CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
         if (!secIdx.isEmpty) {
