@@ -690,21 +690,34 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
-    // Multi-Window / Split-Screen / Samsung Pop-up View Defense:
-    // Inspect ALL visible interactive windows on screen via getWindows(), not just getRootInActiveWindow().
-    // This defeats Split-Screen focus tricks and floating Pop-up View windows.
-    boolean inspectedAnyWindow = false;
+    // Fast path: inspect the active window first (0ms latency, eliminates IPC populator stall)
+    AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+    if (activeRoot != null) {
+      try {
+        String activePkg =
+            activeRoot.getPackageName() != null
+                ? activeRoot.getPackageName().toString()
+                : eventPkg;
+        if (inspectWindowRoot(activeRoot, activePkg)) {
+          return;
+        }
+      } finally {
+        activeRoot.recycle();
+      }
+    }
+
+    // Secondary path: Multi-Window / Split-Screen / Samsung Pop-up View Defense
+    // Inspect other visible interactive windows on screen via getWindows()
     try {
       List<AccessibilityWindowInfo> windows = getWindows();
       if (windows != null && !windows.isEmpty()) {
         for (int i = 0; i < windows.size(); i++) {
           AccessibilityWindowInfo win = windows.get(i);
-          if (win == null) {
+          if (win == null || win.isActive()) {
             continue;
           }
           AccessibilityNodeInfo winRoot = win.getRoot();
           if (winRoot != null) {
-            inspectedAnyWindow = true;
             try {
               String winPkg =
                   winRoot.getPackageName() != null
@@ -721,19 +734,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     } catch (Exception e) {
       Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
-    }
-
-    if (!inspectedAnyWindow) {
-      AccessibilityNodeInfo root = getRootInActiveWindow();
-      if (root != null) {
-        try {
-          String rootPkg =
-              root.getPackageName() != null ? root.getPackageName().toString() : eventPkg;
-          inspectWindowRoot(root, rootPkg);
-        } finally {
-          root.recycle();
-        }
-      }
     }
   }
 
@@ -784,9 +784,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // 1. Check Android Settings Section Guard & Anti-Tamper Hardening (0ms cooldown, multi-window hardened)
     if (isSettingsPackage(pkg) || "android".equals(pkg)) {
       if (SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
-        StringBuilder sb = new StringBuilder(512);
-        collectVisibleTextInTree(root, sb, 0);
-        String visibleScreen = sb.toString().toLowerCase(Locale.ROOT);
+        SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root);
+        String visibleScreen = settingsInfo.visibleScreen;
 
         // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
         boolean isCoreDpcMentioned =
@@ -799,19 +798,44 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 || visibleScreen.contains("testdpc")
                 || visibleScreen.contains("test dpc");
 
+        boolean isDetailsActivity =
+            mCurrentActivity != null
+                && (mCurrentActivity.contains("AccessibilityDetails")
+                    || mCurrentActivity.contains("SecAccessibilityDetails")
+                    || mCurrentActivity.contains("SecUseServiceToggle")
+                    || mCurrentActivity.contains("InstalledServiceToggle"));
+
+        boolean isInstalledAppsList =
+            visibleScreen.contains("installed apps")
+                || visibleScreen.contains("installed services")
+                || visibleScreen.contains("downloaded apps")
+                || visibleScreen.contains("downloaded services");
+
         // Only trigger on the specific detail page where the On/Off toggle lives,
         // NEVER on the main "Installed apps" list screen.
         boolean isA11yToggleDetailScreen =
-            visibleScreen.contains("shortcut")
-                || visibleScreen.contains("full control")
-                || visibleScreen.contains("turn off")
-                || visibleScreen.contains("stop")
-                || visibleScreen.contains("use service")
-                || (visibleScreen.contains("allow") && visibleScreen.contains("control"));
+            settingsInfo.hasSwitch
+                || isDetailsActivity
+                || (!isInstalledAppsList
+                    && (visibleScreen.contains("shortcut")
+                        || visibleScreen.contains("full control")
+                        || visibleScreen.contains("turn off")
+                        || visibleScreen.contains("stop")
+                        || visibleScreen.contains("use service")
+                        || (visibleScreen.contains("allow") && visibleScreen.contains("control"))));
 
         String selfHit =
             findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
         if (selfHit != null || (isCoreDpcMentioned && isA11yToggleDetailScreen)) {
+          Log.i(
+              TAG,
+              "Instant 0ms ejection triggered for CoreDPC accessibility detail screen (hasSwitch="
+                  + settingsInfo.hasSwitch
+                  + ", isDetails="
+                  + isDetailsActivity
+                  + ", hit="
+                  + selfHit
+                  + ")");
           triggerHardenedSettingsLockout(
               root,
               "Accessibility Guard locked in Settings",
@@ -951,10 +975,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                       || visibleScreen.contains("stop " + label)
                       || (visibleScreen.contains("accessibility")
                           && visibleScreen.contains("shortcut"))
-                      || (visibleScreen.contains(label) && isA11yToggleDetailScreen);
+                      || ((visibleScreen.contains(label) || visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT)))
+                          && isA11yToggleDetailScreen);
               if (lockA11y
                   && isA11yScreen
                   && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
+                Log.i(
+                    TAG,
+                    "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
+                        + label
+                        + " (pkg="
+                        + compPkg
+                        + ", hasSwitch="
+                        + settingsInfo.hasSwitch
+                        + ", isDetails="
+                        + isDetailsActivity
+                        + ")");
                 triggerHardenedSettingsLockout(
                     root, "Protected App Accessibility locked: " + label, compPkg);
                 return true;
@@ -1339,6 +1375,67 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     return false;
+  }
+
+  private static class SettingsScreenInfo {
+    final String visibleScreen;
+    final boolean hasSwitch;
+
+    SettingsScreenInfo(String visibleScreen, boolean hasSwitch) {
+      this.visibleScreen = visibleScreen;
+      this.hasSwitch = hasSwitch;
+    }
+  }
+
+  private SettingsScreenInfo collectSettingsScreenInfo(AccessibilityNodeInfo root) {
+    StringBuilder sb = new StringBuilder(512);
+    boolean[] hasSwitch = new boolean[1];
+    collectSettingsTree(root, sb, hasSwitch, 0);
+    return new SettingsScreenInfo(sb.toString().toLowerCase(Locale.ROOT), hasSwitch[0]);
+  }
+
+  private void collectSettingsTree(
+      AccessibilityNodeInfo node, StringBuilder sb, boolean[] hasSwitch, int depth) {
+    if (node == null || depth > 25) {
+      return;
+    }
+    CharSequence text = node.getText();
+    if (!TextUtils.isEmpty(text)) {
+      sb.append(text).append(' ');
+    }
+    CharSequence desc = node.getContentDescription();
+    if (!TextUtils.isEmpty(desc)) {
+      sb.append(desc).append(' ');
+    }
+    if (!hasSwitch[0]) {
+      CharSequence cls = node.getClassName();
+      if (cls != null) {
+        String clsStr = cls.toString();
+        if (clsStr.contains("Switch")
+            || clsStr.equals("android.widget.CompoundButton")
+            || clsStr.endsWith(".SeslSwitchBar")
+            || clsStr.endsWith(".MainSwitchBar")) {
+          hasSwitch[0] = true;
+        }
+      }
+      if (!hasSwitch[0]) {
+        CharSequence vid = node.getViewIdResourceName();
+        if (vid != null) {
+          String vidStr = vid.toString();
+          if (vidStr.contains("switch")) {
+            hasSwitch[0] = true;
+          }
+        }
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        collectSettingsTree(child, sb, hasSwitch, depth + 1);
+        child.recycle();
+      }
+    }
   }
 
   private void collectVisibleTextInTree(AccessibilityNodeInfo node, StringBuilder sb, int depth) {

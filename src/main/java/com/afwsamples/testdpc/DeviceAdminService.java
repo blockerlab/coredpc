@@ -35,6 +35,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.util.Log;
 import androidx.annotation.RequiresApi;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import java.io.FileDescriptor;
@@ -54,6 +55,7 @@ import java.io.PrintWriter;
 @RequiresApi(api = VERSION_CODES.O)
 public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
+  private static final String TAG = "DeviceAdminService";
   private static final long RECONCILE_INTERVAL_MS = 60_000L;
   private static final String GUARD_CHANNEL_ID = "self_control_guard_channel";
   private static final int GUARD_NOTIFICATION_ID = 9941;
@@ -113,7 +115,10 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
           new ContentObserver(mHeartbeatHandler) {
             @Override
             public void onChange(boolean selfChange) {
-              SelfControlManager.reconcileAccessibilityTamperGuard(getApplicationContext());
+              Log.i(TAG, "Accessibility Setting Observer triggered (selfChange=" + selfChange + ")");
+              Context ctx = getApplicationContext();
+              SelfControlManager.reconcileAccessibilityTamperGuard(ctx);
+              SelfControlManager.reconcileCompanionGuardian(ctx);
             }
           };
       getContentResolver()

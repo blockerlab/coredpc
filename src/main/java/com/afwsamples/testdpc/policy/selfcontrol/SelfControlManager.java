@@ -1826,7 +1826,7 @@ public class SelfControlManager {
   public static void setLockAccessibilityInSettingsDirect(Context context, boolean enabled) {
     getPrefs(context).edit().putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, enabled).apply();
     removePendingChange(context, ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS);
-    if (enabled && !isAccessibilityGuardServiceEnabled(context)) {
+    if (enabled) {
       tryAutoReEnableAccessibilityService(context);
     }
     reconcileAccessibilityTamperGuard(context);
@@ -2011,56 +2011,113 @@ public class SelfControlManager {
   }
 
   /**
-   * Attempts to silently re-enable {@link SelfControlAccessibilityService} in the background via:
+   * Attempts to silently re-enable {@link SelfControlAccessibilityService} and any protected
+   * companion accessibility services with {@link #GUARDIAN_OPT_A11Y_WATCHDOG} in the background via:
    * 1. {@link Settings.Secure#putString} (when {@code WRITE_SECURE_SETTINGS} is granted), and
    * 2. {@link DevicePolicyManager#setSecureSetting} (on AOSP builds that permit it).
    *
    * @return {@code true} if the Accessibility Service is now enabled.
    */
   public static boolean tryAutoReEnableAccessibilityService(Context context) {
-    if (isAccessibilityGuardServiceEnabled(context)) {
-      return true;
-    }
     ComponentName cn = new ComponentName(context, SelfControlAccessibilityService.class);
     String flatFull = cn.flattenToString();
+    String flatShort = cn.flattenToShortString();
     String existing =
         Settings.Secure.getString(
             context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    if (existing == null) {
+      existing = "";
+    }
 
-    String updated;
-    if (TextUtils.isEmpty(existing)) {
-      updated = flatFull;
-    } else if (existing.contains(flatFull) || existing.contains(cn.flattenToShortString())) {
-      updated = existing;
-    } else {
-      updated = existing + ":" + flatFull;
+    Set<String> currentList = new LinkedHashSet<>();
+    for (String item : existing.split(":")) {
+      String trimmed = item.trim();
+      if (!trimmed.isEmpty()) {
+        currentList.add(trimmed);
+      }
+    }
+
+    boolean coreDpcMissing = !currentList.contains(flatFull) && !currentList.contains(flatShort);
+    Set<String> missingServices = new LinkedHashSet<>();
+
+    if (coreDpcMissing) {
+      missingServices.add(flatFull);
     }
 
     Set<String> companionPkgs = getProtectedCompanionApps(context);
     if (!companionPkgs.isEmpty()) {
       PackageManager pm = context.getPackageManager();
+      android.view.accessibility.AccessibilityManager am =
+          (android.view.accessibility.AccessibilityManager)
+              context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+      List<android.accessibilityservice.AccessibilityServiceInfo> installedServices = null;
+      if (am != null) {
+        try {
+          installedServices = am.getInstalledAccessibilityServiceList();
+        } catch (Exception e) {
+          Log.d(TAG, "Error getting installed accessibility services from AM: " + e.getMessage());
+        }
+      }
+
       for (String cPkg : companionPkgs) {
         if (!hasGuardianAppOption(context, cPkg, GUARDIAN_OPT_A11Y_WATCHDOG)) {
           continue;
         }
-        try {
-          PackageInfo pi = pm.getPackageInfo(cPkg, PackageManager.GET_SERVICES);
-          if (pi != null && pi.services != null) {
-            for (ServiceInfo si : pi.services) {
-              if ("android.permission.BIND_ACCESSIBILITY_SERVICE".equals(si.permission)) {
-                String cFlat = cPkg + "/" + si.name;
-                if (!updated.contains(cFlat)) {
-                  updated = updated + ":" + cFlat;
-                }
+        boolean foundFromAm = false;
+        if (installedServices != null) {
+          for (android.accessibilityservice.AccessibilityServiceInfo asi : installedServices) {
+            ServiceInfo si =
+                asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
+            if (si != null && cPkg.equals(si.packageName)) {
+              foundFromAm = true;
+              String fullComp = cPkg + "/" + si.name;
+              String simpleName =
+                  si.name.contains(".")
+                      ? si.name.substring(si.name.lastIndexOf('.'))
+                      : "." + si.name;
+              String shortComp = cPkg + "/" + simpleName;
+              if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
+                missingServices.add(fullComp);
               }
             }
           }
-        } catch (Exception e) {
-          Log.d(TAG, "Failed reading companion accessibility services for " + cPkg + ": " + e.getMessage());
+        }
+
+        if (!foundFromAm) {
+          try {
+            PackageInfo pi = pm.getPackageInfo(cPkg, PackageManager.GET_SERVICES);
+            if (pi != null && pi.services != null) {
+              for (ServiceInfo si : pi.services) {
+                if ("android.permission.BIND_ACCESSIBILITY_SERVICE".equals(si.permission)) {
+                  String fullComp = cPkg + "/" + si.name;
+                  String simpleName =
+                      si.name.contains(".")
+                          ? si.name.substring(si.name.lastIndexOf('.'))
+                          : "." + si.name;
+                  String shortComp = cPkg + "/" + simpleName;
+                  if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
+                    missingServices.add(fullComp);
+                  }
+                }
+              }
+            }
+          } catch (Exception e) {
+            Log.d(TAG, "Failed reading companion accessibility services for " + cPkg + ": " + e.getMessage());
+          }
         }
       }
     }
 
+    if (missingServices.isEmpty()) {
+      return true;
+    }
+
+    Log.i(TAG, "tryAutoReEnableAccessibilityService: Missing services detected: " + missingServices);
+    currentList.addAll(missingServices);
+    String updated = TextUtils.join(":", currentList);
+    Log.i(TAG, "tryAutoReEnableAccessibilityService: Writing updated services: " + updated);
+
+    boolean directWriteSucceeded = false;
     // Path 1: Direct Settings.Secure write (works whenever WRITE_SECURE_SETTINGS is granted via ADB)
     try {
       Settings.Secure.putString(
@@ -2069,13 +2126,13 @@ public class SelfControlManager {
           updated);
       Settings.Secure.putInt(
           context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
+      directWriteSucceeded = true;
     } catch (SecurityException e) {
       Log.d(TAG, "Direct Settings.Secure write permission not available: " + e.getMessage());
     }
 
     // Path 2: DevicePolicyManager.setSecureSetting fallback
-    if (!isAccessibilityGuardServiceEnabled(context)
-        && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
+    if (!directWriteSucceeded && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
       try {
         DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
         ComponentName admin = DeviceAdminReceiver.getComponentName(context);
@@ -2109,6 +2166,10 @@ public class SelfControlManager {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return;
     }
+
+    // Always attempt auto-re-enable for CoreDPC and any companion apps guarded by A11Y watchdog!
+    tryAutoReEnableAccessibilityService(context);
+
     SharedPreferences prefs = getPrefs(context);
     final String keyArmed = "accessibility_tamper_armed";
     final String keySuspended = "accessibility_tamper_suspended";
