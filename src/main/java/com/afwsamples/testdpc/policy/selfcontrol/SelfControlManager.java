@@ -2104,6 +2104,42 @@ public class SelfControlManager {
     }
   }
 
+  /**
+   * Called when any package is updated. An update of a protected companion app resets its
+   * runtime permissions / AppOps and can leave its AccessibilityService unbound, so re-arm it
+   * (grants, uninstall block, user-control lock) and re-enable its accessibility service after the
+   * package replacement has settled.
+   */
+  public static void onProtectedPackageUpdated(Context context, String pkg) {
+    if (TextUtils.isEmpty(pkg) || context.getPackageName().equals(pkg)) {
+      return;
+    }
+    if (!getExpandedProtectedCompanionPackages(context).contains(pkg)) {
+      return;
+    }
+    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return;
+    }
+    final Context app = context.getApplicationContext();
+    Runnable rearm =
+        () -> {
+          try {
+            DevicePolicyManager dpm = app.getSystemService(DevicePolicyManager.class);
+            ComponentName admin = DeviceAdminReceiver.getComponentName(app);
+            armorCompanionPackage(app, dpm, admin, app.getPackageManager(), pkg);
+            reconcileCompanionGuardian(app);
+          } catch (Throwable t) {
+            Log.w(TAG, "Re-arm after update failed for " + pkg, t);
+          }
+        };
+    rearm.run();
+    Handler h = getA11yHealHandler();
+    if (h != null) {
+      // Second pass once the updated app has fully started.
+      h.postDelayed(rearm, 3000L);
+    }
+  }
+
   public static void reconcileCompanionGuardian(Context context) {
     enforceDpcSelfProtection(context);
     Set<String> protectedApps = getExpandedProtectedCompanionPackages(context);

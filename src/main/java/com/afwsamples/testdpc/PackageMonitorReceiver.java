@@ -17,6 +17,13 @@ public class PackageMonitorReceiver extends BroadcastReceiver {
   @Override
   public void onReceive(Context context, Intent intent) {
     String action = intent.getAction();
+    if (Intent.ACTION_PACKAGE_REPLACED.equals(action)) {
+      String updated = getPackageNameFromIntent(intent);
+      if (!TextUtils.isEmpty(updated)) {
+        SelfControlManager.onProtectedPackageUpdated(context.getApplicationContext(), updated);
+      }
+      return;
+    }
     if (!Intent.ACTION_PACKAGE_ADDED.equals(action)
         && !Intent.ACTION_PACKAGE_REMOVED.equals(action)) {
       return;
