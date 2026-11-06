@@ -648,7 +648,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (companions == null || companions.isEmpty()) {
       return java.util.Collections.emptyMap();
     }
-    String sig = TextUtils.join(",", companions);
+    String sig = TextUtils.join(",", companions) + "|" + Locale.getDefault().toLanguageTag();
     if (!TextUtils.equals(sig, sCachedCompanionAppsSig) || sCachedCompanionLabelsMap == null) {
       Map<String, Set<String>> map = new HashMap<>();
       for (String pkg : companions) {

@@ -2270,13 +2270,45 @@ public class SelfControlManager {
     final String flatFull = cn.flattenToString();
     final String flatShort = cn.flattenToShortString();
 
+    String existing =
+        Settings.Secure.getString(
+            appContext.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    if (existing == null) {
+      existing = "";
+    }
+
+    // Inspect whether any protected companion accessibility service is in a zombie/stuck unbound state
+    android.view.accessibility.AccessibilityManager am =
+        (android.view.accessibility.AccessibilityManager)
+            appContext.getSystemService(Context.ACCESSIBILITY_SERVICE);
+    Set<String> companionPkgs = getExpandedProtectedCompanionPackages(appContext);
+    Set<String> stuckCompanionPkgs = new LinkedHashSet<>();
+    if (!companionPkgs.isEmpty() && am != null) {
+      for (String cPkg : companionPkgs) {
+        if (hasGuardianAppOption(appContext, cPkg, GUARDIAN_OPT_A11Y_WATCHDOG)) {
+          boolean inSettings = false;
+          for (String item : existing.split(":")) {
+            String trimmed = item.trim();
+            if (trimmed.startsWith(cPkg + "/") || trimmed.contains(cPkg)) {
+              inSettings = true;
+              break;
+            }
+          }
+          if (inSettings && !isPackageActuallyBoundInAccessibilityManager(am, cPkg)) {
+            stuckCompanionPkgs.add(cPkg);
+            Log.w(TAG, "Detected stuck/zombie companion accessibility service for: " + cPkg);
+          }
+        }
+      }
+    }
+
     boolean selfNeedsHeal =
         forceBounceSelf
             || (!SelfControlAccessibilityService.isServiceConnected()
                 && (isLockAccessibilityInSettingsEnabled(appContext)
                     || isAccessibilityGuardServiceEnabled(appContext)));
 
-    if (!selfNeedsHeal) {
+    if (!selfNeedsHeal && stuckCompanionPkgs.isEmpty()) {
       return;
     }
 
@@ -2288,26 +2320,33 @@ public class SelfControlManager {
             + reason
             + ", force="
             + forceBounceSelf
+            + ", stuckCompanions="
+            + stuckCompanionPkgs
             + ")");
 
-    // Phase 1 (T = 0ms): Remove SelfControlAccessibilityService from ENABLED_ACCESSIBILITY_SERVICES
-    // so Android's AccessibilityManagerService tears down the stale/malfunctioning connection.
-    String existing =
-        Settings.Secure.getString(
-            appContext.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-    if (existing == null) {
-      existing = "";
-    }
-    Set<String> listWithoutSelf = new LinkedHashSet<>();
+    // Phase 1 (T = 0ms): Remove stuck services from ENABLED_ACCESSIBILITY_SERVICES
+    // so Android's AccessibilityManagerService tears down stale/malfunctioning connections.
+    Set<String> listCleaned = new LinkedHashSet<>();
     for (String item : existing.split(":")) {
       String trimmed = item.trim();
-      if (!trimmed.isEmpty()
-          && !trimmed.equals(flatFull)
-          && !trimmed.equals(flatShort)) {
-        listWithoutSelf.add(trimmed);
+      if (trimmed.isEmpty()) {
+        continue;
+      }
+      if (selfNeedsHeal && (trimmed.equals(flatFull) || trimmed.equals(flatShort))) {
+        continue;
+      }
+      boolean dropCompanion = false;
+      for (String sPkg : stuckCompanionPkgs) {
+        if (trimmed.startsWith(sPkg + "/") || trimmed.contains(sPkg)) {
+          dropCompanion = true;
+          break;
+        }
+      }
+      if (!dropCompanion) {
+        listCleaned.add(trimmed);
       }
     }
-    writeEnabledAccessibilityServicesSetting(appContext, TextUtils.join(":", listWithoutSelf));
+    writeEnabledAccessibilityServicesSetting(appContext, TextUtils.join(":", listCleaned));
 
     // Phase 2 (T = 400ms): Re-add SelfControlAccessibilityService and all guarded companion services
     Handler healHandler = getA11yHealHandler();
@@ -2420,6 +2459,9 @@ public class SelfControlManager {
               String shortComp = compCn.flattenToShortString();
               if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
                 missingServices.add(fullComp);
+              } else if (!isPackageActuallyBoundInAccessibilityManager(am, cPkg)) {
+                Log.w(TAG, "Companion " + cPkg + " is in Settings.Secure but NOT bound! Healing stuck companion service...");
+                healStuckAccessibilityServices(context, false, "zombie-companion-" + cPkg);
               }
             }
           }
@@ -2437,6 +2479,9 @@ public class SelfControlManager {
                   String shortComp = compCn.flattenToShortString();
                   if (!currentList.contains(fullComp) && !currentList.contains(shortComp)) {
                     missingServices.add(fullComp);
+                  } else if (!isPackageActuallyBoundInAccessibilityManager(am, cPkg)) {
+                    Log.w(TAG, "Companion " + cPkg + " is in Settings.Secure but NOT bound! Healing stuck companion service...");
+                    healStuckAccessibilityServices(context, false, "zombie-companion-" + cPkg);
                   }
                 }
               }
@@ -2488,6 +2533,9 @@ public class SelfControlManager {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return;
     }
+    if (sIsHealingAccessibility) {
+      return;
+    }
 
     // Always attempt auto-re-enable for CoreDPC and any companion apps guarded by A11Y watchdog!
     tryAutoReEnableAccessibilityService(context);
@@ -2525,7 +2573,7 @@ public class SelfControlManager {
     // If locked and not currently running, try to auto-re-enable it silently right now!
     if (!serviceRunning) {
       if (serviceConfigured) {
-        healStuckAccessibilityServices(context, true, "tamper-guard-zombie-heal");
+        healStuckAccessibilityServices(context, false, "tamper-guard-zombie-heal");
       } else {
         serviceRunning = tryAutoReEnableAccessibilityService(context);
       }
@@ -2540,7 +2588,7 @@ public class SelfControlManager {
         suspendedByTamper.clear();
       }
       prefs.edit().putBoolean(keyArmed, true).putStringSet(keySuspended, suspendedByTamper).apply();
-    } else if (prefs.getBoolean(keyArmed, false)) {
+    } else if (prefs.getBoolean(keyArmed, false) && !serviceConfigured) {
       // Accessibility Service was turned OFF while locked and WRITE_SECURE_SETTINGS wasn't granted:
       // Immediately suspend browsers & target apps via DevicePolicyManager until re-enabled!
       Set<String> targets = getPanicLockPackages(context);
@@ -4761,6 +4809,54 @@ public class SelfControlManager {
         if (appLabel != null && appLabel.length() > 0) {
           addNormalizedLabelVariants(labels, appLabel.toString());
         }
+        if (ai.nonLocalizedLabel != null && ai.nonLocalizedLabel.length() > 0) {
+          addNormalizedLabelVariants(labels, ai.nonLocalizedLabel.toString());
+        }
+        // Extract multi-locale labels across device locales and locales bundled in the APK
+        if (ai.labelRes != 0) {
+          try {
+            android.content.res.Resources res = pm.getResourcesForApplication(pkg);
+            if (res != null) {
+              Set<Locale> targetLocales = new LinkedHashSet<>();
+              targetLocales.add(Locale.getDefault());
+              targetLocales.add(Locale.ENGLISH);
+              if (Util.SDK_INT >= VERSION_CODES.N) {
+                android.os.LocaleList locList = android.os.LocaleList.getDefault();
+                for (int i = 0; i < locList.size(); i++) {
+                  targetLocales.add(locList.get(i));
+                }
+              }
+              String[] appLocales = res.getAssets().getLocales();
+              if (appLocales != null) {
+                for (String al : appLocales) {
+                  if (!TextUtils.isEmpty(al)) {
+                    try {
+                      targetLocales.add(Locale.forLanguageTag(al.replace('_', '-')));
+                    } catch (Exception ignored) {
+                    }
+                  }
+                }
+              }
+
+              android.content.res.Configuration conf =
+                  new android.content.res.Configuration(res.getConfiguration());
+              android.util.DisplayMetrics metrics = res.getDisplayMetrics();
+              for (Locale loc : targetLocales) {
+                try {
+                  conf.setLocale(loc);
+                  android.content.res.Resources locRes =
+                      new android.content.res.Resources(res.getAssets(), metrics, conf);
+                  CharSequence l = locRes.getString(ai.labelRes);
+                  if (l != null && l.length() > 0) {
+                    addNormalizedLabelVariants(labels, l.toString());
+                  }
+                } catch (Exception ignored) {
+                }
+              }
+            }
+          } catch (Exception ignored) {
+          }
+        }
       } catch (Exception ignored) {
       }
     }
@@ -4783,6 +4879,49 @@ public class SelfControlManager {
               CharSequence serviceDirectLabel = si.loadLabel(pm);
               if (serviceDirectLabel != null && serviceDirectLabel.length() > 0) {
                 addNormalizedLabelVariants(labels, serviceDirectLabel.toString());
+              }
+              if (si.labelRes != 0) {
+                try {
+                  android.content.res.Resources sRes = pm.getResourcesForApplication(si.packageName);
+                  if (sRes != null) {
+                    android.content.res.Configuration sConf =
+                        new android.content.res.Configuration(sRes.getConfiguration());
+                    android.util.DisplayMetrics sMetrics = sRes.getDisplayMetrics();
+                    Set<Locale> a11yLocales = new LinkedHashSet<>();
+                    a11yLocales.add(Locale.getDefault());
+                    a11yLocales.add(Locale.ENGLISH);
+                    if (Util.SDK_INT >= VERSION_CODES.N) {
+                      android.os.LocaleList a11yList = android.os.LocaleList.getDefault();
+                      for (int i = 0; i < a11yList.size(); i++) {
+                        a11yLocales.add(a11yList.get(i));
+                      }
+                    }
+                    String[] aLocales = sRes.getAssets().getLocales();
+                    if (aLocales != null) {
+                      for (String al : aLocales) {
+                        if (!TextUtils.isEmpty(al)) {
+                          try {
+                            a11yLocales.add(Locale.forLanguageTag(al.replace('_', '-')));
+                          } catch (Exception ignored) {
+                          }
+                        }
+                      }
+                    }
+                    for (Locale loc : a11yLocales) {
+                      try {
+                        sConf.setLocale(loc);
+                        android.content.res.Resources locRes =
+                            new android.content.res.Resources(sRes.getAssets(), sMetrics, sConf);
+                        CharSequence sl = locRes.getString(si.labelRes);
+                        if (sl != null && sl.length() > 0) {
+                          addNormalizedLabelVariants(labels, sl.toString());
+                        }
+                      } catch (Exception ignored) {
+                      }
+                    }
+                  }
+                } catch (Exception ignored) {
+                }
               }
               if (!TextUtils.isEmpty(si.name)) {
                 String simpleName =
