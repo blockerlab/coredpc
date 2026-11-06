@@ -870,7 +870,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       Set<String> companions = SelfControlManager.getExpandedProtectedCompanionPackages(this);
 
       if (lockA11ySelf || lockSpecialAccess || !companions.isEmpty()) {
-        SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root);
+        SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root, pkg);
+        if (settingsInfo.isSearchScreen) {
+          // Allow searching and browsing search results within Android Settings freely
+          return false;
+        }
         String visibleScreen = settingsInfo.visibleScreen;
 
         boolean isDetailsActivity =
@@ -1545,22 +1549,54 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static class SettingsScreenInfo {
     final String visibleScreen;
     final boolean hasSwitch;
+    final boolean isSearchScreen;
 
-    SettingsScreenInfo(String visibleScreen, boolean hasSwitch) {
+    SettingsScreenInfo(String visibleScreen, boolean hasSwitch, boolean isSearchScreen) {
       this.visibleScreen = visibleScreen;
       this.hasSwitch = hasSwitch;
+      this.isSearchScreen = isSearchScreen;
     }
   }
 
-  private SettingsScreenInfo collectSettingsScreenInfo(AccessibilityNodeInfo root) {
+  private boolean isSettingsSearchEnvironment(String pkg, String currentActivity) {
+    if (pkg != null
+        && (pkg.contains("settings.intelligence")
+            || "com.android.settings.intelligence".equals(pkg)
+            || "com.google.android.settings.intelligence".equals(pkg)
+            || "com.samsung.android.settings.intelligence".equals(pkg))) {
+      return true;
+    }
+    if (currentActivity != null) {
+      String lowerAct = currentActivity.toLowerCase(Locale.ROOT);
+      if (lowerAct.contains("searchactivity")
+          || lowerAct.contains("settingssearch")
+          || lowerAct.contains("dynamicsearch")
+          || lowerAct.contains("searchresults")
+          || lowerAct.contains("intelligence")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private SettingsScreenInfo collectSettingsScreenInfo(AccessibilityNodeInfo root, String pkg) {
     StringBuilder sb = new StringBuilder(512);
     boolean[] hasSwitch = new boolean[1];
-    collectSettingsTree(root, sb, hasSwitch, 0);
-    return new SettingsScreenInfo(sb.toString().toLowerCase(Locale.ROOT), hasSwitch[0]);
+    boolean[] isSearch = new boolean[1];
+    if (isSettingsSearchEnvironment(pkg, mCurrentActivity)) {
+      isSearch[0] = true;
+    }
+    collectSettingsTree(root, sb, hasSwitch, isSearch, 0);
+    return new SettingsScreenInfo(
+        sb.toString().toLowerCase(Locale.ROOT), hasSwitch[0], isSearch[0]);
   }
 
   private void collectSettingsTree(
-      AccessibilityNodeInfo node, StringBuilder sb, boolean[] hasSwitch, int depth) {
+      AccessibilityNodeInfo node,
+      StringBuilder sb,
+      boolean[] hasSwitch,
+      boolean[] isSearch,
+      int depth) {
     if (node == null || depth > 25) {
       return;
     }
@@ -1571,6 +1607,24 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     CharSequence desc = node.getContentDescription();
     if (!TextUtils.isEmpty(desc)) {
       sb.append(desc).append(' ');
+    }
+    if (!isSearch[0]) {
+      CharSequence cls = node.getClassName();
+      CharSequence vid = node.getViewIdResourceName();
+      String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
+      String clsStr = cls != null ? cls.toString() : "";
+      if (vidStr.contains("search_src_text")
+          || vidStr.contains("search_edit_text")
+          || vidStr.contains("open_search_view_edit_text")
+          || vidStr.contains("search_view")
+          || vidStr.contains("search_plate")
+          || clsStr.contains("SearchView")
+          || (node.isEditable()
+              && (vidStr.contains("search")
+                  || (node.getHintText() != null
+                      && node.getHintText().toString().toLowerCase(Locale.ROOT).contains("search"))))) {
+        isSearch[0] = true;
+      }
     }
     if (!hasSwitch[0]) {
       if (node.isCheckable()) {
@@ -1600,7 +1654,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        collectSettingsTree(child, sb, hasSwitch, depth + 1);
+        collectSettingsTree(child, sb, hasSwitch, isSearch, depth + 1);
         child.recycle();
       }
     }
