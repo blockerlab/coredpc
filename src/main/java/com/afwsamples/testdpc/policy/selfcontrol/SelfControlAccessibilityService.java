@@ -953,86 +953,92 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             if (label.length() < 3) {
               label = compPkg.toLowerCase(Locale.ROOT);
             }
-            if (visibleScreen.contains(label)) {
-              boolean lockAppInfo =
-                  SelfControlManager.hasGuardianAppOption(
-                      this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
-              boolean lockPerms =
-                  SelfControlManager.hasGuardianAppOption(
-                      this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
-              boolean lockA11y =
-                  SelfControlManager.hasGuardianAppOption(
-                      this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
 
-              // App Info Screen (Force stop, Clear storage, Clear data, App Info)
-              boolean isAppInfo =
-                  visibleScreen.contains("force stop")
-                      || visibleScreen.contains("clear storage")
-                      || visibleScreen.contains("clear data")
-                      || (visibleScreen.contains("app info")
-                          && (visibleScreen.contains("uninstall")
-                              || visibleScreen.contains("permissions")
-                              || visibleScreen.contains("storage & cache")));
-              if (lockAppInfo && isAppInfo) {
-                triggerHardenedSettingsLockout(
-                    root, "Protected App settings locked: " + label, compPkg);
-                return true;
-              }
-
-              // Usage Access subscreen (prevent revoking)
-              boolean isUsageScreen =
-                  visibleScreen.contains("usage access")
-                      || visibleScreen.contains("usage data")
-                      || visibleScreen.contains("permit usage")
-                      || visibleScreen.contains("allow usage")
-                      || visibleScreen.contains("track what other apps")
-                      || visibleScreen.contains("allows an app to track");
-              boolean isUsageDetail =
-                  settingsInfo.hasSwitch
-                      || visibleScreen.contains("permit")
-                      || visibleScreen.contains("allow")
-                      || visibleScreen.contains("tracking");
-              if (lockPerms
-                  && isUsageScreen
-                  && isUsageDetail
-                  && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
-                triggerHardenedSettingsLockout(
-                    root, "Protected App Usage Access locked: " + label, compPkg);
-                return true;
-              }
-
-              Set<String> companionLabels = SelfControlManager.getCompanionLabels(this, compPkg);
-              boolean matchesCompanion = false;
-              for (String cLabel : companionLabels) {
-                if (visibleScreen.contains(cLabel)) {
-                  matchesCompanion = true;
-                  break;
-                }
-              }
-              if (!matchesCompanion && visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT))) {
+            Set<String> companionLabels = SelfControlManager.getCompanionLabels(this, compPkg);
+            boolean matchesCompanion = false;
+            for (String cLabel : companionLabels) {
+              if (cLabel.length() >= 3 && visibleScreen.contains(cLabel)) {
                 matchesCompanion = true;
+                break;
               }
+            }
+            if (!matchesCompanion
+                && (visibleScreen.contains(compPkg.toLowerCase(Locale.ROOT))
+                    || (label.length() >= 3 && visibleScreen.contains(label)))) {
+              matchesCompanion = true;
+            }
 
-              // Accessibility subscreen (prevent disabling - hardened across Samsung & AOSP)
-              boolean isA11yScreen = matchesCompanion && isA11yToggleDetailScreen;
-              if (lockA11y
-                  && isA11yScreen
-                  && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
-                Log.i(
-                    TAG,
-                    "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
-                        + label
-                        + " (pkg="
-                        + compPkg
-                        + ", hasSwitch="
-                        + settingsInfo.hasSwitch
-                        + ", isDetails="
-                        + isDetailsActivity
-                        + ")");
-                triggerHardenedSettingsLockout(
-                    root, "Protected App Accessibility locked: " + label, compPkg);
-                return true;
-              }
+            if (!matchesCompanion) {
+              continue;
+            }
+
+            boolean lockAppInfo =
+                SelfControlManager.hasGuardianAppOption(
+                    this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+            boolean lockPerms =
+                SelfControlManager.hasGuardianAppOption(
+                    this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
+            boolean lockA11y =
+                SelfControlManager.hasGuardianAppOption(
+                    this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
+
+            // App Info Screen (Force stop, Clear storage, Clear data, App Info)
+            boolean isAppInfo =
+                visibleScreen.contains("force stop")
+                    || visibleScreen.contains("clear storage")
+                    || visibleScreen.contains("clear data")
+                    || (visibleScreen.contains("app info")
+                        && (visibleScreen.contains("uninstall")
+                            || visibleScreen.contains("permissions")
+                            || visibleScreen.contains("storage & cache")));
+            if (lockAppInfo && isAppInfo) {
+              triggerHardenedSettingsLockout(
+                  root, "Protected App settings locked: " + label, compPkg);
+              return true;
+            }
+
+            // Usage Access subscreen (prevent revoking)
+            boolean isUsageScreen =
+                visibleScreen.contains("usage access")
+                    || visibleScreen.contains("usage data")
+                    || visibleScreen.contains("permit usage")
+                    || visibleScreen.contains("allow usage")
+                    || visibleScreen.contains("track what other apps")
+                    || visibleScreen.contains("allows an app to track");
+            boolean isUsageDetail =
+                settingsInfo.hasSwitch
+                    || visibleScreen.contains("permit")
+                    || visibleScreen.contains("allow")
+                    || visibleScreen.contains("tracking");
+            if (lockPerms
+                && isUsageScreen
+                && isUsageDetail
+                && SelfControlManager.hasUsageStatsPermission(this, compPkg)) {
+              triggerHardenedSettingsLockout(
+                  root, "Protected App Usage Access locked: " + label, compPkg);
+              return true;
+            }
+
+            // Accessibility subscreen (prevent disabling - hardened across Samsung & AOSP)
+            boolean isA11yScreen = isA11yToggleDetailScreen;
+            if (lockA11y
+                && isA11yScreen
+                && SelfControlManager.isAccessibilityServiceEnabled(this, compPkg)) {
+              Log.i(
+                  TAG,
+                  "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
+                      + label
+                      + " (pkg="
+                      + compPkg
+                      + ", hasSwitch="
+                      + settingsInfo.hasSwitch
+                      + ", isDetails="
+                      + isDetailsActivity
+                      + ")");
+              triggerHardenedSettingsLockout(
+                  root, "Protected App Accessibility locked: " + label, compPkg);
+              return true;
+            }
 
               // Overlay / Appear on top subscreen (prevent revoking)
               boolean isOverlayScreen =
@@ -1064,8 +1070,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             }
           }
         }
-      }
-      if (isSettingsPackage(pkg)) {
+        if (isSettingsPackage(pkg)) {
         CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
         if (!secIdx.isEmpty) {
           String matchedSection = findCompiledMatchInTree(root, secIdx, false, 0);
