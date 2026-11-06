@@ -220,6 +220,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
 
     public static CompiledKeywordIndex compile(String rawInput) {
+      return compile(rawInput, false);
+    }
+
+    public static CompiledKeywordIndex compile(String rawInput, boolean filterBenignExclusions) {
       CompiledKeywordIndex idx = new CompiledKeywordIndex();
       if (TextUtils.isEmpty(rawInput)) {
         return idx;
@@ -230,7 +234,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         char c = i < len ? rawInput.charAt(i) : ',';
         if (c == ',' || c == '\n' || c == '\r') {
           if (i > start) {
-            idx.addRule(rawInput.substring(start, i));
+            idx.addRule(rawInput.substring(start, i), filterBenignExclusions);
           }
           start = i + 1;
         }
@@ -239,6 +243,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
 
     void addRule(String rawRule) {
+      addRule(rawRule, false);
+    }
+
+    void addRule(String rawRule, boolean filterBenignExclusions) {
       String rule =
           rawRule
               .replace("\u200B", "")
@@ -271,7 +279,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
       if (tokens.size() == 1) {
         String word = tokens.get(0);
-        if (BENIGN_EXCLUSIONS.contains(word)) {
+        if (filterBenignExclusions && BENIGN_EXCLUSIONS.contains(word)) {
           return;
         }
         singleWords.add(word);
@@ -506,7 +514,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 Base64.decode(BUILTIN_NSFW_TOKENS_B64, Base64.DEFAULT), StandardCharsets.UTF_8);
         CompiledKeywordIndex idx =
             CompiledKeywordIndex.compile(
-                packCsv + "," + fallbackCsv + ",\uD83D\uDD1E,18+,nsfw,onlyfans");
+                packCsv + "," + fallbackCsv + ",\uD83D\uDD1E,18+,nsfw,onlyfans",
+                /* filterBenignExclusions= */ true);
         idx.addDomainPack(
             SelfControlManager.getBuiltinAdultPackRootDomains(this),
             SelfControlManager.getBuiltinAdultPackSubdomains(this),
@@ -604,16 +613,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               int dot = hostNoWww.indexOf('.');
               if (dot >= 3) {
                 String stem = hostNoWww.substring(0, dot);
-                if (!exceptions.contains(stem)
-                    && !SelfControlManager.isBenignSystemKeyword(stem)) {
+                if (!exceptions.contains(stem)) {
                   idx.addRule(stem);
                 }
               }
             }
           } else {
-            if (!SelfControlManager.isBenignSystemKeyword(clean)) {
-              idx.addRule(clean);
-            }
+            idx.addRule(clean);
           }
         }
         idx.addDomainPack(roots, subs, null);
