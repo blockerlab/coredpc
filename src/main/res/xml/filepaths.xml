@@ -18,4 +18,5 @@
 <paths>
     <files-path path="media/" name="media" />
     <files-path path="/" name="allfiles" />
+    <cache-path path="/" name="cache" />
 </paths>

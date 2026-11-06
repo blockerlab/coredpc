@@ -31,6 +31,7 @@ import android.os.UserManager;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -61,6 +62,7 @@ import org.json.JSONArray;
  * Break-Glass Recovery, Battery Optimization, and High-Risk Enterprise Policies.
  */
 public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceFragment {
+  private static final String TAG = "SelfControlSettings";
 
   public static final String FRAGMENT_TAG = "SelfControlSettingsFragment";
 
@@ -1496,10 +1498,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     input.setSelection(suggestedName.length());
 
     new AlertDialog.Builder(activity)
-        .setTitle("Name Your Configuration Backup")
+        .setTitle("Save Configuration Backup")
         .setMessage(
-            "Enter a filename for this device's configuration (pre-filled with your device name so multiple devices never overwrite each other):\n\n"
-                + "💡 Tip: In the system file picker that opens next, tap the top-left menu (☰) to select Google Drive (if the Google Drive app is installed and signed in; otherwise Android saves to your local Downloads folder).")
+            "⚠️ Online Cloud Warning:\nSaving locally on your phone is not safe if your device is wiped, lost, or broken.\n\n"
+                + "💡 How to Save to Google Drive:\n"
+                + "In the system file picker that opens next:\n"
+                + "1. Tap the top-left menu icon (☰).\n"
+                + "2. Tap Google Drive and select your Google account.\n"
+                + "3. Tap 'Save'.\n\n"
+                + "Enter filename below:")
         .setView(input)
         .setPositiveButton(
             "Choose Save Location…",
@@ -1521,8 +1528,54 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                       | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
               startActivityForResult(intent, requestCode);
             })
+        .setNeutralButton(
+            "☁️ Upload to Google Drive Directly",
+            (dialog, which) -> uploadBackupDirectlyToGoogleDrive())
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private void uploadBackupDirectlyToGoogleDrive() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    try {
+      String json = SelfControlManager.exportConfigToJson(activity);
+      String fileName = SelfControlManager.getDefaultDeviceBackupFilename();
+      java.io.File cacheDir = new java.io.File(activity.getCacheDir(), "backups");
+      if (!cacheDir.exists()) {
+        cacheDir.mkdirs();
+      }
+      java.io.File file = new java.io.File(cacheDir, fileName);
+      try (java.io.FileOutputStream fos = new java.io.FileOutputStream(file)) {
+        fos.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        fos.flush();
+      }
+      Uri uri =
+          androidx.core.content.FileProvider.getUriForFile(
+              activity, "com.afwsamples.testdpc.fileprovider", file);
+
+      Intent sendIntent = new Intent(Intent.ACTION_SEND);
+      sendIntent.setType("application/json");
+      sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
+      sendIntent.putExtra(Intent.EXTRA_SUBJECT, "CoreDPC Backup: " + fileName);
+      sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+      Intent driveIntent = new Intent(sendIntent);
+      driveIntent.setPackage("com.google.android.apps.docs");
+      if (driveIntent.resolveActivity(activity.getPackageManager()) != null) {
+        startActivity(driveIntent);
+      } else {
+        startActivity(
+            Intent.createChooser(sendIntent, "Save Configuration Backup to Google Drive / Cloud"));
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Failed initiating direct Google Drive upload", e);
+      Toast.makeText(
+              activity, "Could not open Google Drive: " + e.getMessage(), Toast.LENGTH_SHORT)
+          .show();
+    }
   }
 
   private void showRestoreBackupOptionsDialog() {
@@ -1532,8 +1585,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
     String[] options = {
+      "☁️ Direct Upload to Google Drive (Account & Folder Picker)…",
       "📂 Import Configuration File (.json from Google Drive / Storage)…",
-      "📤 Export / Save Standalone Backup File (" + defaultDeviceFile + ")…",
+      "📤 Export / Save File (" + defaultDeviceFile + ")…",
       "📋 Manual JSON Paste / Text Import…",
       "🔍 View / Copy Current JSON Config"
     };
@@ -1544,15 +1598,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             options,
             (dialog, which) -> {
               if (which == 0) {
+                uploadBackupDirectlyToGoogleDrive();
+              } else if (which == 1) {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
                 startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-              } else if (which == 1) {
-                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
               } else if (which == 2) {
-                showManualJsonPasteDialog();
+                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
               } else if (which == 3) {
+                showManualJsonPasteDialog();
+              } else if (which == 4) {
                 showCurrentJsonConfigDialog();
               }
             })
@@ -1827,11 +1883,12 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
 
     String[] options = {
+      "☁️ Direct Upload to Google Drive (Account & Folder Picker)…",
       isLinked
           ? ("💾 Save / Update Linked Auto-Backup Now (" + linkedName + ")")
-          : ("🔗 Link Auto-Backup File (" + defaultDeviceFile + ")…"),
+          : ("🔗 Link Auto-Backup File to Cloud SAF (" + defaultDeviceFile + ")…"),
       "📂 Import Configuration File (.json from Google Drive / Storage)…",
-      "📤 Export Standalone Backup File (" + defaultDeviceFile + ")…",
+      "📤 Export / Save Standalone Backup File (" + defaultDeviceFile + ")…",
       "📋 Manual JSON Paste / Text Import…",
       "🔍 View / Copy Current JSON Config",
       isLinked
@@ -1845,6 +1902,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             options,
             (dialog, which) -> {
               if (which == 0) {
+                uploadBackupDirectlyToGoogleDrive();
+              } else if (which == 1) {
                 if (isLinked) {
                   boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
                   Toast.makeText(
@@ -1857,18 +1916,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 } else {
                   showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
                 }
-              } else if (which == 1) {
+              } else if (which == 2) {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
                 startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-              } else if (which == 2) {
-                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
               } else if (which == 3) {
-                showManualJsonPasteDialog();
+                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
               } else if (which == 4) {
-                showCurrentJsonConfigDialog();
+                showManualJsonPasteDialog();
               } else if (which == 5) {
+                showCurrentJsonConfigDialog();
+              } else if (which == 6) {
                 if (isLinked) {
                   SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
                   Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
