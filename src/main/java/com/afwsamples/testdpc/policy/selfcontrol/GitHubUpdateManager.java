@@ -144,8 +144,9 @@ public class GitHubUpdateManager {
       HttpURLConnection conn = null;
       try {
         String apiUrl = "https://api.github.com/repos/" + targetSlug + "/releases/latest";
-        conn = openConnectionWithRedirects(apiUrl);
-        conn.setRequestProperty("Accept", "application/vnd.github.v3+json");
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("Accept", "application/vnd.github.v3+json");
+        conn = openConnectionWithRedirects(apiUrl, headers);
 
         int code = conn.getResponseCode();
         if (code == 404) {
@@ -382,10 +383,20 @@ public class GitHubUpdateManager {
   }
 
   private static HttpURLConnection openConnectionWithRedirects(String urlStr) throws IOException {
+    return openConnectionWithRedirects(urlStr, null);
+  }
+
+  private static HttpURLConnection openConnectionWithRedirects(
+      String urlStr, java.util.Map<String, String> extraHeaders) throws IOException {
     URL url = new URL(urlStr);
     HttpURLConnection conn = (HttpURLConnection) url.openConnection();
     conn.setInstanceFollowRedirects(true);
     conn.setRequestProperty("User-Agent", "TestDPC-SelfControl-Updater");
+    if (extraHeaders != null) {
+      for (java.util.Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+        conn.setRequestProperty(entry.getKey(), entry.getValue());
+      }
+    }
     conn.setConnectTimeout(15000);
     conn.setReadTimeout(30000);
 
@@ -404,6 +415,11 @@ public class GitHubUpdateManager {
       conn = (HttpURLConnection) url.openConnection();
       conn.setInstanceFollowRedirects(true);
       conn.setRequestProperty("User-Agent", "TestDPC-SelfControl-Updater");
+      if (extraHeaders != null) {
+        for (java.util.Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+          conn.setRequestProperty(entry.getKey(), entry.getValue());
+        }
+      }
       conn.setConnectTimeout(15000);
       conn.setReadTimeout(30000);
       responseCode = conn.getResponseCode();

@@ -720,8 +720,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     // Fast path: obtain activeRoot once and reuse across bypass shield + window inspection (eliminating double IPC)
     AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+    AccessibilityNodeInfo eventSource = event.getSource();
     if (activeRoot == null) {
-      activeRoot = event.getSource();
+      activeRoot = eventSource;
+      eventSource = null;
     }
 
     try {
@@ -766,10 +768,25 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           return;
         }
       }
+      if (eventSource != null) {
+        String srcPkg =
+            eventSource.getPackageName() != null
+                ? eventSource.getPackageName().toString()
+                : eventPkg;
+        if (inspectWindowRoot(eventSource, srcPkg)) {
+          return;
+        }
+      }
     } finally {
       if (activeRoot != null) {
         try {
           activeRoot.recycle();
+        } catch (Exception ignored) {
+        }
+      }
+      if (eventSource != null) {
+        try {
+          eventSource.recycle();
         } catch (Exception ignored) {
         }
       }
@@ -886,13 +903,20 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 && (mCurrentActivity.contains("AccessibilityDetails")
                     || mCurrentActivity.contains("SecAccessibilityDetails")
                     || mCurrentActivity.contains("SecUseServiceToggle")
-                    || mCurrentActivity.contains("InstalledServiceToggle"));
+                    || mCurrentActivity.contains("InstalledServiceToggle")
+                    || mCurrentActivity.contains("A11yService")
+                    || mCurrentActivity.contains("ToggleAccessibility")
+                    || mCurrentActivity.contains("InstalledServiceDetails"));
 
         // Detail markers: shortcut, disclaimers, On/Off toggle, confirmation words.
         // These NEVER appear on the main Installed Apps list, guaranteeing 0ms ejection on the detail screen!
         boolean isA11yToggleDetailScreen =
             settingsInfo.hasSwitch
                 || isDetailsActivity
+                || (!settingsInfo.hasInstalledA11yHeaderTitle
+                    && !TextUtils.isEmpty(settingsInfo.toolbarTitle)
+                    && !settingsInfo.toolbarTitle.equals("settings")
+                    && !settingsInfo.toolbarTitle.equals("accessibility"))
                 || visibleScreen.contains("shortcut")
                 || visibleScreen.contains("full control")
                 || visibleScreen.contains("view and control")
@@ -916,15 +940,26 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("testdpc")
                   || visibleScreen.contains("test dpc");
 
+          boolean isCoreDpcDetail =
+              (!settingsInfo.hasInstalledA11yHeaderTitle
+                  && (settingsInfo.toolbarTitle.contains("coredpc")
+                      || settingsInfo.toolbarTitle.contains("core dpc")
+                      || settingsInfo.toolbarTitle.contains("blockerdpc")
+                      || settingsInfo.toolbarTitle.contains("aegis")
+                      || settingsInfo.toolbarTitle.contains("testdpc")))
+                  || (isCoreDpcMentioned && isA11yToggleDetailScreen && !settingsInfo.hasInstalledA11yHeaderTitle);
+
           String selfHit =
               findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
-          if (selfHit != null || (isCoreDpcMentioned && isA11yToggleDetailScreen)) {
+          if (selfHit != null || isCoreDpcDetail) {
             Log.i(
                 TAG,
                 "Instant 0ms ejection triggered for CoreDPC accessibility detail screen (hasSwitch="
                     + settingsInfo.hasSwitch
                     + ", isDetails="
                     + isDetailsActivity
+                    + ", toolbarTitle="
+                    + settingsInfo.toolbarTitle
                     + ", hit="
                     + selfHit
                     + ")");
@@ -1116,7 +1151,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             String matchedLabel = compPkg;
             if (companionLabels != null) {
               for (String cLabel : companionLabels) {
-                if (cLabel.length() >= 3 && visibleScreen.contains(cLabel)) {
+                if (cLabel.length() >= 3
+                    && (visibleScreen.contains(cLabel)
+                        || settingsInfo.toolbarTitle.contains(cLabel))) {
                   matchesCompanion = true;
                   matchedLabel = cLabel;
                   break;
@@ -1217,13 +1254,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             }
 
             // 3. Accessibility Detail Screen (hardened across Samsung, Xiaomi & AOSP)
-            if (lockA11y && isA11yToggleDetailScreen) {
+            boolean isCompanionA11yDetail =
+                !settingsInfo.hasInstalledA11yHeaderTitle
+                    && ((!TextUtils.isEmpty(settingsInfo.toolbarTitle)
+                            && (settingsInfo.toolbarTitle.contains(matchedLabel)
+                                || settingsInfo.toolbarTitle.contains(compPkg)))
+                        || isA11yToggleDetailScreen);
+
+            if (lockA11y && isCompanionA11yDetail) {
               Log.i(
                   TAG,
                   "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
                       + matchedLabel
                       + " (pkg="
                       + compPkg
+                      + ", toolbarTitle="
+                      + settingsInfo.toolbarTitle
                       + ", hasSwitch="
                       + settingsInfo.hasSwitch
                       + ", isDetails="
@@ -1456,22 +1502,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // 1. If a "Stop / Turn off Accessibility?" dialog is open, programmatically click its Cancel button immediately
     clickCancelButtonIfPresent(root);
 
-    // 2. Fire multiple BACK actions to pop sub-screens all the way back to main settings homepage
-    performGlobalAction(GLOBAL_ACTION_BACK);
-    performGlobalAction(GLOBAL_ACTION_BACK);
-    performGlobalAction(GLOBAL_ACTION_HOME);
+    // 2. Reset the Settings task to root Settings homepage to purge all SubSettings activities from the back stack
+    try {
+      Intent resetSettingsIntent = new Intent(android.provider.Settings.ACTION_SETTINGS);
+      resetSettingsIntent.addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK
+              | Intent.FLAG_ACTIVITY_CLEAR_TASK
+              | Intent.FLAG_ACTIVITY_CLEAR_TOP
+              | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+      startActivity(resetSettingsIntent);
+    } catch (Exception e) {
+      Log.w(TAG, "Failed resetting Settings stack", e);
+    }
 
     // 3. Immediately bring Home launcher to front with FLAG_ACTIVITY_NEW_TASK to instantly collapse Settings
     try {
       Intent homeIntent = new Intent(Intent.ACTION_MAIN);
       homeIntent.addCategory(Intent.CATEGORY_HOME);
-      homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+      homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
       startActivity(homeIntent);
     } catch (Exception e) {
       Log.w(TAG, "Failed launching home intent", e);
     }
+    performGlobalAction(GLOBAL_ACTION_HOME);
 
-    // 4. Kill the background Settings process so it does NOT stay sitting at the Accessibility menu in Recents
+    // 4. Kill the background Settings process now that it is pushed to the background
     try {
       ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
       if (am != null) {
@@ -1600,16 +1655,19 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     final boolean hasSwitch;
     final boolean isSearchScreen;
     final boolean hasInstalledA11yHeaderTitle;
+    final String toolbarTitle;
 
     SettingsScreenInfo(
         String visibleScreen,
         boolean hasSwitch,
         boolean isSearchScreen,
-        boolean hasInstalledA11yHeaderTitle) {
+        boolean hasInstalledA11yHeaderTitle,
+        String toolbarTitle) {
       this.visibleScreen = visibleScreen;
       this.hasSwitch = hasSwitch;
       this.isSearchScreen = isSearchScreen;
       this.hasInstalledA11yHeaderTitle = hasInstalledA11yHeaderTitle;
+      this.toolbarTitle = toolbarTitle != null ? toolbarTitle : "";
     }
   }
 
@@ -1639,15 +1697,17 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     boolean[] hasSwitch = new boolean[1];
     boolean[] isSearch = new boolean[1];
     boolean[] hasInstalledA11yTitle = new boolean[1];
+    String[] toolbarTitle = new String[1];
     if (isSettingsSearchEnvironment(pkg, mCurrentActivity)) {
       isSearch[0] = true;
     }
-    collectSettingsTree(root, sb, hasSwitch, isSearch, hasInstalledA11yTitle, 0);
+    collectSettingsTree(root, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, 0);
     return new SettingsScreenInfo(
         sb.toString().toLowerCase(Locale.ROOT),
         hasSwitch[0],
         isSearch[0],
-        hasInstalledA11yTitle[0]);
+        hasInstalledA11yTitle[0],
+        toolbarTitle[0] != null ? toolbarTitle[0].toLowerCase(Locale.ROOT) : "");
   }
 
   private void collectSettingsTree(
@@ -1656,6 +1716,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean[] hasSwitch,
       boolean[] isSearch,
       boolean[] hasInstalledA11yTitle,
+      String[] toolbarTitle,
       int depth) {
     if (node == null || depth > 25) {
       return;
@@ -1668,9 +1729,29 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (!TextUtils.isEmpty(desc)) {
       sb.append(desc).append(' ');
     }
+    CharSequence vid = node.getViewIdResourceName();
+    String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
+
+    if (toolbarTitle[0] == null && depth <= 12) {
+      if (vidStr.contains("action_bar_title")
+          || vidStr.contains("toolbar_title")
+          || vidStr.contains("collapsing_toolbar")
+          || (vidStr.contains("title")
+              && (vidStr.contains("bar")
+                  || vidStr.contains("action")
+                  || vidStr.contains("toolbar")
+                  || vidStr.contains("header")))) {
+        String t = text != null ? text.toString().trim() : "";
+        String d = desc != null ? desc.toString().trim() : "";
+        if (!t.isEmpty()) {
+          toolbarTitle[0] = t;
+        } else if (!d.isEmpty()) {
+          toolbarTitle[0] = d;
+        }
+      }
+    }
+
     if (!hasInstalledA11yTitle[0]) {
-      CharSequence vid = node.getViewIdResourceName();
-      String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
       if (vidStr.contains("action_bar")
           || vidStr.contains("title")
           || vidStr.contains("toolbar")
@@ -1689,8 +1770,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     if (!isSearch[0]) {
       CharSequence cls = node.getClassName();
-      CharSequence vid = node.getViewIdResourceName();
-      String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
       String clsStr = cls != null ? cls.toString() : "";
       if (vidStr.contains("search_src_text")
           || vidStr.contains("search_edit_text")
@@ -1715,17 +1794,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (clsStr.contains("Switch")
             || clsStr.equals("android.widget.CompoundButton")
             || clsStr.endsWith(".SeslSwitchBar")
-            || clsStr.endsWith(".MainSwitchBar")) {
+            || clsStr.endsWith(".MainSwitchBar")
+            || clsStr.contains("SecMainSwitchBar")
+            || clsStr.contains("SettingsMainSwitchBar")) {
           hasSwitch[0] = true;
         }
       }
       if (!hasSwitch[0]) {
-        CharSequence vid = node.getViewIdResourceName();
-        if (vid != null) {
-          String vidStr = vid.toString();
-          if (vidStr.contains("switch")) {
-            hasSwitch[0] = true;
-          }
+        if (vidStr.contains("switch") || vidStr.contains("toggle") || vidStr.contains("check")) {
+          hasSwitch[0] = true;
         }
       }
     }
@@ -1733,7 +1810,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, depth + 1);
+        collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, depth + 1);
         child.recycle();
       }
     }
