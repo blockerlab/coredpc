@@ -727,6 +727,27 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     String eventPkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
     int eventType = event.getEventType();
 
+    // Instant typing guard: clear blocked words/domains from search & URL fields before submit.
+    if (eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+      try {
+        handleBlockedTyping(event, eventPkg);
+      } catch (Throwable t) {
+        Log.w(TAG, "Typing guard failed", t);
+      }
+      return;
+    }
+
+    // Pre-emptive click guard for non-Settings apps (search results, links, suggestions).
+    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && !isSettingsPackage(eventPkg)) {
+      try {
+        if (handleBlockedClick(event, eventPkg)) {
+          return;
+        }
+      } catch (Throwable t) {
+        Log.w(TAG, "Click guard failed", t);
+      }
+    }
+
     // Pre-emptive click ejection: the moment the user taps a protected app's row in Settings
     // (Accessibility list, Apps list...), eject BEFORE the detail page is even created.
     if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isSettingsPackage(eventPkg)) {
@@ -1404,7 +1425,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           && !(isTelegram && isWhitelistedTelegramChannel)) {
         String builtinHit = findCompiledMatchInTree(scanRoot, getBuiltinNsfwIndex(), true, 0);
         if (builtinHit != null) {
-          triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit);
+          triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit, true);
           return true;
         }
       }
@@ -1424,7 +1445,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (!urlIdx.isEmpty) {
         String matchedUrl = findCompiledMatchInTree(scanRoot, urlIdx, true, 0);
         if (matchedUrl != null) {
-          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl);
+          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, true);
           return true;
         }
       }
@@ -2179,7 +2200,133 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return null;
   }
 
+  private boolean isScanExemptPackage(String pkg) {
+    return TextUtils.isEmpty(pkg)
+        || getPackageName().equals(pkg)
+        || "com.android.systemui".equals(pkg)
+        || pkg.contains("inputmethod")
+        || pkg.contains("keyboard")
+        || pkg.contains("launcher")
+        || isSettingsPackage(pkg)
+        || isTelegramPackage(pkg)
+        || DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+        || SelfControlManager.getKeywordExemptPackages(this).contains(pkg);
+  }
+
+  /** Returns {rule, kind} for the first blocked match in text (kind: domain|keyword|search), or null. */
+  private String[] matchBlockedText(String text) {
+    if (TextUtils.isEmpty(text)) {
+      return null;
+    }
+    if (SelfControlManager.isBuiltinAdultPackEnabled(this)) {
+      String hit = getBuiltinNsfwIndex().match(text);
+      if (hit != null) {
+        return new String[] {hit, "domain"};
+      }
+    }
+    CompiledKeywordIndex urlIdx = getUrlBlocklistIndex();
+    if (!urlIdx.isEmpty) {
+      String hit = urlIdx.match(text);
+      if (hit != null) {
+        return new String[] {hit, "domain"};
+      }
+    }
+    CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
+    if (!kwIdx.isEmpty) {
+      String hit = kwIdx.match(text);
+      if (hit != null) {
+        return new String[] {hit, "keyword"};
+      }
+    }
+    if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED) {
+      String t = text.trim();
+      if (t.contains(".") && SearchEngineCatalog.isSearchEngineDomainBlocked(this, t)) {
+        return new String[] {t, "search"};
+      }
+    }
+    return null;
+  }
+
+  private long mLastTypingBlockMillis = 0L;
+
+  private void handleBlockedTyping(AccessibilityEvent event, String pkg) {
+    if (event.isPassword() || isScanExemptPackage(pkg)) {
+      return;
+    }
+    StringBuilder sb = new StringBuilder();
+    if (event.getText() != null) {
+      for (CharSequence cs : event.getText()) {
+        if (cs != null) {
+          sb.append(cs).append(' ');
+        }
+      }
+    }
+    if (sb.length() < 3) {
+      return;
+    }
+    String[] hit = matchBlockedText(sb.toString());
+    if (hit == null) {
+      return;
+    }
+    AccessibilityNodeInfo src = event.getSource();
+    if (src != null) {
+      if (src.isEditable()) {
+        clearEditableNodeText(src);
+      }
+      src.recycle();
+    }
+    long now = System.currentTimeMillis();
+    if (now - mLastTypingBlockMillis > 1500L) {
+      mLastTypingBlockMillis = now;
+      SelfControlManager.logBlockedEvent(this, pkg, "Blocked text typed", hit[0]);
+      showBlockToast("Blocked text cleared", hit[0]);
+    }
+  }
+
+  /** Ejects before a blocked result/link finishes loading when its row text is tapped. */
+  private boolean handleBlockedClick(AccessibilityEvent event, String pkg) {
+    if (isScanExemptPackage(pkg)) {
+      return false;
+    }
+    StringBuilder sb = new StringBuilder();
+    if (event.getText() != null) {
+      for (CharSequence cs : event.getText()) {
+        if (cs != null) {
+          sb.append(cs).append(' ');
+        }
+      }
+    }
+    AccessibilityNodeInfo src = event.getSource();
+    if (src != null) {
+      appendNodeTexts(src, sb, 0);
+      AccessibilityNodeInfo p = src.getParent();
+      for (int i = 0; i < 3 && p != null; i++) {
+        CharSequence t = p.getText();
+        if (t != null) {
+          sb.append(t).append(' ');
+        }
+        CharSequence d = p.getContentDescription();
+        if (d != null) {
+          sb.append(d).append(' ');
+        }
+        p = p.getParent();
+      }
+    }
+    String[] hit = matchBlockedText(sb.toString());
+    if (hit == null) {
+      return false;
+    }
+    Log.i(TAG, "Preemptive click block (" + hit[1] + "): " + hit[0]);
+    triggerSmartExit(pkg, "Blocked content tapped", hit[0], true);
+    return true;
+  }
+
   private void triggerSmartExit(String pkg, String reasonToast, String matchedRule) {
+    triggerSmartExit(pkg, reasonToast, matchedRule, false);
+  }
+
+  private void triggerSmartExit(
+      String pkg, String reasonToast, String matchedRule, boolean forceHome) {
     long now = System.currentTimeMillis();
     if (now - mLastBackActionMillis < MIN_BACK_ACTION_INTERVAL_MS) {
       return;
@@ -2203,6 +2350,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         Log.w(TAG, "Failed launching clean tab in " + pkg, e);
       }
       performGlobalAction(GLOBAL_ACTION_HOME);
+    } else if (forceHome) {
+      performGlobalAction(GLOBAL_ACTION_HOME);
+      mConsecutiveBlocksInPackage = 0;
     } else if (mConsecutiveBlocksInPackage >= 2) {
       performGlobalAction(GLOBAL_ACTION_BACK);
       performGlobalAction(GLOBAL_ACTION_HOME);
