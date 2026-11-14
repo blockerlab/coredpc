@@ -425,9 +425,43 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     private static final Set<String> MULTI_PART_TLDS =
         new HashSet<>(
             Arrays.asList(
-                "co.uk", "org.uk", "me.uk", "com.au", "com.br", "co.jp", "co.kr", "co.nz",
-                "co.za", "com.mx", "com.tr", "com.tw", "com.hk", "com.sg", "com.ar", "co.in",
-                "co.il"));
+                "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
+                "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au", "asn.au",
+                "com.br", "org.br", "edu.br", "gov.br", "net.br", "blog.br",
+                "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "ed.jp", "ad.jp", "gr.jp",
+                "co.kr", "or.kr", "ac.kr", "go.kr", "ne.kr", "re.kr",
+                "co.nz", "net.nz", "org.nz", "ac.nz", "govt.nz", "school.nz",
+                "co.za", "org.za", "net.za", "ac.za", "gov.za", "edu.za",
+                "com.mx", "org.mx", "edu.mx", "gob.mx", "net.mx",
+                "com.tr", "gen.tr", "org.tr", "edu.tr", "gov.tr", "net.tr", "bel.tr", "pol.tr",
+                "com.tw", "org.tw", "edu.tw", "gov.tw", "net.tw", "idv.tw",
+                "com.hk", "org.hk", "edu.hk", "gov.hk", "net.hk",
+                "com.sg", "org.sg", "edu.sg", "gov.sg", "net.sg",
+                "com.ar", "org.ar", "edu.ar", "gov.ar", "net.ar",
+                "co.in", "ac.in", "edu.in", "gov.in", "nic.in", "org.in", "net.in", "ind.in",
+                "co.il", "org.il", "ac.il", "gov.il", "net.il", "k12.il",
+                "com.cn", "net.cn", "org.cn", "edu.cn", "gov.cn", "ac.cn",
+                "com.pl", "net.pl", "org.pl", "edu.pl", "gov.pl", "za.pl",
+                "com.ua", "net.ua", "org.ua", "edu.ua", "gov.ua", "pp.ua", "dp.ua", "co.ua", "ltd.ua", "mk.ua", "kiev.ua",
+                "com.ru", "net.ru", "org.ru", "edu.ru", "gov.ru",
+                "co.id", "ac.id", "or.id", "go.id", "sch.id", "web.id", "my.id",
+                "co.th", "ac.th", "or.th", "go.th", "in.th", "mi.th",
+                "com.my", "edu.my", "gov.my", "org.my", "net.my",
+                "com.pk", "edu.pk", "org.pk", "gov.pk", "net.pk",
+                "com.ec", "edu.ec", "org.ec", "gov.ec",
+                "com.sa", "edu.sa", "gov.sa", "org.sa",
+                "com.eg", "edu.eg", "gov.eg", "org.eg", "sci.eg",
+                "com.ae", "ac.ae", "gov.ae", "org.ae", "sch.ae",
+                "com.pt", "edu.pt", "org.pt", "gov.pt",
+                "com.es", "org.es", "edu.es", "gob.es", "nom.es",
+                "com.co", "edu.co", "org.co", "gov.co", "net.co",
+                "com.pe", "edu.pe", "org.pe", "net.pe", "gob.pe",
+                "co.at", "or.at", "ac.at", "gv.at",
+                "co.ro", "com.ro", "org.ro",
+                "co.zw", "org.zw", "ac.zw",
+                "co.ke", "or.ke", "ac.ke", "go.ke",
+                "com.ng", "edu.ng", "org.ng", "gov.ng",
+                "com.de", "eu.org", "za.org", "us.com", "jp.net", "de.vu", "tr.gg", "8u.cz", "wc.lt"));
 
     final Set<String> singleWords = new HashSet<>();
     final Map<String, List<String[]>> phrasesByFirstWord = new HashMap<>();
@@ -442,6 +476,26 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     private static final Set<String> BENIGN_EXCLUSIONS =
         new HashSet<>(
             Arrays.asList(
+                "home", "back", "next", "more", "menu", "info", "help", "free", "open", "play",
+                "view", "page", "site", "main", "work", "time", "chat", "news", "mail", "file",
+                "save", "edit", "copy", "link", "send", "call", "text", "read", "find", "book",
+                "note", "apps", "data", "wifi", "sync", "dark", "lock", "safe", "test", "core",
+                "search", "settings", "account", "support", "start", "phone", "delay", "move",
+                "hide", "power", "private", "now", "net", "land", "men", "adult", "alt", "angel",
+                "aurora", "bedroom", "bun", "crypt", "dim", "din", "dispute", "east", "express",
+                "firefly", "freedom", "gauge", "herein", "homestead", "lender", "literally",
+                "mandatory", "maxim", "moral", "mysterious", "nifty", "onion", "orca", "pan",
+                "passion", "pawn", "plush", "pluto", "polaris", "priced", "prior", "proxy", "pub",
+                "radical", "recipe", "restrict", "ribbon", "google", "youtube", "android", "chrome",
+                "sidebar", "avatars", "webdata", "bannerlink", "bannerrotation", "clicktrack",
+                "clickheat", "flashservice", "personalfirewall", "characterlibrary", "modelcenter",
+                "baseguru", "newtour", "angelsupport", "updatenationwide", "adventuretime", "rateme",
+                "nicewow", "netbulb", "overdistracted", "farmingideas", "underground1970",
+                "dailybasis", "mixtape", "deviantart", "eonline", "justjared", "keepersecurity",
+                "hollywoodlife", "missioncollege", "virginradio", "virginriver", "wickedlocal",
+                "foliovision", "skimlinks", "winsite", "whowhere", "cartoonvalley", "bookmarklinks",
+                "freeimage", "postimage", "easypic", "funpic", "newsfilter", "qualitypage",
+                "famousboard",
                 "facebook", "articles", "article", "signup", "signin", "login", "tools", "users",
                 "user", "profiles", "profile", "projects", "project", "groups", "group", "styles",
                 "style", "previews", "preview", "redirects", "redirect", "recruits", "recruit",
@@ -542,13 +596,27 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     public void addDomainPack(
         Set<String> roots, Set<String> exactSubdomains, List<String> substrings) {
       if (roots != null && !roots.isEmpty()) {
-        explicitBlockedRoots.addAll(roots);
-        exactBlockedHosts.addAll(roots);
-        isEmpty = false;
+        for (String r : roots) {
+          if (r != null) {
+            String clean = r.trim().toLowerCase(Locale.ROOT);
+            if (!clean.isEmpty() && !MULTI_PART_TLDS.contains(clean)) {
+              explicitBlockedRoots.add(clean);
+              exactBlockedHosts.add(clean);
+              isEmpty = false;
+            }
+          }
+        }
       }
       if (exactSubdomains != null && !exactSubdomains.isEmpty()) {
-        exactBlockedHosts.addAll(exactSubdomains);
-        isEmpty = false;
+        for (String s : exactSubdomains) {
+          if (s != null) {
+            String clean = s.trim().toLowerCase(Locale.ROOT);
+            if (!clean.isEmpty() && !MULTI_PART_TLDS.contains(clean)) {
+              exactBlockedHosts.add(clean);
+              isEmpty = false;
+            }
+          }
+        }
       }
       if (substrings != null && !substrings.isEmpty()) {
         highYieldSubstrings.addAll(substrings);
@@ -632,7 +700,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (slashIdx > 0) {
           cleanHost = cleanHost.substring(0, slashIdx);
         }
-        if (cleanHost.indexOf('.') > 0) {
+        if (cleanHost.indexOf('.') > 0 && (!filterBenignExclusions || !MULTI_PART_TLDS.contains(cleanHost))) {
           exactBlockedHosts.add(cleanHost);
         }
       }
@@ -696,7 +764,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       String cleaned = stripInvisibleFormatting(rawText).toLowerCase(Locale.ROOT);
 
       // 1. O(1) Exact Subdomain & Root Domain lookup when text contains a dot (URL bars, links)
-      if ((!exactBlockedHosts.isEmpty() || !explicitBlockedRoots.isEmpty())
+      if ((!exactBlockedHosts.isEmpty()
+              || !explicitBlockedRoots.isEmpty()
+              || !highYieldSubstrings.isEmpty())
           && cleaned.indexOf('.') != -1) {
         String matchedHost = matchHostCandidates(cleaned);
         if (matchedHost != null) {
@@ -2785,7 +2855,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || getBuiltinNsfwIndex().exactBlockedHosts.contains(builtinHit)
                   || getBuiltinNsfwIndex().explicitBlockedRoots.contains(builtinHit);
           if (!isSafeAppDomainOnly || isDomainHit) {
-            triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit, forceHomeOnBlock);
+            String builtinReason =
+                isDomainHit ? "Built-in Domain Shield triggered" : "Built-in Keyword Shield triggered";
+            triggerSmartExit(pkg, builtinReason, builtinHit, forceHomeOnBlock);
             return true;
           }
         }

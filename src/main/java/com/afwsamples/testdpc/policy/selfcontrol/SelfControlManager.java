@@ -4001,10 +4001,13 @@ public class SelfControlManager {
     if (lower.contains("custom element") || lower.contains("element") || lower.contains("switch") || lower.contains("orange") || lower.contains("trap")) {
       return STAT_CATEGORY_ELEMENT;
     }
+    if (lower.contains("domain") || lower.contains("url") || lower.contains("search engine") || lower.contains("safesearch") || lower.contains("incognito")) {
+      return STAT_CATEGORY_URL;
+    }
     if (lower.contains("keyword") || lower.contains("symbol") || lower.contains("phrase") || lower.contains("shorts") || lower.contains("reels") || lower.contains("telegram")) {
       return STAT_CATEGORY_KEYWORD;
     }
-    if (lower.contains("url") || lower.contains("domain") || lower.contains("pack") || lower.contains("search engine") || lower.contains("browser") || lower.contains("safesearch") || lower.contains("webview") || lower.contains("youtube") || lower.contains("incognito")) {
+    if (lower.contains("pack") || lower.contains("browser") || lower.contains("webview") || lower.contains("youtube")) {
       return STAT_CATEGORY_URL;
     }
     return STAT_CATEGORY_APP;
@@ -7262,15 +7265,19 @@ public class SelfControlManager {
               "video",
               "videos",
               "email",
+              "mail",
               "music",
               "books",
               "store",
+              "shop",
               "games",
               "cloud",
               "share",
               "drive",
               "local",
               "login",
+              "signin",
+              "signup",
               "about",
               "android",
               "apple",
@@ -7280,7 +7287,52 @@ public class SelfControlManager {
               "support",
               "account",
               "accounts",
-              "index"));
+              "index",
+              "forum",
+              "forums",
+              "portal",
+              "media",
+              "status",
+              "community",
+              "library",
+              "canvas",
+              "blackboard",
+              "student",
+              "students",
+              "campus",
+              "faculty",
+              "research",
+              "profile",
+              "profiles",
+              "users",
+              "tools",
+              "admin",
+              "watch",
+              "stream",
+              "archive",
+              "viewer",
+              "proxy",
+              "blogs",
+              "press",
+              "space",
+              "world",
+              "pages",
+              "sites",
+              "links",
+              "forms",
+              "files",
+              "docs",
+              "help",
+              "learn",
+              "study",
+              "school",
+              "college",
+              "university",
+              "server",
+              "client",
+              "redirect",
+              "download",
+              "upload"));
 
   /**
    * Determines whether a domain's host stem (e.g. {@code "pornhub"} from {@code "pornhub.com"})

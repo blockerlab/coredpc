@@ -22,6 +22,7 @@ import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.PendingChang
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -1386,6 +1387,12 @@ public class PendingChangeTest {
         .isEqualTo(SelfControlManager.STAT_CATEGORY_ELEMENT);
     assertThat(SelfControlManager.classifyBlockEventCategory("Blocked Keyword in WebView"))
         .isEqualTo(SelfControlManager.STAT_CATEGORY_KEYWORD);
+    assertThat(SelfControlManager.classifyBlockEventCategory("Built-in Keyword Shield triggered"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_KEYWORD);
+    assertThat(SelfControlManager.classifyBlockEventCategory("Built-in Domain Shield triggered"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_URL);
+    assertThat(SelfControlManager.classifyBlockEventCategory("Built-in Keyword/Domain Shield triggered"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_URL);
     assertThat(SelfControlManager.classifyBlockEventCategory("Custom URL Blocklist"))
         .isEqualTo(SelfControlManager.STAT_CATEGORY_URL);
     assertThat(SelfControlManager.classifyBlockEventCategory("YouTube Shorts restricted"))
@@ -1488,6 +1495,37 @@ public class PendingChangeTest {
     assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("onlyfans")).isTrue();
     assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("pornhub")).isTrue();
     assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("  Twitter  ")).isTrue();
+
+    // Generic university/portal/doc subdomain stems should stay URL-exact rather than screen keywords
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("library")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("portal")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("forum")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("campus")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("student")).isFalse();
+  }
+
+  @Test
+  public void compiledKeywordIndex_publicSuffixAndSubstrings_avoidFalsePositivesWhileBlockingRealTargets() {
+    SelfControlAccessibilityService.CompiledKeywordIndex idx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile("porn,xvideo.com", true);
+    Set<String> roots = new HashSet<>(Arrays.asList("badsite.edu.pl", "edu.cn", "com.pl", "pornhub.com"));
+    Set<String> subs = new HashSet<>(Arrays.asList("badproxy.herokuapp.com"));
+    List<String> substrings = Arrays.asList("xvideo", "pornhub");
+    idx.addDomainPack(roots, subs, substrings);
+
+    // Academic, shared public-suffix, and open-source codec domains must NOT false-positive
+    assertThat(idx.match("https://www.ualberta.ca/index.html")).isNull();
+    assertThat(idx.match("https://cs.pku.edu.cn/courses")).isNull();
+    assertThat(idx.match("https://www.pw.edu.pl/admissions")).isNull();
+    assertThat(idx.match("https://www.example.com.pl/pricing")).isNull();
+    assertThat(idx.match("https://www.xvid.org/downloads/")).isNull();
+    assertThat(idx.match("https://safeapp.herokuapp.com/")).isNull();
+
+    // Real blocked multi-part ccTLD roots, exact proxy subdomains, and xvideo* hosts DO block
+    assertThat(idx.match("https://sub.badsite.edu.pl/login")).isEqualTo("badsite.edu.pl");
+    assertThat(idx.match("https://badproxy.herokuapp.com/")).isEqualTo("badproxy.herokuapp.com");
+    assertThat(idx.match("https://m.xvideos.com/video123")).isEqualTo("xvideo");
+    assertThat(idx.match("https://www.pornhub.com/")).isEqualTo("pornhub.com");
   }
 
   @Test
