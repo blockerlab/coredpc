@@ -60,11 +60,14 @@ class Colors:
 
 
 if not sys.stdout.isatty() or platform.system() == "Windows":
-    if platform.system() == "Windows":
+    if platform.system() == "Windows" and sys.stdout.isatty():
         try:
             import ctypes
             kernel32 = ctypes.windll.kernel32
-            kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
+            handle = kernel32.GetStdHandle(-11)
+            mode = ctypes.c_ulong()
+            if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)) or not kernel32.SetConsoleMode(handle, mode.value | 0x0004):
+                Colors.disable()
         except Exception:
             Colors.disable()
     else:
@@ -127,13 +130,19 @@ def find_adb():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     exe_name = "adb.exe" if platform.system() == "Windows" else "adb"
 
-    possible_paths = [
+    possible_paths = []
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk_dir = os.environ.get(env_key, "").strip()
+        if sdk_dir:
+            possible_paths.append(os.path.join(sdk_dir, "platform-tools", exe_name))
+
+    possible_paths.extend([
         os.path.join(COREDPC_HOME, "platform-tools", "platform-tools", exe_name),
         os.path.join(script_dir, "platform-tools", exe_name),
         os.path.join(script_dir, ".platform-tools", "platform-tools", exe_name),
         os.path.join(os.getcwd(), "platform-tools", exe_name),
         os.path.join(os.getcwd(), ".platform-tools", "platform-tools", exe_name),
-    ]
+    ])
 
     if platform.system() == "Windows":
         local_app_data = os.environ.get("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
@@ -164,31 +173,40 @@ def find_adb():
     return None
 
 
-def download_file_with_ua(url, dest_path, timeout=45):
-    """Downloads URL cleanly with explicit User-Agent to a temp file before atomic replace."""
+def download_file_with_ua(url, dest_path, timeout=180, retries=3):
+    """Downloads URL cleanly with explicit User-Agent and retry logic before atomic replace."""
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     tmp_path = dest_path + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out:
-            shutil.copyfileobj(resp, out, 65536)
-        os.replace(tmp_path, dest_path)
-        return True
-    except Exception:
-        if os.path.isfile(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-        raise
+    last_err = None
+    for attempt in range(1, max(1, retries) + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out:
+                shutil.copyfileobj(resp, out, 65536)
+            os.replace(tmp_path, dest_path)
+            return True
+        except Exception as e:
+            last_err = e
+            if os.path.isfile(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+            if attempt < retries:
+                time.sleep(attempt)
+    raise last_err
 
 
-def is_valid_zip_or_apk(path, min_bytes=100_000):
+def is_valid_zip_or_apk(path, min_bytes=100_000, require_manifest=False):
     try:
         if not os.path.isfile(path) or os.path.getsize(path) < min_bytes:
             return False
-        with open(path, "rb") as f:
-            return f.read(4) == b"PK\x03\x04"
+        if not zipfile.is_zipfile(path):
+            return False
+        if require_manifest:
+            with zipfile.ZipFile(path, "r") as zf:
+                return "AndroidManifest.xml" in zf.namelist()
+        return True
     except Exception:
         return False
 
@@ -196,6 +214,11 @@ def is_valid_zip_or_apk(path, min_bytes=100_000):
 def download_portable_adb():
     """Downloads official Google Android SDK Platform-Tools if adb is missing."""
     sys_name = platform.system()
+    machine = platform.machine().lower()
+    if sys_name == "Linux" and any(arch in machine for arch in ("aarch64", "arm64", "armv")):
+        log_warn(f"ARM Linux ({machine}) detected: Google's portable Platform-Tools zip is x86_64 only.")
+        log_info("Install native ARM adb with your package manager (e.g. `sudo apt install adb` or `sudo pacman -S android-tools`).")
+        return None
     if sys_name == "Windows":
         os_tag = "windows"
         exe_name = "adb.exe"
@@ -213,7 +236,7 @@ def download_portable_adb():
 
     log_info(f"Downloading official Android Platform-Tools from {url} ...")
     try:
-        download_file_with_ua(url, zip_path, timeout=90)
+        download_file_with_ua(url, zip_path, timeout=180, retries=3)
         if not zipfile.is_zipfile(zip_path):
             raise ValueError("Downloaded file is not a valid ZIP archive.")
         with zipfile.ZipFile(zip_path, "r") as z:
@@ -223,6 +246,11 @@ def download_portable_adb():
         if sys_name != "Windows" and os.path.isfile(adb_path):
             os.chmod(adb_path, 0o755)
         if os.path.isfile(adb_path):
+            _, err, code = run_adb(adb_path, ["version"], timeout=10)
+            if code != 0 and sys_name == "Darwin" and "arm64" in machine:
+                log_warn(f"Downloaded macOS adb requires Rosetta 2 ({err}).")
+                log_info("Run `softwareupdate --install-rosetta --agree-to-license` or `brew install android-platform-tools`.")
+                return None
             log_success(f"Downloaded portable ADB to {adb_path}")
             return adb_path
     except Exception as e:
@@ -267,21 +295,48 @@ def get_connected_devices(adb_cmd):
     return devices
 
 
-def discover_mdns_wireless_endpoint(adb_cmd):
+def discover_mdns_wireless_endpoint(adb_cmd, ip_hint=None):
     """Tries `adb mdns services` to find an active _adb-tls-connect endpoint after pairing."""
-    out, _, code = run_adb(adb_cmd, ["mdns", "services"], timeout=5)
-    if code != 0 or not out:
-        return None
-    for line in out.splitlines():
-        if "_adb-tls-connect" in line:
-            m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
-            if m:
-                return m.group(1)
+    for _ in range(3):
+        out, _, code = run_adb(adb_cmd, ["mdns", "services"], timeout=5)
+        if code == 0 and out:
+            matches = []
+            for line in out.splitlines():
+                if "_adb-tls-connect" in line:
+                    m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
+                    if m:
+                        ep = m.group(1)
+                        if ip_hint and ep.startswith(f"{ip_hint}:"):
+                            return ep
+                        matches.append(ep)
+            if matches:
+                return matches[0]
+        time.sleep(1)
     return None
+
+
+def normalize_wireless_address(raw_addr, ip_hint=None):
+    """Normalizes user-entered wireless IP/Port, handling port-only (`41567` or `:41567`) cleanly."""
+    addr = (raw_addr or "").strip().replace(" ", "")
+    if not addr:
+        return ""
+    hint_host = ip_hint.rsplit(":", 1)[0] if ip_hint and ":" in ip_hint else ip_hint
+    if addr.startswith(":"):
+        return f"{hint_host or '127.0.0.1'}{addr}"
+    if addr.isdigit():
+        if hint_host:
+            return f"{hint_host}:{addr}"
+        return f"127.0.0.1:{addr}"
+    if ":" not in addr:
+        return f"{addr}:5555"
+    return addr
 
 
 def setup_wireless_debugging(adb_cmd):
     """Interactive helper for Android 11+ Wireless Debugging (Pairing Code or Direct Connect)."""
+    if _AUTO_YES:
+        log_warn("Cannot run interactive Wireless Debugging pairing in non-interactive (-y) mode.")
+        return
     log_step("Wireless Debugging Setup (Wi-Fi)")
     print("Make sure your computer and phone are connected to the SAME Wi-Fi network.")
     print("On your Android phone:")
@@ -292,11 +347,12 @@ def setup_wireless_debugging(adb_cmd):
     print("  [2] Connect to Already-Paired Device (IP address & Port)")
     print("  [3] Back to USB / Device Scan")
 
-    choice = safe_input("\nSelect option [1-3] (default 1): ", "1")
+    choice = safe_input("\nSelect option [1-3] (default 1): ", "1", auto_default=_AUTO_YES)
     if choice == "1":
         print("\nOn your phone, tap 'Pair device with pairing code'.")
         pair_addr = safe_input("Enter Pairing IP:Port shown in popup (e.g. 192.168.1.50:37123): ").replace(" ", "")
         pair_code = safe_input("Enter 6-digit Wi-Fi pairing code (e.g. 123456): ").replace(" ", "")
+        ip_hint = pair_addr.rsplit(":", 1)[0] if ":" in pair_addr else None
         if pair_addr and pair_code:
             log_info(f"Pairing with {pair_addr} ...")
             out, err, code = run_adb(adb_cmd, ["pair", pair_addr, pair_code], timeout=15)
@@ -307,8 +363,7 @@ def setup_wireless_debugging(adb_cmd):
             else:
                 log_warn("Pairing did not confirm success. Check IP:Port & code, and stay on the pairing popup until done.")
 
-        time.sleep(1)
-        mdns_ep = discover_mdns_wireless_endpoint(adb_cmd)
+        mdns_ep = discover_mdns_wireless_endpoint(adb_cmd, ip_hint=ip_hint)
         if mdns_ep:
             log_info(f"Auto-discovered Wireless Debugging endpoint via mDNS: {mdns_ep}")
             c_out, c_err, c_code = run_adb(adb_cmd, ["connect", mdns_ep], timeout=15)
@@ -317,20 +372,21 @@ def setup_wireless_debugging(adb_cmd):
             if c_code == 0 and "connected" in c_msg.lower():
                 return
 
-        ip_hint = pair_addr.rsplit(":", 1)[0] if ":" in pair_addr else "192.168.1.50"
+        display_ip = ip_hint or "192.168.1.50"
         print("\nLook at the main 'Wireless debugging' screen under 'IP address & Port'")
-        print(f"(Note: the Connection port is DIFFERENT from the pairing port — keep the IP {ip_hint}).")
-        conn_addr = safe_input(f"Enter Connection IP:Port (e.g. {ip_hint}:41567): ").replace(" ", "")
+        print(f"(Note: the Connection port is DIFFERENT from the pairing port — you can enter {display_ip}:PORT or just PORT).")
+        conn_addr = normalize_wireless_address(
+            safe_input(f"Enter Connection IP:Port (e.g. {display_ip}:41567): "),
+            ip_hint=ip_hint,
+        )
         if conn_addr:
-            if ":" not in conn_addr:
-                conn_addr = f"{conn_addr}:5555"
             out, err, _ = run_adb(adb_cmd, ["connect", conn_addr], timeout=15)
             print(f"  {out or err}")
     elif choice == "2":
-        conn_addr = safe_input("\nEnter Device IP:Port (e.g. 192.168.1.50:41567 or :5555): ").replace(" ", "")
+        conn_addr = normalize_wireless_address(
+            safe_input("\nEnter Device IP:Port (e.g. 192.168.1.50:41567): ")
+        )
         if conn_addr:
-            if ":" not in conn_addr:
-                conn_addr = f"{conn_addr}:5555"
             out, err, _ = run_adb(adb_cmd, ["connect", conn_addr], timeout=15)
             print(f"  {out or err}")
 
@@ -426,8 +482,10 @@ def select_device(adb_cmd, preferred_serial=None, wireless_target=None, explicit
                 sys.exit(0)
             continue
 
+        active_devices = [d for d in devices if d[1] == "device"]
         unauthorized = [d for d in devices if d[1] == "unauthorized"]
-        if unauthorized:
+        target_unauth = preferred_serial and any(d[0] == preferred_serial for d in unauthorized)
+        if unauthorized and (not active_devices or target_unauth):
             log_warn("Device detected but is UNAUTHORIZED.")
             print("Unlock your phone screen, check 'Always allow from this computer', and tap 'Allow'.")
             if _AUTO_YES:
@@ -436,7 +494,6 @@ def select_device(adb_cmd, preferred_serial=None, wireless_target=None, explicit
             safe_input("\nPress [Enter] after approving the prompt on your phone...")
             continue
 
-        active_devices = [d for d in devices if d[1] == "device"]
         if not active_devices:
             log_warn(f"Device found in state: {devices[0][1]}")
             if _AUTO_YES:
@@ -478,10 +535,31 @@ def get_device_prop(adb_cmd, serial, prop):
 
 
 def _owner_packages(dumpsys_out, header_regex):
-    """Returns the package names listed under every owner block matching header_regex."""
+    """Returns the package names listed strictly inside the indented owner block matching header_regex."""
     pkgs = []
-    for m in re.finditer(header_regex, dumpsys_out):
-        block = dumpsys_out[m.end():m.end() + 600]
+    lines = dumpsys_out.splitlines()
+    hdr_pat = re.compile(header_regex)
+    for i, line in enumerate(lines):
+        m = hdr_pat.search(line)
+        if not m:
+            continue
+        base_indent = len(line) - len(line.lstrip())
+        tail = line[m.end():].strip()
+        if tail.lower() == "null":
+            continue
+        block_lines = [tail] if tail else []
+        for sub in lines[i + 1:]:
+            stripped = sub.strip()
+            if not stripped:
+                break
+            sub_indent = len(sub) - len(sub.lstrip())
+            if sub_indent <= base_indent:
+                break
+            if stripped.lower() == "null":
+                block_lines = []
+                break
+            block_lines.append(stripped)
+        block = "\n".join(block_lines)
         pm = re.search(r"admin=ComponentInfo\{([^/\}]+)/", block) or re.search(r"package=([\w.]+)", block)
         if pm:
             pkgs.append(pm.group(1).strip())
@@ -533,7 +611,7 @@ def get_device_accounts(adb_cmd, serial):
             ):
                 in_accounts_block = False
                 continue
-            m = re.match(r"Account\s*\{\s*name=([^,\}]+),\s*type=([^,\}]+)\}", line_strip)
+            m = re.match(r"Account\s*\{\s*name=(.+?),\s*type=([^,\}]+)\}", line_strip)
             if m:
                 item = (m.group(1).strip(), m.group(2).strip())
                 if item not in seen:
@@ -699,7 +777,7 @@ def restore_backed_up_package(adb_cmd, serial, pkg, info):
     base = ["install"] if len(apk_list) == 1 else ["install-multiple"]
     base += ["-r", "-d"]
     attempts = []
-    if info.get("installer"):
+    if info.get("installer") and len(apk_list) == 1:
         attempts.append(base + ["-i", info["installer"]])
     attempts.append(base)
     out = err = ""
@@ -738,116 +816,145 @@ def restore_session(adb_cmd, serial, session):
 
 
 def locate_or_download_apk(custom_apk=None, no_download=False):
-    """Finds local APK or downloads the latest release APK from GitLab into ~/.coredpc/downloads."""
+    """Finds a local APK in working/repo folders, or fetches/verifies the latest release APK from GitLab."""
     if custom_apk:
         expanded = os.path.abspath(os.path.expanduser(custom_apk))
         if not os.path.isfile(expanded):
             log_error(f"Specified APK file not found: {custom_apk}")
             return None
-        if not is_valid_zip_or_apk(expanded, min_bytes=500_000):
-            log_error(f"Specified file is not a valid CoreDPC APK (too small or invalid archive): {expanded}")
+        if not is_valid_zip_or_apk(expanded, min_bytes=500_000, require_manifest=True):
+            log_error(f"Specified file is not a valid signed CoreDPC APK: {expanded}")
             return None
         return expanded
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(script_dir)
     downloads_dir = os.path.join(COREDPC_HOME, "downloads")
-    candidates = [
-        os.path.join(script_dir, "..", "CoreDPC-v9.0.17-release.apk"),
-        os.path.join(script_dir, "CoreDPC-v9.0.17-release.apk"),
-        "CoreDPC-v9.0.17-release.apk",
-        "CoreDPC-release.apk",
-        os.path.join(script_dir, "..", "TestDPC-Policy-Release.apk"),
+
+    # 1. Check explicit working directory and repo root first (never unsigned bazel-bin/testdpc.apk)
+    local_candidates = [
+        os.path.join(os.getcwd(), "TestDPC-Policy-Release.apk"),
         os.path.join(script_dir, "TestDPC-Policy-Release.apk"),
-        "TestDPC-Policy-Release.apk",
-        os.path.join(downloads_dir, "TestDPC-Policy-Release.apk"),
-        os.path.join(downloads_dir, "CoreDPC-latest-release.apk"),
-        os.path.join(script_dir, "..", "bazel-bin", "testdpc.apk"),
+        os.path.join(project_root, "TestDPC-Policy-Release.apk"),
+        os.path.join(os.getcwd(), "CoreDPC-release.apk"),
+        os.path.join(script_dir, "CoreDPC-release.apk"),
+        os.path.join(project_root, "CoreDPC-release.apk"),
     ]
-    for folder in [os.getcwd(), script_dir, os.path.dirname(script_dir), downloads_dir]:
+    for folder in (os.getcwd(), script_dir, project_root):
         try:
             for fname in sorted(os.listdir(folder), reverse=True):
                 low = fname.lower()
                 if (low.startswith("coredpc") or low.startswith("testdpc")) and low.endswith(".apk"):
-                    candidates.insert(0, os.path.join(folder, fname))
+                    local_candidates.append(os.path.join(folder, fname))
         except Exception:
             pass
 
     seen_paths = set()
-    for c in candidates:
+    for c in local_candidates:
         norm = os.path.abspath(os.path.normpath(c))
-        if norm in seen_paths:
+        if norm in seen_paths or "bazel-bin" in norm:
             continue
         seen_paths.add(norm)
-        if is_valid_zip_or_apk(norm, min_bytes=500_000):
+        if is_valid_zip_or_apk(norm, min_bytes=500_000, require_manifest=True):
             return norm
+
+    # 2. Check GitLab Releases for the latest version (reusing version-tagged cache in ~/.coredpc/downloads if already current)
+    if not no_download:
+        log_info(f"Checking latest release on gitlab.com/{GITLAB_REPO} ...")
+        apk_url = None
+        rel_tag = None
+        apk_name = "TestDPC-Policy-Release.apk"
+        try:
+            encoded_repo = urllib.parse.quote(GITLAB_REPO, safe="")
+            api_url = f"https://gitlab.com/api/v4/projects/{encoded_repo}/releases?per_page=5"
+            req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                releases = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(releases, list):
+                releases = [releases] if isinstance(releases, dict) else []
+            for rel in releases:
+                tag_candidate = (rel.get("tag_name") or "").strip()
+                links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
+                for link in links:
+                    candidate = link.get("direct_asset_url") or link.get("url") or ""
+                    name = link.get("name") or ""
+                    if name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", candidate, re.IGNORECASE):
+                        apk_url = candidate
+                        rel_tag = tag_candidate
+                        apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (name if name.lower().endswith(".apk") else apk_name)
+                        break
+                if not apk_url and rel.get("description"):
+                    m = re.search(r'((?:https?://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
+                    if m:
+                        found = m.group(1)
+                        apk_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
+                        rel_tag = tag_candidate
+                        apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (os.path.basename(apk_url.split("?")[0]) or apk_name)
+                if apk_url:
+                    break
+        except Exception as e:
+            log_warn(f"Could not query GitLab releases API: {e}")
+
+        if rel_tag:
+            cached_tagged = os.path.join(downloads_dir, f"CoreDPC-{rel_tag}-release.apk")
+            if is_valid_zip_or_apk(cached_tagged, min_bytes=500_000, require_manifest=True):
+                log_success(f"Using cached latest release APK ({rel_tag}): {cached_tagged}")
+                return os.path.abspath(cached_tagged)
+
+        urls_to_try = []
+        if apk_url:
+            urls_to_try.append((apk_url, apk_name))
+        urls_to_try.append(
+            (
+                f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
+                apk_name if rel_tag else "TestDPC-Policy-Release.apk",
+            )
+        )
+
+        for url, raw_name in urls_to_try:
+            safe_name = os.path.basename(raw_name) or "TestDPC-Policy-Release.apk"
+            dest = os.path.join(downloads_dir, safe_name)
+            try:
+                log_info(f"Downloading {safe_name} from {url} ...")
+                download_file_with_ua(url, dest, timeout=180, retries=3)
+                if is_valid_zip_or_apk(dest, min_bytes=500_000, require_manifest=True):
+                    latest_alias = os.path.join(downloads_dir, "TestDPC-Policy-Release.apk")
+                    if os.path.abspath(dest) != os.path.abspath(latest_alias):
+                        try:
+                            shutil.copy2(dest, latest_alias)
+                        except Exception:
+                            pass
+                    log_success(f"Downloaded {safe_name} -> {dest}")
+                    return os.path.abspath(dest)
+                log_warn(f"Downloaded file from {url} is not a valid APK; discarding.")
+                try:
+                    os.remove(dest)
+                except Exception:
+                    pass
+            except Exception as e:
+                log_warn(f"Download attempt failed ({url}): {e}")
+
+    # 3. Offline / fallback to any valid cached APK in ~/.coredpc/downloads
+    if os.path.isdir(downloads_dir):
+        cached_candidates = []
+        try:
+            for fname in sorted(os.listdir(downloads_dir), reverse=True):
+                if fname.lower().endswith(".apk"):
+                    cached_candidates.append(os.path.join(downloads_dir, fname))
+        except Exception:
+            pass
+        for c in cached_candidates:
+            if is_valid_zip_or_apk(c, min_bytes=500_000, require_manifest=True):
+                log_info(f"Using cached APK from downloads folder: {c}")
+                return os.path.abspath(c)
 
     if no_download:
         log_warn("Local APK not found and --no-download specified.")
-        return None
-
-    # Not found locally -> Download from GitLab Releases into ~/.coredpc/downloads
-    log_info(f"Local APK not found. Fetching latest release from gitlab.com/{GITLAB_REPO} ...")
-    apk_url = None
-    apk_name = "CoreDPC-latest-release.apk"
-    try:
-        encoded_repo = urllib.parse.quote(GITLAB_REPO, safe="")
-        api_url = f"https://gitlab.com/api/v4/projects/{encoded_repo}/releases?per_page=5"
-        req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            releases = json.loads(resp.read().decode("utf-8"))
-        if not isinstance(releases, list):
-            releases = [releases] if isinstance(releases, dict) else []
-        for rel in releases:
-            links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
-            for link in links:
-                candidate = link.get("direct_asset_url") or link.get("url") or ""
-                name = link.get("name") or ""
-                if name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", candidate, re.IGNORECASE):
-                    apk_url = candidate
-                    apk_name = name if name.lower().endswith(".apk") else os.path.basename(candidate.split("?")[0]) or apk_name
-                    break
-            if not apk_url and rel.get("description"):
-                m = re.search(r'((?:https?://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
-                if m:
-                    found = m.group(1)
-                    apk_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
-                    apk_name = os.path.basename(apk_url.split("?")[0]) or apk_name
-            if apk_url:
-                break
-    except Exception as e:
-        log_warn(f"Could not query GitLab releases API: {e}")
-
-    urls_to_try = []
-    if apk_url:
-        urls_to_try.append((apk_url, apk_name))
-    urls_to_try.append(
-        (
-            f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
-            "TestDPC-Policy-Release.apk",
+    else:
+        log_warn(
+            "No published release APK could be downloaded automatically. "
+            "Pass --apk /path/to/TestDPC-Policy-Release.apk or build locally with ./scripts/build_release_apk.sh."
         )
-    )
-
-    for url, raw_name in urls_to_try:
-        safe_name = os.path.basename(raw_name) or "CoreDPC-latest-release.apk"
-        dest = os.path.join(downloads_dir, safe_name)
-        try:
-            log_info(f"Downloading {safe_name} from {url} ...")
-            download_file_with_ua(url, dest, timeout=60)
-            if is_valid_zip_or_apk(dest, min_bytes=500_000):
-                log_success(f"Downloaded {safe_name} -> {dest}")
-                return os.path.abspath(dest)
-            log_warn(f"Downloaded file from {url} is not a valid APK; discarding.")
-            try:
-                os.remove(dest)
-            except Exception:
-                pass
-        except Exception as e:
-            log_warn(f"Download attempt failed ({url}): {e}")
-
-    log_warn(
-        "No published release APK could be downloaded automatically. "
-        "Pass --apk /path/to/TestDPC-Policy-Release.apk or build locally with ./scripts/build_release_apk.sh."
-    )
     return None
 
 
@@ -871,8 +978,17 @@ def offer_secondary_user_removal(adb_cmd, serial):
             log_success(f"Removed User ID {uid} ({uname}).")
             removed = True
         else:
-            log_warn(f"Could not remove User ID {uid}: {out} {err}")
-    if not removed:
+            log_warn(f"Could not remove User ID {uid} ({uname}) via ADB: {out} {err}")
+            if uid in (95, 96):
+                print("  -> Samsung Dual Messenger: Open Settings -> Advanced features -> Dual Messenger -> Turn off / Uninstall.")
+            elif uid in (150, 151, 160):
+                print("  -> Samsung Secure Folder: Open Secure Folder -> Menu (⋮) -> Settings -> More settings -> Uninstall.")
+    if removed:
+        for _ in range(6):
+            time.sleep(1)
+            if not get_secondary_users(adb_cmd, serial):
+                break
+    else:
         print(
             "  Tip: Secondary profiles may come from Samsung Secure Folder / Dual Messenger,\n"
             "       Xiaomi Second Space, or Android 15 Private Space. Remove those in Settings and retry."
@@ -932,16 +1048,20 @@ def handle_blocking_accounts(adb_cmd, serial, session_holder):
             return "retry"
         return "skip"
 
+    if _AUTO_YES:
+        log_warn("Blocking accounts detected in non-interactive (-y) mode; skipping automatic app removal.")
+        return "skip"
+
     print("\nOptions:")
-    print("  [1] Open 'Accounts' settings screen on your phone now")
+    print("  [1] Open 'Accounts' settings screen on your phone now (recommended for Google/System/2FA/Messenger apps)")
     if removable:
-        rec = " (recommended)" if not manual else ""
-        print(f"  [2] Temporarily uninstall the apps above{rec} (APKs backed up, app DATA KEPT on the phone),")
+        rec = " (recommended for simple apps)" if not manual else ""
+        print(f"  [2] Temporarily uninstall the user apps above{rec} (APKs backed up, app files kept via `pm uninstall -k`),")
         print("      then retry Device Owner and automatically reinstall them afterwards")
     print("  [R] Retry Device Owner now")
     print("  [S] Skip Device Owner (continue with partial setup)")
-    default_opt = "2" if (removable and not manual) else ("s" if _AUTO_YES else "1")
-    c = safe_input(f"\nSelect (default {default_opt.upper() if default_opt == 's' else default_opt}): ", default_opt, auto_default=_AUTO_YES).lower()
+    default_opt = "1"
+    c = safe_input(f"\nSelect (default {default_opt}): ", default_opt).lower()
 
     if c == "1":
         run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
@@ -950,8 +1070,10 @@ def handle_blocking_accounts(adb_cmd, serial, session_holder):
     if c == "2" and removable:
         print(f"\nThis will temporarily uninstall: {', '.join(sorted(removable))}")
         print("  - APKs are backed up to your computer first (nothing is uninstalled if a backup fails).")
-        print("  - Uninstall uses 'keep data', so chats/settings stay on the phone and return on reinstall.")
-        print("  - You will need to sign back in to these apps afterwards.")
+        print("  - Uses `pm uninstall -k` to keep `/data/user/0/<pkg>` files, BUT note that Android resets")
+        print("    hardware Keystore encryption keys on uninstall (so apps like Signal, WhatsApp, or 2FA")
+        print("    authenticators may require restoring from backup / re-signing in; removing accounts in")
+        print("    Settings -> Accounts is safer for those apps, and Android 14+ may reject `-k` on some apps).")
         print(f"  - If anything goes wrong, re-run this installer to restore them (backups: {BACKUP_ROOT}).")
         if not confirm("Proceed?"):
             return "retry"
@@ -1001,19 +1123,14 @@ def provision_device_owner(adb_cmd, serial, session_holder, allow_profile_owner=
             print("  - Xiaomi/Redmi/Poco: Enable Developer Options -> 'USB debugging (Security settings)'")
             print("                       and turn OFF 'Turn on system optimization' (MIUI optimization).")
             print("  - Oppo/OnePlus/Realme: Enable Developer Options -> 'Disable permission monitoring'.")
+            print("  - Vivo/iQOO: Enable Developer Options -> 'USB debugging (security settings)'.")
             if not _AUTO_YES:
                 print("\nOptions:")
                 print("  [R] Retry Device Owner after toggling the setting")
-                print("  [P] Attempt Profile Owner (User 0) fallback")
                 print("  [S] Skip (continue with partial setup)")
                 c = safe_input("\nSelect (default R): ", "r").lower()
                 if c == "r":
                     continue
-                if c != "p":
-                    return False
-                allow_profile_owner = True
-                break
-            if not allow_profile_owner:
                 return False
             break
 
@@ -1021,14 +1138,19 @@ def provision_device_owner(adb_cmd, serial, session_holder, allow_profile_owner=
     else:
         log_error("Giving up on Device Owner after repeated attempts.")
 
-    if allow_profile_owner or (not _AUTO_YES and confirm("Attempt Profile Owner on Primary User (User 0) fallback?")):
+    # Rare fallback: only attempt Profile Owner when explicitly requested via --profile-owner
+    # (e.g. secondary managed work profile or Headless System User Mode devices).
+    if allow_profile_owner:
+        cur_user, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "am", "get-current-user"])
+        target_user = cur_user.strip() if cur_user.strip().isdigit() else "0"
+        log_info(f"Attempting rare Profile Owner fallback on User {target_user} (--profile-owner)...")
         po_out, po_err, po_code = run_adb(
-            adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT]
+            adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", target_user, RECEIVER_COMPONENT]
         )
         if po_code == 0 and "Success" in po_out:
-            log_success("PROFILE OWNER (USER 0) PROVISIONED!")
+            log_success(f"PROFILE OWNER (USER {target_user}) PROVISIONED!")
         else:
-            log_error(f"Profile Owner failed: {po_out or po_err}")
+            log_error(f"Profile Owner failed (note: standard Android phones disallow Profile Owner on User 0): {po_out or po_err}")
     return False
 
 
@@ -1137,8 +1259,7 @@ def main():
     if warranty_bit:
         knox_tripped = warranty_bit in ("1", "0x1")
         if knox_tripped:
-            log_warn(f"Samsung Knox Warranty Bit is TRIPPED ({warranty_bit}).")
-            log_info("If Device Owner is blocked by firmware, Profile Owner (User 0) fallback is available.")
+            log_info(f"Samsung Knox Warranty Bit: {warranty_bit} (Tripped — standard Android Device Owner still works normally).")
         else:
             log_success(f"Samsung Knox Warranty Bit: {warranty_bit} (Intact)")
 
@@ -1161,7 +1282,7 @@ def main():
             sys.exit(1)
         custom_apk = safe_input("Enter path to CoreDPC APK file: ").strip().strip('"').strip("'")
         expanded = os.path.abspath(os.path.expanduser(custom_apk)) if custom_apk else ""
-        if expanded and is_valid_zip_or_apk(expanded, min_bytes=500_000):
+        if expanded and is_valid_zip_or_apk(expanded, min_bytes=500_000, require_manifest=True):
             apk_path = expanded
         else:
             log_error(f"Valid CoreDPC APK not found at: {custom_apk or '(empty)'}")

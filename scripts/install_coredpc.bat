@@ -10,37 +10,63 @@ set "GITLAB_REPO=blockerguy/coredpc"
 set "SCRIPT_DIR=%~dp0"
 set "COREDPC_HOME=%USERPROFILE%\.coredpc"
 set "NO_PAUSE=0"
+set "ALLOW_PO=0"
 
-for %%A in (%*) do (
-    if /I "%%~A"=="--no-pause" set "NO_PAUSE=1"
-    if /I "%%~A"=="-y" set "NO_PAUSE=1"
-    if /I "%%~A"=="--yes" set "NO_PAUSE=1"
+if not "%~1"=="" (
+    for %%A in (%*) do (
+        if /I "%%~A"=="--no-pause" set "NO_PAUSE=1"
+        if /I "%%~A"=="-y" set "NO_PAUSE=1"
+        if /I "%%~A"=="--yes" set "NO_PAUSE=1"
+        if /I "%%~A"=="--profile-owner" set "ALLOW_PO=1"
+    )
 )
 
-:: If Python 3.7+ is available (ignoring Microsoft Store stub), prefer the full Python installer.
-set "PY_CMD="
-py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "PY_CMD=py -3"
-if not defined PY_CMD python -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "PY_CMD=python"
-if not defined PY_CMD python3 -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "PY_CMD=python3"
+:: If Python 3.7+ is available (ignoring Microsoft Store WindowsApps stub), prefer the full Python installer.
+set "USE_PY_LAUNCHER=0"
+set "PY_EXE="
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "USE_PY_LAUNCHER=1"
+if "%USE_PY_LAUNCHER%"=="0" (
+    for /f "delims=" %%P in ('where python 2^>nul') do (
+        if not defined PY_EXE (
+            echo "%%~P" | findstr /I "\\Microsoft\\WindowsApps\\" >nul || (
+                "%%~P" -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "PY_EXE=%%~P"
+            )
+        )
+    )
+)
+if "%USE_PY_LAUNCHER%"=="0" if not defined PY_EXE (
+    for /f "delims=" %%P in ('where python3 2^>nul') do (
+        if not defined PY_EXE (
+            echo "%%~P" | findstr /I "\\Microsoft\\WindowsApps\\" >nul || (
+                "%%~P" -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" >nul 2>&1 && set "PY_EXE=%%~P"
+            )
+        )
+    )
+)
 
-if not defined PY_CMD goto :skip_python
+if "%USE_PY_LAUNCHER%"=="0" if not defined PY_EXE goto :skip_python
 
 if exist "%SCRIPT_DIR%install_coredpc.py" (
-    %PY_CMD% "%SCRIPT_DIR%install_coredpc.py" %*
+    if "%USE_PY_LAUNCHER%"=="1" (
+        py -3 "%SCRIPT_DIR%install_coredpc.py" %*
+    ) else (
+        "!PY_EXE!" "%SCRIPT_DIR%install_coredpc.py" %*
+    )
     set "EXIT_RC=!ERRORLEVEL!"
     goto :done_exit
 )
 
 if not exist "%COREDPC_HOME%" mkdir "%COREDPC_HOME%" >nul 2>&1
 set "CACHED_PY=%COREDPC_HOME%\install_coredpc.py"
-if exist "!CACHED_PY!" goto :run_cached_py
-
 set "PY_RAW_URL=https://gitlab.com/%GITLAB_REPO%/-/raw/main/scripts/install_coredpc.py"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try { $c=Invoke-RestMethod -Uri $env:PY_RAW_URL -UseBasicParsing -TimeoutSec 20; if($c -is [string] -and $c.Contains('def provision_device_owner')){ [IO.File]::WriteAllText($env:CACHED_PY, $c) } } catch {}" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try { $c=Invoke-RestMethod -Uri $env:PY_RAW_URL -UseBasicParsing -TimeoutSec 20; if($c -is [string] -and $c.Contains('def provision_device_owner')){ [IO.File]::WriteAllText($env:CACHED_PY, $c) } } catch {}" >nul 2>&1
 
-:run_cached_py
 if exist "!CACHED_PY!" (
-    %PY_CMD% "!CACHED_PY!" %*
+    if "%USE_PY_LAUNCHER%"=="1" (
+        py -3 "!CACHED_PY!" %*
+    ) else (
+        "!PY_EXE!" "!CACHED_PY!" %*
+    )
     set "EXIT_RC=!ERRORLEVEL!"
     goto :done_exit
 )
@@ -56,6 +82,8 @@ echo.
 set "ADB_BIN="
 where adb >nul 2>nul
 if %ERRORLEVEL% EQU 0 set "ADB_BIN=adb"
+if not defined ADB_BIN if defined ANDROID_HOME if exist "%ANDROID_HOME%\platform-tools\adb.exe" set "ADB_BIN=%ANDROID_HOME%\platform-tools\adb.exe"
+if not defined ADB_BIN if defined ANDROID_SDK_ROOT if exist "%ANDROID_SDK_ROOT%\platform-tools\adb.exe" set "ADB_BIN=%ANDROID_SDK_ROOT%\platform-tools\adb.exe"
 if not defined ADB_BIN if exist "%COREDPC_HOME%\platform-tools\platform-tools\adb.exe" set "ADB_BIN=%COREDPC_HOME%\platform-tools\platform-tools\adb.exe"
 if not defined ADB_BIN if exist "%SCRIPT_DIR%.platform-tools\platform-tools\adb.exe" set "ADB_BIN=%SCRIPT_DIR%.platform-tools\platform-tools\adb.exe"
 if not defined ADB_BIN if exist "%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe" set "ADB_BIN=%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"
@@ -69,7 +97,7 @@ set "PT_BASE=%COREDPC_HOME%\platform-tools"
 set "PT_ZIP=%PT_BASE%\pt.zip"
 set "PT_URL=https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
 if not exist "%PT_BASE%" mkdir "%PT_BASE%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri $env:PT_URL -OutFile $env:PT_ZIP -UseBasicParsing; $f=[IO.File]::OpenRead($env:PT_ZIP); $b=New-Object byte[] 4; [void]$f.Read($b,0,4); $f.Close(); if($b[0]-ne 80 -or $b[1]-ne 75 -or $b[2]-ne 3 -or $b[3]-ne 4){ throw 'Invalid zip' }; Expand-Archive -Path $env:PT_ZIP -DestinationPath $env:PT_BASE -Force; Remove-Item $env:PT_ZIP -Force"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try { Invoke-WebRequest -Uri $env:PT_URL -OutFile $env:PT_ZIP -UseBasicParsing -TimeoutSec 180; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::OpenRead($env:PT_ZIP); $z.Dispose(); Expand-Archive -Path $env:PT_ZIP -DestinationPath $env:PT_BASE -Force } finally { Remove-Item $env:PT_ZIP -Force -ErrorAction SilentlyContinue }"
 if exist "%PT_BASE%\platform-tools\adb.exe" (
     set "ADB_BIN=%PT_BASE%\platform-tools\adb.exe"
     goto :adb_ready
@@ -111,6 +139,7 @@ set /p PAIR_ADDR="Enter Pairing IP:Port (e.g. 192.168.1.50:37123): "
 set /p PAIR_CODE="Enter 6-Digit Pairing Code: "
 if defined PAIR_ADDR if defined PAIR_CODE (
     "%ADB_BIN%" pair !PAIR_ADDR! !PAIR_CODE!
+    timeout /t 2 /nobreak >nul 2>nul
 )
 set "MDNS_EP="
 for /f "tokens=1,2,3" %%A in ('""%ADB_BIN%" mdns services 2^>nul"') do (
@@ -183,16 +212,13 @@ set "ANDROID_SERIAL=%SELECTED_SERIAL%"
 :device_ready
 echo [OK] Device connected: %ANDROID_SERIAL%
 
-:: 2. Locate or download CoreDPC APK
+:: 2. Locate local APK or download latest CoreDPC release from GitLab
 if not exist "%COREDPC_HOME%\downloads" mkdir "%COREDPC_HOME%\downloads" >nul 2>&1
 set "APK_PATH="
 for %%F in (
-    "%SCRIPT_DIR%CoreDPC-v9.0.17-release.apk"
     "%SCRIPT_DIR%TestDPC-Policy-Release.apk"
     "%SCRIPT_DIR%..\TestDPC-Policy-Release.apk"
-    "%SCRIPT_DIR%..\bazel-bin\testdpc.apk"
-    "%COREDPC_HOME%\downloads\TestDPC-Policy-Release.apk"
-    "%COREDPC_HOME%\downloads\CoreDPC-release.apk"
+    "%SCRIPT_DIR%CoreDPC-release.apk"
 ) do (
     if not defined APK_PATH if exist "%%~fF" (
         set "CANDIDATE_APK=%%~fF"
@@ -203,12 +229,16 @@ for %%F in (
 
 if defined APK_PATH goto :apk_ready
 
-echo [INFO] Downloading latest CoreDPC release APK from GitLab...
+echo [INFO] Checking latest CoreDPC release APK on GitLab...
 set "DL_APK=%COREDPC_HOME%\downloads\TestDPC-Policy-Release.apk"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $repo=$env:GITLAB_REPO; $enc=[uri]::EscapeDataString($repo); $url=$null; try { $rels=Invoke-RestMethod -Uri ('https://gitlab.com/api/v4/projects/'+$enc+'/releases?per_page=5') -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -UseBasicParsing -TimeoutSec 20; foreach($r in $rels){ foreach($l in $r.assets.links){ $u=if($l.direct_asset_url){$l.direct_asset_url}else{$l.url}; if($u -and $u -match '\.apk($|\?)'){ $url=$u; break } } if(-not $url -and $r.description -match '((?:https?://[^\s\)\""''<>]+|/uploads/[^\s\)\""''<>]+)\.apk)'){ $m=$matches[1]; $url=if($m.StartsWith('/')){'https://gitlab.com/'+$repo+$m}else{$m} }; if($url){break} } } catch {}; $urls=@(); if($url){$urls+=$url}; $urls+=('https://gitlab.com/'+$repo+'/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk'); foreach($tryUrl in $urls){ try { $part=$env:DL_APK+'.part'; Invoke-WebRequest -Uri $tryUrl -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -OutFile $part -UseBasicParsing -TimeoutSec 60; $fi=Get-Item $part; $f=[IO.File]::OpenRead($part); $b=New-Object byte[] 4; [void]$f.Read($b,0,4); $f.Close(); if($fi.Length -ge 500000 -and $b[0]-eq 80 -and $b[1]-eq 75 -and $b[2]-eq 3 -and $b[3]-eq 4){ Move-Item $part $env:DL_APK -Force; break } else { Remove-Item $part -Force -ErrorAction SilentlyContinue } } catch { Remove-Item ($env:DL_APK+'.part') -Force -ErrorAction SilentlyContinue } }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Add-Type -AssemblyName System.IO.Compression.FileSystem; $repo=$env:GITLAB_REPO; $enc=[uri]::EscapeDataString($repo); $url=$null; $tag=$null; try { $rels=Invoke-RestMethod -Uri ('https://gitlab.com/api/v4/projects/'+$enc+'/releases?per_page=5') -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -UseBasicParsing -TimeoutSec 20; foreach($r in $rels){ foreach($l in $r.assets.links){ $u=if($l.direct_asset_url){$l.direct_asset_url}else{$l.url}; if($u -and $u -match '\.apk($|\?)'){ $url=$u; $tag=$r.tag_name; break } } if(-not $url -and $r.description -match '((?:https?://[^\s\)\""''<>]+|/uploads/[^\s\)\""''<>]+)\.apk)'){ $m=$matches[1]; $url=if($m.StartsWith('/')){'https://gitlab.com/'+$repo+$m}else{$m}; $tag=$r.tag_name }; if($url){break} } } catch {}; $dlDir=Split-Path $env:DL_APK -Parent; if($tag){ $tagged=Join-Path $dlDir ('CoreDPC-'+$tag+'-release.apk'); if(Test-Path $tagged){ try { $z=[IO.Compression.ZipFile]::OpenRead($tagged); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Copy-Item $tagged $env:DL_APK -Force; exit 0 } } catch {} } }; $urls=@(); if($url){$urls+=$url}; $urls+=('https://gitlab.com/'+$repo+'/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk'); foreach($tryUrl in $urls){ try { $part=$env:DL_APK+'.part'; Invoke-WebRequest -Uri $tryUrl -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -OutFile $part -UseBasicParsing -TimeoutSec 180; $fi=Get-Item $part; if($fi.Length -ge 500000){ $z=[IO.Compression.ZipFile]::OpenRead($part); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Move-Item $part $env:DL_APK -Force; if($tag){ Copy-Item $env:DL_APK (Join-Path $dlDir ('CoreDPC-'+$tag+'-release.apk')) -Force }; break } }; Remove-Item $part -Force -ErrorAction SilentlyContinue } catch { Remove-Item ($env:DL_APK+'.part') -Force -ErrorAction SilentlyContinue } }"
 if exist "%DL_APK%" (
     call :validate_apk "%DL_APK%"
     if "!APK_VALID!"=="1" set "APK_PATH=%DL_APK%"
+)
+if not defined APK_PATH if exist "%COREDPC_HOME%\downloads\CoreDPC-release.apk" (
+    call :validate_apk "%COREDPC_HOME%\downloads\CoreDPC-release.apk"
+    if "!APK_VALID!"=="1" set "APK_PATH=%COREDPC_HOME%\downloads\CoreDPC-release.apk"
 )
 
 :ask_apk_loop
@@ -270,29 +300,34 @@ set "DO_OK=0"
 set "PO_OK=0"
 
 :do_loop
-"%ADB_BIN%" shell dpm set-device-owner %RECEIVER_COMPONENT%
-if !ERRORLEVEL! EQU 0 (
+set "DO_SUCCESS=0"
+for /f "delims=" %%O in ('""%ADB_BIN%" shell dpm set-device-owner %RECEIVER_COMPONENT% 2^>^&1"') do (
+    echo %%O
+    echo "%%O" | findstr /I "Success" >nul && set "DO_SUCCESS=1"
+)
+if "!DO_SUCCESS!"=="1" (
     set "DO_OK=1"
     goto :after_do
 )
 echo.
 echo [WARN] Device Owner returned an error. Ensure all accounts in Settings -^> Accounts
-echo        and any secondary users ^(Dual Messenger / Secure Folder^) are temporarily removed.
+echo        and any secondary users ^(Dual Messenger / Secure Folder / Work Profile^) are temporarily removed.
 echo   [1] Open Accounts settings on phone ^& Retry
 echo   [2] Retry Device Owner now
-echo   [3] Try Profile Owner ^(User 0^) fallback
 echo   [S] Skip ^(continue with partial setup^)
 set "DO_CHOICE="
-set /p DO_CHOICE="Select [1/2/3/S] (default S): "
+set /p DO_CHOICE="Select [1/2/S] (default S): "
 if "%DO_CHOICE%"=="1" (
     "%ADB_BIN%" shell am start -a android.settings.SYNC_SETTINGS >nul 2>nul
     set /p _="Remove accounts on your phone, then press [Enter] to retry..."
     goto :do_loop
 )
 if "%DO_CHOICE%"=="2" goto :do_loop
-if "%DO_CHOICE%"=="3" (
-    "%ADB_BIN%" shell dpm set-profile-owner --user 0 %RECEIVER_COMPONENT%
-    if !ERRORLEVEL! EQU 0 set "PO_OK=1"
+if "%ALLOW_PO%"=="1" (
+    for /f "delims=" %%O in ('""%ADB_BIN%" shell dpm set-profile-owner --user 0 %RECEIVER_COMPONENT% 2^>^&1"') do (
+        echo %%O
+        echo "%%O" | findstr /I "Success" >nul && set "PO_OK=1"
+    )
 )
 
 :after_do
@@ -306,7 +341,8 @@ echo ==^> Granting system and anti-tamper permissions...
 
 :: Append our service instead of overwriting the user's other enabled accessibility services
 set "CUR_A11Y="
-for /f "delims=" %%A in ('""%ADB_BIN%" shell settings get secure enabled_accessibility_services"') do set "CUR_A11Y=%%A"
+for /f "tokens=1 delims= " %%A in ('""%ADB_BIN%" shell settings get secure enabled_accessibility_services"') do set "CUR_A11Y=%%A"
+for /f "delims=" %%R in ("!CUR_A11Y!") do set "CUR_A11Y=%%R"
 set "NEW_A11Y=!CUR_A11Y!"
 if "!CUR_A11Y!"=="" (
     set "NEW_A11Y=%A11Y_SERVICE%"
@@ -319,7 +355,7 @@ if "!CUR_A11Y!"=="" (
 "%ADB_BIN%" shell settings put secure accessibility_enabled 1
 
 echo ==^> Launching CoreDPC...
-"%ADB_BIN%" shell am start -n %ACTIVITY_COMPONENT%
+"%ADB_BIN%" shell am start -n %ACTIVITY_COMPONENT% >nul 2>nul
 
 echo.
 echo ====================================================================
@@ -337,7 +373,7 @@ goto :done_exit
 :validate_apk
 set "APK_VALID=0"
 set "CHK_FILE=%~1"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $fi=Get-Item -LiteralPath $env:CHK_FILE; if($fi.Length -lt 500000){ exit 1 }; $f=[IO.File]::OpenRead($fi.FullName); $b=New-Object byte[] 4; [void]$f.Read($b,0,4); $f.Close(); if($b[0]-eq 80 -and $b[1]-eq 75 -and $b[2]-eq 3 -and $b[3]-eq 4){ exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Add-Type -AssemblyName System.IO.Compression.FileSystem; $fi=Get-Item -LiteralPath $env:CHK_FILE; if($fi.Length -lt 500000){ exit 1 }; $z=[IO.Compression.ZipFile]::OpenRead($fi.FullName); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ exit 0 } else { exit 1 } } catch { exit 1 }" >nul 2>&1
 if %ERRORLEVEL% EQU 0 set "APK_VALID=1"
 goto :eof
 

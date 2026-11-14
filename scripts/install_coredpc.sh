@@ -2,6 +2,15 @@
 # CoreDPC Automated Installer & Provisioning Script (macOS & Linux)
 # Supports both USB Debugging and Wireless Debugging (Android 11+ Pairing Code / IP:Port).
 
+if [ -z "${BASH_VERSION:-}" ]; then
+  if command -v bash >/dev/null 2>&1 && [ -f "$0" ]; then
+    exec bash "$0" "$@"
+  else
+    echo "[ERROR] Please run this installer with bash (e.g. bash install_coredpc.sh)." >&2
+    exit 1
+  fi
+fi
+
 set -e
 
 PACKAGE_NAME="com.afwsamples.testdpc"
@@ -11,19 +20,44 @@ A11Y_SERVICE="com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.S
 GITLAB_REPO="blockerguy/coredpc"
 A11Y_SHORT="com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService"
 COREDPC_HOME="${HOME:-/tmp}/.coredpc"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+ALLOW_PO=0
+for arg in "$@"; do
+  [ "$arg" = "--profile-owner" ] && ALLOW_PO=1
+done
 
-# If python3 is available, prefer the full interactive Python installer (handles split-APK app
+has_working_python3() {
+  local py_bin
+  py_bin="$(command -v python3 2>/dev/null || true)"
+  [ -n "$py_bin" ] || return 1
+  if [ "$(uname -s)" = "Darwin" ] && [ "$py_bin" = "/usr/bin/python3" ]; then
+    # Avoid triggering macOS GUI popup to install Xcode Command Line Tools
+    xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+  python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)" >/dev/null 2>&1
+}
+
+run_python_installer() {
+  local script_path="$1"
+  shift
+  if [ ! -t 0 ] && [ -r /dev/tty ]; then
+    exec python3 "$script_path" "$@" </dev/tty
+  else
+    exec python3 "$script_path" "$@"
+  fi
+}
+
+# If a working python3 is available, prefer the full interactive Python installer (handles split-APK
 # account backup/restore, mDNS wireless pairing, OEM diagnostics, and crash recovery).
-if command -v python3 >/dev/null 2>&1; then
+if has_working_python3; then
   if [ -f "$SCRIPT_DIR/install_coredpc.py" ]; then
-    exec python3 "$SCRIPT_DIR/install_coredpc.py" "$@"
+    run_python_installer "$SCRIPT_DIR/install_coredpc.py" "$@"
   fi
   CACHED_PY="$COREDPC_HOME/install_coredpc.py"
-  if [ ! -f "$CACHED_PY" ] && command -v curl >/dev/null 2>&1; then
+  if command -v curl >/dev/null 2>&1; then
     mkdir -p "$COREDPC_HOME"
     TMP_PY="$CACHED_PY.tmp"
-    if curl -fsSL --connect-timeout 8 --max-time 25 -A "CoreDPC-Installer/1.0" \
+    if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 6 --max-time 20 -A "CoreDPC-Installer/1.0" \
         "https://gitlab.com/$GITLAB_REPO/-/raw/main/scripts/install_coredpc.py" -o "$TMP_PY" 2>/dev/null; then
       if head -n1 "$TMP_PY" | grep -q "^#!.*python3" && grep -q "def provision_device_owner" "$TMP_PY"; then
         mv "$TMP_PY" "$CACHED_PY"
@@ -35,9 +69,20 @@ if command -v python3 >/dev/null 2>&1; then
     fi
   fi
   if [ -f "$CACHED_PY" ]; then
-    exec python3 "$CACHED_PY" "$@"
+    run_python_installer "$CACHED_PY" "$@"
   fi
 fi
+
+prompt_read() {
+  local prompt_msg="$1" var_name="$2"
+  if [ -t 0 ]; then
+    read -r -p "$prompt_msg" "$var_name" || true
+  elif [ -r /dev/tty ]; then
+    read -r -p "$prompt_msg" "$var_name" </dev/tty || true
+  else
+    printf -v "$var_name" '%s' ""
+  fi
+}
 
 is_zip_or_apk() {
   local f="$1" min_bytes="${2:-100000}" sz magic
@@ -45,7 +90,11 @@ is_zip_or_apk() {
   sz="$(wc -c < "$f" 2>/dev/null | tr -d '[:space:]')"
   [ -n "$sz" ] && [ "$sz" -ge "$min_bytes" ] 2>/dev/null || return 1
   magic="$(od -An -tx1 -N4 "$f" 2>/dev/null | tr -d '[:space:]')"
-  [ "$magic" = "504b0304" ]
+  [ "$magic" = "504b0304" ] || return 1
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qq -t "$f" >/dev/null 2>&1 || return 1
+  fi
+  return 0
 }
 
 echo "===================================================================="
@@ -56,6 +105,8 @@ echo "===================================================================="
 ADB_BIN="$(command -v adb || true)"
 if [ -z "$ADB_BIN" ]; then
   for candidate in \
+    "${ANDROID_HOME:+$ANDROID_HOME/platform-tools/adb}" \
+    "${ANDROID_SDK_ROOT:+$ANDROID_SDK_ROOT/platform-tools/adb}" \
     "$COREDPC_HOME/platform-tools/platform-tools/adb" \
     "$SCRIPT_DIR/.platform-tools/platform-tools/adb" \
     "./.platform-tools/platform-tools/adb" \
@@ -63,8 +114,9 @@ if [ -z "$ADB_BIN" ]; then
     "$HOME/android-tools/sdk/platform-tools/adb" \
     "$HOME/Android/Sdk/platform-tools/adb" \
     "/opt/homebrew/bin/adb" \
-    "/usr/local/bin/adb"; do
-    if [ -x "$candidate" ]; then
+    "/usr/local/bin/adb" \
+    "/usr/bin/adb"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
       ADB_BIN="$candidate"
       break
     fi
@@ -73,16 +125,22 @@ fi
 
 if [ -z "$ADB_BIN" ]; then
   echo "[WARN] 'adb' was not found in PATH."
-  read -r -p "Download portable Android Platform-Tools automatically? [Y/n]: " dl_adb
+  prompt_read "Download portable Android Platform-Tools automatically? [Y/n]: " dl_adb
   dl_adb="${dl_adb:-y}"
   if [[ "$dl_adb" =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; then
+    OS_NAME="$(uname -s)"
+    ARCH_NAME="$(uname -m)"
+    if [ "$OS_NAME" = "Linux" ] && [[ "$ARCH_NAME" =~ ^(aarch64|arm64|armv) ]]; then
+      echo "[ERROR] ARM Linux ($ARCH_NAME) detected: Google's portable Platform-Tools zip is x86_64 only."
+      echo "        Install native ARM adb via your package manager (e.g. 'sudo apt install adb') and re-run."
+      exit 1
+    fi
     for req_cmd in curl unzip; do
       if ! command -v "$req_cmd" >/dev/null 2>&1; then
         echo "[ERROR] '$req_cmd' is required to download portable ADB."
         exit 1
       fi
     done
-    OS_NAME="$(uname -s)"
     if [ "$OS_NAME" = "Darwin" ]; then
       PT_URL="https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"
     else
@@ -91,7 +149,7 @@ if [ -z "$ADB_BIN" ]; then
     PT_DIR="$COREDPC_HOME/platform-tools"
     mkdir -p "$PT_DIR"
     echo "[INFO] Downloading $PT_URL ..."
-    if ! curl -fsSL --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$PT_URL" -o "$PT_DIR/pt.zip" || ! is_zip_or_apk "$PT_DIR/pt.zip" 100000; then
+    if ! curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$PT_URL" -o "$PT_DIR/pt.zip" || ! is_zip_or_apk "$PT_DIR/pt.zip" 100000; then
       rm -f "$PT_DIR/pt.zip"
       echo "[ERROR] Downloaded Platform-Tools archive is missing or invalid."
       exit 1
@@ -100,6 +158,13 @@ if [ -z "$ADB_BIN" ]; then
     rm -f "$PT_DIR/pt.zip"
     chmod +x "$PT_DIR/platform-tools/adb"
     ADB_BIN="$PT_DIR/platform-tools/adb"
+    if ! "$ADB_BIN" version >/dev/null 2>&1; then
+      if [ "$OS_NAME" = "Darwin" ] && [ "$ARCH_NAME" = "arm64" ]; then
+        echo "[ERROR] Portable macOS adb requires Rosetta 2 on Apple Silicon."
+        echo "        Run 'softwareupdate --install-rosetta --agree-to-license' or 'brew install android-platform-tools'."
+        exit 1
+      fi
+    fi
   else
     echo "[ERROR] ADB is required. Install android-platform-tools and re-run."
     exit 1
@@ -110,16 +175,25 @@ echo "[OK] Using ADB: $ADB_BIN"
 
 # 2. Choose USB or Wireless Debugging
 connect_wireless() {
-  local mode="$1" pair_addr pair_code mdns_ep conn_addr
+  local mode="$1" pair_addr pair_code ip_hint mdns_ep conn_addr
   if [ "$mode" = "2" ]; then
     echo ""
     echo "On your phone: Settings -> Developer options -> Wireless debugging -> Pair device with pairing code"
-    read -r -p "Enter Pairing IP:Port (e.g. 192.168.1.50:37123): " pair_addr
-    read -r -p "Enter 6-Digit Pairing Code: " pair_code
+    prompt_read "Enter Pairing IP:Port (e.g. 192.168.1.50:37123): " pair_addr
+    prompt_read "Enter 6-Digit Pairing Code: " pair_code
+    pair_addr="${pair_addr// /}"
+    pair_code="${pair_code// /}"
+    ip_hint="${pair_addr%:*}"
+    if [ "$ip_hint" = "$pair_addr" ]; then ip_hint=""; fi
     if [ -n "$pair_addr" ] && [ -n "$pair_code" ]; then
       "$ADB_BIN" pair "$pair_addr" "$pair_code" || true
-      sleep 1
-      mdns_ep="$("$ADB_BIN" mdns services 2>/dev/null | tr -d '\r' | awk '/_adb-tls-connect\._tcp/ {print $NF; exit}' || true)"
+      sleep 2
+      if [ -n "$ip_hint" ]; then
+        mdns_ep="$("$ADB_BIN" mdns services 2>/dev/null | tr -d '\r' | awk -v ip="$ip_hint:" '/_adb-tls-connect\._tcp/ && index($NF, ip)==1 {print $NF; exit}' || true)"
+      fi
+      if [ -z "$mdns_ep" ]; then
+        mdns_ep="$("$ADB_BIN" mdns services 2>/dev/null | tr -d '\r' | awk '/_adb-tls-connect\._tcp/ {print $NF; exit}' || true)"
+      fi
       if [ -n "$mdns_ep" ]; then
         echo "[INFO] Auto-discovered Wireless Debugging endpoint via mDNS: $mdns_ep"
         if "$ADB_BIN" connect "$mdns_ep"; then
@@ -127,13 +201,19 @@ connect_wireless() {
         fi
       fi
     fi
-    read -r -p "Now enter main Wireless Debugging Connection IP:Port (e.g. 192.168.1.50:41567): " conn_addr
+    prompt_read "Now enter main Wireless Debugging Connection IP:Port (e.g. ${ip_hint:-192.168.1.50}:41567): " conn_addr
   else
-    read -r -p "Enter Device IP:Port (e.g. 192.168.1.50:41567 or :5555): " conn_addr
+    prompt_read "Enter Device IP:Port (e.g. 192.168.1.50:41567): " conn_addr
   fi
   conn_addr="${conn_addr// /}"
   if [ -n "$conn_addr" ]; then
-    [[ "$conn_addr" == *:* ]] || conn_addr="$conn_addr:5555"
+    if [[ "$conn_addr" == :* ]] && [ -n "${ip_hint:-}" ]; then
+      conn_addr="${ip_hint}${conn_addr}"
+    elif [[ "$conn_addr" =~ ^[0-9]+$ ]] && [ -n "${ip_hint:-}" ]; then
+      conn_addr="${ip_hint}:${conn_addr}"
+    elif [[ "$conn_addr" != *:* ]]; then
+      conn_addr="$conn_addr:5555"
+    fi
     "$ADB_BIN" connect "$conn_addr" || true
   fi
 }
@@ -144,7 +224,7 @@ if ! "$ADB_BIN" devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | grep -q .; t
   echo "  [1] USB Debugging (USB Cable)"
   echo "  [2] Wireless Debugging - Pair with 6-Digit Pairing Code (Android 11+)"
   echo "  [3] Wireless Debugging - Connect to IP:Port"
-  read -r -p "Choice [1-3] (default 1): " conn_mode
+  prompt_read "Choice [1-3] (default 1): " conn_mode
   conn_mode="${conn_mode:-1}"
   if [ "$conn_mode" = "2" ] || [ "$conn_mode" = "3" ]; then
     connect_wireless "$conn_mode"
@@ -162,7 +242,7 @@ while true; do
   else
     echo "[WARN] No authorized Android device detected yet."
   fi
-  read -r -p "Press [Enter] to re-check, 'w' for Wireless Debugging, or 'q' to quit: " dev_act
+  prompt_read "Press [Enter] to re-check, 'w' for Wireless Debugging, or 'q' to quit: " dev_act
   case "${dev_act:-}" in
     w|W) connect_wireless 2 ;;
     q|Q) exit 1 ;;
@@ -179,7 +259,7 @@ if [ -z "${ANDROID_SERIAL:-}" ]; then
   elif [ "${#SERIALS[@]}" -gt 1 ]; then
     echo "Multiple devices detected:"
     for i in "${!SERIALS[@]}"; do echo "  [$((i + 1))] ${SERIALS[$i]}"; done
-    read -r -p "Select device number (default 1): " dev_idx
+    prompt_read "Select device number (default 1): " dev_idx
     dev_idx="${dev_idx:-1}"
     if ! [[ "$dev_idx" =~ ^[0-9]+$ ]] || [ "$dev_idx" -lt 1 ] || [ "$dev_idx" -gt "${#SERIALS[@]}" ]; then dev_idx=1; fi
     export ANDROID_SERIAL="${SERIALS[$((dev_idx - 1))]}"
@@ -189,17 +269,15 @@ if [ -z "${ANDROID_SERIAL:-}" ]; then
 fi
 echo "[OK] Device connected: $ANDROID_SERIAL"
 
-# 3. Locate or download CoreDPC APK
+# 3. Locate local APK or download latest CoreDPC release from GitLab
 mkdir -p "$COREDPC_HOME/downloads"
 APK_PATH=""
 for candidate in \
-  "./CoreDPC-v9.0.17-release.apk" \
   "./TestDPC-Policy-Release.apk" \
-  "$SCRIPT_DIR/CoreDPC-v9.0.17-release.apk" \
+  "$SCRIPT_DIR/TestDPC-Policy-Release.apk" \
   "$SCRIPT_DIR/../TestDPC-Policy-Release.apk" \
-  "$SCRIPT_DIR/../bazel-bin/testdpc.apk" \
-  "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk" \
-  "$COREDPC_HOME/downloads/CoreDPC-release.apk"; do
+  "./CoreDPC-release.apk" \
+  "$SCRIPT_DIR/CoreDPC-release.apk"; do
   if is_zip_or_apk "$candidate" 500000; then
     APK_PATH="$candidate"
     break
@@ -207,10 +285,11 @@ for candidate in \
 done
 
 if [ -z "$APK_PATH" ] && command -v curl >/dev/null 2>&1; then
-  echo "[INFO] Fetching latest CoreDPC release APK from GitLab ($GITLAB_REPO)..."
+  echo "[INFO] Checking latest CoreDPC release on GitLab ($GITLAB_REPO)..."
   ENCODED_REPO="${GITLAB_REPO//\//%2F}"
-  RELEASE_JSON="$(curl -fsSL --connect-timeout 10 --max-time 20 -A "CoreDPC-Installer/1.0" \
+  RELEASE_JSON="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 -A "CoreDPC-Installer/1.0" \
     "https://gitlab.com/api/v4/projects/$ENCODED_REPO/releases?per_page=5" 2>/dev/null || true)"
+  REL_TAG="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name": *"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
   APK_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"(direct_asset_url|url)": *"[^"]*\.apk[^"]*"' | head -n1 | sed -E 's/.*"(https[^"]*)".*/\1/' || true)"
   if [ -z "$APK_URL" ]; then
     REL_UPLOAD="$(printf '%s' "$RELEASE_JSON" | grep -oE '/uploads/[^)[:space:]"'"'"']+\.apk' | head -n1 || true)"
@@ -221,19 +300,41 @@ if [ -z "$APK_PATH" ] && command -v curl >/dev/null 2>&1; then
   if [ -z "$APK_URL" ]; then
     APK_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk"
   fi
-  CANDIDATE_DL="$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"
-  if curl -fsSL --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$APK_URL" -o "$CANDIDATE_DL.part" 2>/dev/null \
-      && is_zip_or_apk "$CANDIDATE_DL.part" 500000; then
-    mv "$CANDIDATE_DL.part" "$CANDIDATE_DL"
-    APK_PATH="$CANDIDATE_DL"
+  if [ -n "$REL_TAG" ] && is_zip_or_apk "$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk" 500000; then
+    APK_PATH="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk"
+    echo "[OK] Using cached latest release ($REL_TAG): $APK_PATH"
   else
-    rm -f "$CANDIDATE_DL.part"
+    if [ -n "$REL_TAG" ]; then
+      CANDIDATE_DL="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk"
+    else
+      CANDIDATE_DL="$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"
+    fi
+    if curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$APK_URL" -o "$CANDIDATE_DL.part" 2>/dev/null \
+        && is_zip_or_apk "$CANDIDATE_DL.part" 500000; then
+      mv "$CANDIDATE_DL.part" "$CANDIDATE_DL"
+      cp -f "$CANDIDATE_DL" "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk" 2>/dev/null || true
+      APK_PATH="$CANDIDATE_DL"
+    else
+      rm -f "$CANDIDATE_DL.part"
+    fi
   fi
+fi
+
+# Offline fallback to cached downloads
+if [ -z "$APK_PATH" ]; then
+  for candidate in \
+    "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk" \
+    "$COREDPC_HOME/downloads/CoreDPC-release.apk"; do
+    if is_zip_or_apk "$candidate" 500000; then
+      APK_PATH="$candidate"
+      break
+    fi
+  done
 fi
 
 while [ -z "$APK_PATH" ]; do
   echo "[WARN] Could not locate or download a valid CoreDPC APK automatically."
-  read -r -p "Enter full path to CoreDPC APK (or 'q' to quit): " custom_apk
+  prompt_read "Enter full path to CoreDPC APK (or 'q' to quit): " custom_apk
   custom_apk="${custom_apk%\"}"
   custom_apk="${custom_apk#\"}"
   custom_apk="${custom_apk%\'}"
@@ -288,27 +389,29 @@ while true; do
   fi
   echo ""
   echo "[WARN] Device Owner setup did not succeed yet."
-  echo "       Ensure accounts in Settings -> Accounts and secondary users (Dual Messenger / Work Profile) are removed."
+  echo "       Ensure accounts in Settings -> Accounts and secondary users (Dual Messenger / Secure Folder / Work Profile) are removed."
   echo "  [1] Open Accounts settings on phone & Retry"
   echo "  [2] Retry Device Owner now"
-  echo "  [3] Try Profile Owner (User 0) fallback"
   echo "  [S] Skip (continue with partial setup)"
-  read -r -p "Select [1/2/3/S] (default S): " do_choice
+  prompt_read "Select [1/2/S] (default S): " do_choice
   case "${do_choice:-s}" in
     1)
       "$ADB_BIN" shell am start -a android.settings.SYNC_SETTINGS >/dev/null 2>&1 || true
-      read -r -p "Remove accounts on your phone, then press [Enter] to retry..." _
+      prompt_read "Remove accounts on your phone, then press [Enter] to retry..." _
       ;;
     2) ;;
-    3)
-      PO_OUT="$("$ADB_BIN" shell dpm set-profile-owner --user 0 "$RECEIVER_COMPONENT" 2>&1 || true)"
-      echo "$PO_OUT"
-      if printf '%s' "$PO_OUT" | grep -q "Success"; then
-        PO_OK=1
+    *)
+      if [ "$ALLOW_PO" = "1" ]; then
+        CUR_USR="$("$ADB_BIN" shell am get-current-user 2>/dev/null | tr -d '\r[:space:]' || true)"
+        CUR_USR="${CUR_USR:-0}"
+        PO_OUT="$("$ADB_BIN" shell dpm set-profile-owner --user "$CUR_USR" "$RECEIVER_COMPONENT" 2>&1 || true)"
+        echo "$PO_OUT"
+        if printf '%s' "$PO_OUT" | grep -q "Success"; then
+          PO_OK=1
+        fi
       fi
       break
       ;;
-    *) break ;;
   esac
 done
 
@@ -332,7 +435,7 @@ fi
 "$ADB_BIN" shell settings put secure accessibility_enabled 1 || true
 
 echo "==> Launching CoreDPC..."
-"$ADB_BIN" shell am start -n "$ACTIVITY_COMPONENT"
+"$ADB_BIN" shell am start -n "$ACTIVITY_COMPONENT" >/dev/null 2>&1 || true
 
 echo ""
 echo "===================================================================="

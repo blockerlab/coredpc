@@ -72,8 +72,8 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
 #### Run the Installer (Choose your Operating System):
 
 * **Windows Users (Recommended - No Python or setup needed)**:
-  1. Download [`install_coredpc.bat`](https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.bat) from the repository (or latest release).
-  2. Double-click `install_coredpc.bat` (or right-click and select "Open").
+  1. Download [`install_coredpc.bat`](https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.bat?inline=false) from the repository (or latest release).
+  2. Double-click `install_coredpc.bat` (or right-click and select "Open"). If Windows SmartScreen appears, click **More info** -> **Run anyway**.
   * *Why this is easiest for Windows*: Fresh Windows installations do not come with Python installed. The `.bat` installer uses native Windows PowerShell out-of-the-box to automatically fetch ADB platform-tools, download the APK, connect via USB or Wireless Debugging, and provision permissions without needing to install Python or configure environment variables.
 
 * **macOS and Linux Users (One-Line Terminal Command)**:
@@ -84,10 +84,11 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
   * *Why this is easiest for macOS / Linux*: Modern macOS and Linux distributions have `curl` built-in. This script checks your environment, downloads ADB platform-tools if missing, and completes the setup.
 
 * **Cross-Platform Python Wizard (Any OS with Python 3 installed)**:
-  If you already have Python 3 installed on your computer, you can run the full interactive wizard directly:
+  If you already have Python 3 installed on your computer, you can download and run the full interactive wizard directly:
   ```console
-  python3 scripts/install_coredpc.py
+  curl -sSL https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.py -o install_coredpc.py && python3 install_coredpc.py
   ```
+  *(Or run `python3 scripts/install_coredpc.py` from a cloned repository.)*
   * Features an interactive menu with automatic IP and port detection, diagnostics, and guided Wireless Debugging pairing.
 
 ---
