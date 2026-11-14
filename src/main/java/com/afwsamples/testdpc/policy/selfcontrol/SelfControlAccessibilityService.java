@@ -1091,20 +1091,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         Set<String> roots = new HashSet<>();
         Set<String> subs = new HashSet<>();
         for (String u : urls) {
-          String clean =
-              u.trim()
-                  .toLowerCase(Locale.ROOT)
-                  .replace("https://", "")
-                  .replace("http://", "")
-                  .replace("*.", "");
-          int slash = clean.indexOf('/');
-          if (slash > 0) {
-            clean = clean.substring(0, slash);
-          }
-          if (clean.endsWith("*")) {
-            clean = clean.substring(0, clean.length() - 1);
-          }
-          if (clean.isEmpty() || exceptions.contains(clean)) {
+          String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+          String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
+          if (clean.isEmpty() || exceptions.contains(rawLower) || exceptions.contains(clean)) {
             continue;
           }
           if (clean.contains(".")) {
@@ -1301,12 +1290,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     try {
       SelfControlManager.checkAndNotifyZeroDelay(this);
       SelfControlManager.applyBrowserAndWebViewPolicies(this);
-      // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
-      if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
+      // Auto-enable only on initial setup before the user has explicitly saved a preference
+      if (!SelfControlManager.hasLockAccessibilityInSettingsPreference(this)
+          && !SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
           && !SelfControlManager.hasPendingChange(
               this, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
         SelfControlManager.setLockAccessibilityInSettingsDirect(this, true);
-        Log.i(TAG, "Auto-enabled Lock Accessibility in Settings upon service connection");
+        Log.i(TAG, "Auto-enabled Lock Accessibility in Settings on initial setup");
       }
 
       // Ensure private communication apps (WhatsApp, Signal, SMS) are never trapped in Full Scan tiers

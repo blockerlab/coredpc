@@ -1821,6 +1821,37 @@ public class PendingChangeTest {
     assertThat(idx.match("saved passwords")).isNull();
   }
 
+  @Test
+  public void shouldAutoEnableLockAccessibilityInSettings_preservesExplicitOptOutAcrossUpdates() {
+    InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+    // Unset preference auto-enables on first service connect when no pending change exists
+    assertThat(SelfControlManager.shouldAutoEnableLockAccessibilityInSettings(prefs, false))
+        .isTrue();
+    // Pending change still suppresses auto-enable
+    assertThat(SelfControlManager.shouldAutoEnableLockAccessibilityInSettings(prefs, true))
+        .isFalse();
+    // Explicit user opt-out (false persisted after cooldown) must survive updates/reconnects
+    prefs.edit().putBoolean("lock_accessibility_in_settings", false).apply();
+    assertThat(SelfControlManager.shouldAutoEnableLockAccessibilityInSettings(prefs, false))
+        .isFalse();
+    // Explicit true also does not need re-enabling
+    prefs.edit().putBoolean("lock_accessibility_in_settings", true).apply();
+    assertThat(SelfControlManager.shouldAutoEnableLockAccessibilityInSettings(prefs, false))
+        .isFalse();
+  }
+
+  @Test
+  public void filterBlockedUrlsByExceptions_alignsBrowserBlocklistWithWhitelist() {
+    java.util.List<String> custom =
+        java.util.Arrays.asList(
+            "https://reddit.com/r/android", "*.example.com/*", "youtube.com", "sub.badsite.org");
+    java.util.Set<String> exceptions =
+        new java.util.HashSet<>(java.util.Arrays.asList("reddit.com", "example.com"));
+    java.util.List<String> filtered =
+        SelfControlManager.filterBlockedUrlsByExceptions(custom, exceptions);
+    assertThat(filtered).containsExactly("youtube.com", "sub.badsite.org").inOrder();
+  }
+
   private static final class InMemorySharedPreferences
       implements android.content.SharedPreferences {
     private final java.util.Map<String, Object> map = new java.util.HashMap<>();

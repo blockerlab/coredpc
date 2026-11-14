@@ -2449,6 +2449,17 @@ public class SelfControlManager {
     return getPrefs(context).getBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false);
   }
 
+  public static boolean hasLockAccessibilityInSettingsPreference(Context context) {
+    return getPrefs(context).contains(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS);
+  }
+
+  static boolean shouldAutoEnableLockAccessibilityInSettings(
+      SharedPreferences prefs, boolean hasPendingUnlockChange) {
+    return !prefs.contains(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS)
+        && !prefs.getBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false)
+        && !hasPendingUnlockChange;
+  }
+
   static void applyLockAccessibilityInSettingsPrefs(SharedPreferences prefs, boolean enabled) {
     // Keep 'Settings -> Accessibility -> Installed apps' accessible for other apps (Bitwarden,
     // Tasker, screen readers); CoreDPC's own row/detail screen stays strictly shielded & locked.
@@ -6075,9 +6086,53 @@ public class SelfControlManager {
     return out[0];
   }
 
+  static String normalizeBlockedUrlEntry(String rawEntry) {
+    if (rawEntry == null) {
+      return "";
+    }
+    String clean =
+        rawEntry
+            .trim()
+            .toLowerCase(Locale.ROOT)
+            .replace("https://", "")
+            .replace("http://", "")
+            .replace("*.", "");
+    int slash = clean.indexOf('/');
+    if (slash > 0) {
+      clean = clean.substring(0, slash);
+    }
+    if (clean.endsWith("*")) {
+      clean = clean.substring(0, clean.length() - 1);
+    }
+    return clean;
+  }
+
+  static List<String> filterBlockedUrlsByExceptions(
+      List<String> customList, Set<String> exceptions) {
+    if (customList == null || customList.isEmpty() || exceptions == null || exceptions.isEmpty()) {
+      return customList != null ? customList : new ArrayList<>();
+    }
+    List<String> filtered = new ArrayList<>(customList.size());
+    for (String entry : customList) {
+      if (entry == null) {
+        continue;
+      }
+      String rawLower = entry.trim().toLowerCase(Locale.ROOT);
+      String normalized = normalizeBlockedUrlEntry(entry);
+      if (exceptions.contains(rawLower)
+          || (!normalized.isEmpty() && exceptions.contains(normalized))) {
+        continue;
+      }
+      filtered.add(entry);
+    }
+    return filtered;
+  }
+
   private static List<String> buildEffectiveBlockedUrls(
       Context context, UrlBlocklistQuotaInfo[] quotaOut) {
-    List<String> customList = getBrowserUrlBlocklist(context);
+    List<String> customList =
+        filterBlockedUrlsByExceptions(
+            getBrowserUrlBlocklist(context), getBuiltinPackExceptionsSet(context));
     int customCount = customList.size();
     List<String> blockedUrls = new ArrayList<>(customList);
     if (isBrowserSafeSearchForced(context)) {
