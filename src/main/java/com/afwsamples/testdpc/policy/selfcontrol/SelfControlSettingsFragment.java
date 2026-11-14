@@ -35,6 +35,7 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Toast;
@@ -67,11 +68,16 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   public static final String FRAGMENT_TAG = "SelfControlSettingsFragment";
 
   private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
+  private Preference mPendingBannerPreference;
+
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
   private static final int REQUEST_CODE_EXPORT_STANDALONE_BACKUP = 9103;
+  private static final int REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK = 9104;
 
   private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
-  private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {0, 5, 15, 30, 45, 60, 120, 240};
+  private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {
+    0, 15, 30, 60, 180, 360, 720, 1440, 2880
+  };
 
   private static final String[] BASELINE_POLICY_KEYS = {
     SelfControlManager.BASELINE_POLICY_ADULT_PACK,
@@ -114,12 +120,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private InfoPreference mLeasePreference;
   private InfoPreference mBaselineFloorPreference;
   private InfoPreference mBaselinePoliciesPreference;
+  private InfoPreference mToastModePreference;
+  private InfoPreference mBlockPageDelayPreference;
   private InfoPreference mBatteryShieldPreference;
 
   private InfoPreference mGoogleDriveLinkPreference;
   private InfoPreference mRestoreBackupPreference;
 
-  private InfoPreference mTransferOwnershipPreference;
   private InfoPreference mEmergencyResetPreference;
   private InfoPreference mRemoveDeviceOwnerPreference;
   private InfoPreference mPartnerPasscodePreference;
@@ -254,6 +261,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
+    mPendingBannerPreference = new Preference(prefContext);
+    mPendingBannerPreference.setKey("pending_banner");
+    mPendingBannerPreference.setIcon(android.R.drawable.ic_popup_reminder);
+    mPendingBannerPreference.setVisible(false);
+    mPendingBannerPreference.setOnPreferenceClickListener(
+        p -> {
+          SelfControlFragment.showPendingChangesListDialog(getActivity(), this::refreshUi);
+          return true;
+        });
+    screen.addPreference(mPendingBannerPreference);
+
     // 1. Management Authority & Permissions
     PreferenceCategory statusCategory = new PreferenceCategory(prefContext);
     statusCategory.setTitle("🔑 Management Authority & Permissions");
@@ -273,9 +291,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     statusCategory.addPreference(mManagementStatusPreference);
 
-    // 2. Ratchet & Minimum Delay for Critical Protections (Main Cooldown Delay lives at the top of Policies)
+    // 2. Protection Delay & Minimum Delays for Critical Protections
     PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle("⏱️ Ratchet & Minimum Delay Rules");
+    delayCategory.setTitle("⏱️ Protection Delay & Minimum Delays");
     screen.addPreference(delayCategory);
 
     mInstantTighteningPreference =
@@ -312,6 +330,44 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return true;
         });
     delayCategory.addPreference(mBaselineFloorPreference);
+
+    PreferenceCategory feedbackCategory = new PreferenceCategory(prefContext);
+    feedbackCategory.setTitle("🎛️ Block Action Feedback & Mandatory Delay");
+    screen.addPreference(feedbackCategory);
+
+    mToastModePreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_toast_mode_title,
+                    R.string.self_control_toast_mode_summary));
+    mToastModePreference.setTitle(R.string.self_control_toast_mode_title);
+    mToastModePreference.setKey("toast_mode");
+    mToastModePreference.setOnPreferenceClickListener(
+        pref -> {
+          SelfControlFragment.showToastModeDialog(getActivity(), this::refreshUi);
+          return true;
+        });
+    feedbackCategory.addPreference(mToastModePreference);
+
+    mBlockPageDelayPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "⏱️ Mandatory Block Page Delay",
+                    "Sets the escalating mandatory wait before dismissing full-screen block pages and accidental/deliberate Orange Trap Box taps. Increasing wait is instant when tightening; decreasing respects your Self-Control cooldown."));
+    mBlockPageDelayPreference.setTitle("⏱️ Mandatory Block Page Wait Delay");
+    mBlockPageDelayPreference.setKey("block_page_delay");
+    mBlockPageDelayPreference.setOnPreferenceClickListener(
+        pref -> {
+          SelfControlFragment.showBlockPageDelayConfigDialog(getActivity(), this::refreshUi);
+          return true;
+        });
+    feedbackCategory.addPreference(mBlockPageDelayPreference);
 
     // 3. Configuration Backup, Export & Import
     PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
@@ -364,10 +420,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_emergency_reset_title,
                     R.string.self_control_emergency_reset_info));
-    mEmergencyResetPreference.setTitle("🔄 Reset All Policies or Unenroll Device Owner");
+    mEmergencyResetPreference.setTitle("🔄 Reset Policies, Unenroll or Transfer Ownership");
     mEmergencyResetPreference.setKey("emergency_reset");
     mEmergencyResetPreference.setSummary(
-        "Reset all active policies to default (keeping Device Owner), or completely unenroll CoreDPC");
+        "Reset all policies, unenroll CoreDPC, or transfer ownership to another DPC");
     mEmergencyResetPreference.setOnPreferenceClickListener(
         pref -> {
           showResetOrUnenrollHubDialog();
@@ -375,32 +431,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     adminCategory.addPreference(mEmergencyResetPreference);
 
-    if (Util.isDeviceOwner(prefContext) && Util.SDK_INT >= VERSION_CODES.P) {
-      mTransferOwnershipPreference =
-          new InfoPreference(
-              prefContext,
-              true,
-              () ->
-                  showInfoDialog(
-                      R.string.self_control_transfer_ownership_title,
-                      R.string.self_control_transfer_ownership_info));
-      mTransferOwnershipPreference.setTitle(
-          "Transfer Device Ownership (Advanced — DPC Apps Only)");
-      mTransferOwnershipPreference.setKey("transfer_ownership");
-      mTransferOwnershipPreference.setSummary(
-          "Migrate Device Owner authority to another dedicated DPC app (system & non-DPC apps are blocked)");
-      mTransferOwnershipPreference.setOnPreferenceClickListener(
-          pref -> {
-            showSafeTransferOwnershipPrompt();
-            return true;
-          });
-      adminCategory.addPreference(mTransferOwnershipPreference);
-    }
-
-    // 5. High-Risk Enterprise Restrictions
-    PreferenceCategory dangerCategory = new PreferenceCategory(prefContext);
-    dangerCategory.setTitle(R.string.self_control_danger_category);
-    screen.addPreference(dangerCategory);
+    // 5. Advanced Hardening — USB Debugging & Factory Reset (Enable After Comfortable With Setup)
+    PreferenceCategory advancedHardeningCategory = new PreferenceCategory(prefContext);
+    advancedHardeningCategory.setTitle(R.string.self_control_advanced_hardening_category);
+    screen.addPreference(advancedHardeningCategory);
 
     mDisallowDebuggingPreference =
         createRestrictionSwitch(
@@ -410,7 +444,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             R.string.self_control_disallow_debugging_summary,
             R.string.self_control_disallow_debugging_info,
             true);
-    dangerCategory.addPreference(mDisallowDebuggingPreference);
+    advancedHardeningCategory.addPreference(mDisallowDebuggingPreference);
 
     mDisallowFactoryResetPreference =
         createRestrictionSwitch(
@@ -420,12 +454,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             R.string.self_control_disallow_factory_reset_summary,
             R.string.self_control_disallow_factory_reset_info,
             true);
-    dangerCategory.addPreference(mDisallowFactoryResetPreference);
+    advancedHardeningCategory.addPreference(mDisallowFactoryResetPreference);
 
+    // 6. EXTREME DANGER — Enterprise Factory Reset Protection (FRP) Hardware Lockout
     if (Util.isDeviceOwner(prefContext)) {
-      PreferenceCategory frpCategory = new PreferenceCategory(prefContext);
-      frpCategory.setTitle(R.string.self_control_frp_category);
-      screen.addPreference(frpCategory);
+      PreferenceCategory dangerCategory = new PreferenceCategory(prefContext);
+      dangerCategory.setTitle(R.string.self_control_danger_category);
+      screen.addPreference(dangerCategory);
 
       mFrpPolicyPreference =
           new InfoPreference(
@@ -460,8 +495,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             } catch (Exception ignored) {
             }
 
-            showDangerConfirmationDialog(
-                R.string.self_control_frp_policy_info,
+            showEnterpriseFrpPreWarningDialog(
                 () ->
                     getFragmentManager()
                         .beginTransaction()
@@ -470,12 +504,12 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                         .commit());
             return true;
           });
-      frpCategory.addPreference(mFrpPolicyPreference);
+      dangerCategory.addPreference(mFrpPolicyPreference);
     }
 
     // 7. App Updates & Maintenance
     PreferenceCategory updateCategory = new PreferenceCategory(prefContext);
-    updateCategory.setTitle("🚀 App Updates & GitHub Maintenance");
+    updateCategory.setTitle("🚀 App Updates & GitLab Maintenance");
     screen.addPreference(updateCategory);
 
     mGithubRepoPreference =
@@ -486,7 +520,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 showInfoDialog(
                     R.string.self_control_github_repo_title,
                     R.string.self_control_github_repo_info));
-    mGithubRepoPreference.setTitle("App Updates & GitHub Releases");
+    mGithubRepoPreference.setTitle("App Updates & GitLab Releases");
     mGithubRepoPreference.setKey("pref_github_repo_slug");
     mGithubRepoPreference.setOnPreferenceClickListener(
         pref -> {
@@ -526,13 +560,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
 
+    SelfControlFragment.updatePendingBannerPreference(context, mPendingBannerPreference);
+
     if (mManagementStatusPreference != null) {
       String authShort;
-      if (Util.isDeviceOwner(context)) {
+      int authMode = SelfControlManager.getAuthorityMode(context);
+      if (authMode == SelfControlManager.AUTHORITY_DEVICE_OWNER) {
         authShort = "Authority: DO ✅";
-      } else if (Util.isProfileOwner(context)) {
-        authShort = "Authority: PO ⚠️";
-      } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
+      } else if (authMode == SelfControlManager.AUTHORITY_PERSONAL_PO) {
+        authShort = "Authority: Personal PO ⚠️";
+      } else if (authMode == SelfControlManager.AUTHORITY_WORK_PROFILE_PO) {
+        authShort = "Authority: Work Profile ⚠️";
+      } else if (authMode == SelfControlManager.AUTHORITY_ADMIN_ONLY) {
         authShort = "Authority: DA ⚠️";
       } else {
         authShort = "Authority: None ⚠️";
@@ -566,6 +605,21 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 + " critical protections (even when main delay is 0m)");
       }
     }
+    if (mToastModePreference != null) {
+      int toastMode = SelfControlManager.getScreenBlockToastMode(context);
+      String modeLabel = "Standard ('Restricted by Device Policy')";
+      if (toastMode == SelfControlManager.TOAST_MODE_CUSTOM) modeLabel = "Custom Message";
+      else if (toastMode == SelfControlManager.TOAST_MODE_DIAGNOSTIC) {
+        modeLabel = "Diagnostic Masked";
+      } else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) modeLabel = "Discreet";
+      else if (toastMode == SelfControlManager.TOAST_MODE_SILENT) modeLabel = "Silent (No Popup)";
+      mToastModePreference.setSummary("Current: " + modeLabel);
+    }
+    if (mBlockPageDelayPreference != null) {
+      int baseSec = SelfControlManager.getBlockPageBaseDelaySeconds(context);
+      mBlockPageDelayPreference.setSummary(
+          "Current: " + baseSec + "s base wait (escalating on repeat/trap taps)");
+    }
     if (mPartnerPasscodePreference != null) {
       mPartnerPasscodePreference.setSummary(
           SelfControlManager.hasPartnerPasscode(context)
@@ -590,13 +644,23 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           mUserManager.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES));
     }
     if (mDisallowFactoryResetPreference != null) {
-      mDisallowFactoryResetPreference.setChecked(
-          mUserManager.hasUserRestriction(UserManager.DISALLOW_FACTORY_RESET));
+      boolean osResetBlocked = mUserManager.hasUserRestriction(UserManager.DISALLOW_FACTORY_RESET);
+      boolean a11yResetBlocked = SelfControlManager.isAccessibilityFactoryResetGuardEnabled(context);
+      mDisallowFactoryResetPreference.setChecked(osResetBlocked || a11yResetBlocked);
+      if (Util.isDeviceOwner(context)) {
+        mDisallowFactoryResetPreference.setSummary(R.string.self_control_disallow_factory_reset_summary);
+      } else {
+        mDisallowFactoryResetPreference.setSummary(
+            a11yResetBlocked
+                ? "✅ Protected via Accessibility Factory Reset Screen Guard (Profile Owner fallback)"
+                : "Profile Owner Mode — Enable to block Settings Reset / Erase all data via Accessibility");
+      }
     }
     if (mFrpPolicyPreference != null) {
       boolean supported = true;
+      android.app.admin.FactoryResetProtectionPolicy activeFrp = null;
       try {
-        mDpm.getFactoryResetProtectionPolicy(mAdminComponent);
+        activeFrp = mDpm.getFactoryResetProtectionPolicy(mAdminComponent);
       } catch (UnsupportedOperationException | SecurityException e) {
         supported = false;
       } catch (Exception ignored) {
@@ -604,6 +668,24 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       if (!supported) {
         mFrpPolicyPreference.setSummary(
             "⚠️ Hardware Unsupported — Device/emulator lacks Persistent Data Block partition");
+      } else if (activeFrp != null && Util.SDK_INT >= VERSION_CODES.R) {
+        List<String> accIds = activeFrp.getFactoryResetProtectionAccounts();
+        boolean isArmed = activeFrp.isFactoryResetProtectionEnabled();
+        if (isArmed) {
+          List<String> labels = new ArrayList<>();
+          for (String id : accIds) {
+            String lbl = SelfControlManager.getEfrpAccountLabel(context, id);
+            labels.add(TextUtils.isEmpty(lbl) ? ("ID:" + id.substring(0, Math.min(6, id.length())) + "…") : lbl);
+          }
+          String lblStr = labels.isEmpty() ? "No accounts" : TextUtils.join(", ", labels);
+          mFrpPolicyPreference.setSummary(
+              "🔴 REAL LOCK ARMED (" + lblStr + ") — Disable or export Recovery Sheet before long storage!");
+        } else if (!accIds.isEmpty()) {
+          mFrpPolicyPreference.setSummary(
+              "⚪ Configured (" + accIds.size() + " account ID(s)) — Currently Disabled (Safe)");
+        } else {
+          mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
+        }
       } else {
         mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
       }
@@ -676,14 +758,84 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private void handleUserRestrictionToggle(
       String restrictionKey, String displayTitle, boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    if (enable
+        && SelfControlManager.isDeviceOwnerOnlyRestriction(restrictionKey)
+        && !Util.isDeviceOwner(activity)) {
+      refreshUi();
+      if (UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)) {
+        new AlertDialog.Builder(activity)
+            .setTitle("Profile Owner: Enable Accessibility Reset Guard?")
+            .setMessage(
+                "OS-level 'Block Factory Reset' (DISALLOW_FACTORY_RESET) requires Device Owner authority and is blocked by Android in Profile Owner / Standard mode.\n\n"
+                    + "🔒 Profile Owner Fallback:\nCoreDPC's Accessibility Factory Reset Screen Guard automatically intercepts Settings → Reset / Erase all data pages and dialogs.")
+            .setPositiveButton(
+                "Enable Accessibility Reset Guard",
+                (d, w) -> {
+                  if (SelfControlManager.isInstantTighteningAllowed(activity)
+                      || SelfControlManager.getEffectiveDelayMinutesForAction(
+                              activity,
+                              SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD,
+                              "")
+                          == 0) {
+                    SelfControlManager.setAccessibilityFactoryResetGuardDirect(activity, true);
+                    Toast.makeText(
+                            activity,
+                            "Factory Reset Screen Guard enabled",
+                            Toast.LENGTH_SHORT)
+                        .show();
+                  } else {
+                    confirmAndQueuePendingChange(
+                        SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD,
+                        "",
+                        "true",
+                        "Enable Factory Reset Screen Guard (Accessibility)");
+                  }
+                  refreshUi();
+                })
+            .setNegativeButton(android.R.string.ok, null)
+            .show();
+      } else {
+        Toast.makeText(
+                activity,
+                displayTitle + " requires Device Owner authority.",
+                Toast.LENGTH_LONG)
+            .show();
+      }
+      return;
+    }
+    if (!enable
+        && UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)
+        && !Util.isDeviceOwner(activity)
+        && SelfControlManager.isAccessibilityFactoryResetGuardEnabled(activity)) {
+      int a11yDelayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD, "");
+      if (a11yDelayMin == 0) {
+        SelfControlManager.setAccessibilityFactoryResetGuardDirect(activity, false);
+        Toast.makeText(activity, "Factory Reset Screen Guard disabled", Toast.LENGTH_SHORT).show();
+        refreshUi();
+      } else {
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD,
+            "",
+            "false",
+            "Disable Factory Reset Screen Guard (Accessibility)");
+      }
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restrictionKey);
 
     if (enable) {
       if (instantAllowed || delayMin == 0) {
-        SelfControlManager.applyUserRestrictionWithAutoTime(context, restrictionKey, true);
-        Toast.makeText(context, displayTitle + " enabled", Toast.LENGTH_SHORT).show();
+        SelfControlManager.applyUserRestrictionWithAutoTime(activity, restrictionKey, true);
+        Toast.makeText(activity, displayTitle + " enabled", Toast.LENGTH_SHORT).show();
         refreshUi();
       } else {
         confirmAndQueuePendingChange(
@@ -694,8 +846,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       }
     } else {
       if (delayMin == 0) {
-        SelfControlManager.applyUserRestrictionWithAutoTime(context, restrictionKey, false);
-        Toast.makeText(context, displayTitle + " disabled", Toast.LENGTH_SHORT).show();
+        SelfControlManager.applyUserRestrictionWithAutoTime(activity, restrictionKey, false);
+        Toast.makeText(activity, displayTitle + " disabled", Toast.LENGTH_SHORT).show();
         refreshUi();
       } else {
         confirmAndQueuePendingChange(
@@ -767,27 +919,100 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
   }
 
+  private void showEnterpriseFrpPreWarningDialog(Runnable onContinue) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createDangerBanner(
+            activity,
+            "🚨 REAL ENTERPRISE HARDWARE LOCKOUT — NOT A FAKE WARNING",
+            "Enterprise Factory Reset Protection (FRP) locks this phone's Persistent Data Block at the motherboard/bootloader hardware layer.\n\n"
+                + "• After any wipe or factory reset, your Screen Lock PIN is IGNORED.\n"
+                + "• Android Setup Wizard will permanently demand sign-in with an authorized Google Account.\n"
+                + "• Android does NOT verify your 21-digit Account ID — a single wrong digit can brick recovery."));
+
+    List<String> signedInEmails = SelfControlManager.getSignedInGoogleEmails(activity);
+    StringBuilder deviceAccountsMsg = new StringBuilder();
+    if (signedInEmails.isEmpty()) {
+      deviceAccountsMsg.append(
+          "⚠️ No Google accounts detected on this device yet.\nSign in to your recovery Google account in Android Settings before enabling EFRP.");
+    } else {
+      deviceAccountsMsg.append("Signed-in Google accounts detected on this device:\n");
+      for (String email : signedInEmails) {
+        deviceAccountsMsg.append("• ").append(email).append("\n");
+      }
+      deviceAccountsMsg.append(
+          "\nOnly enable EFRP after generating & saving your Off-Device Emergency Recovery Sheet (email + 21-digit ID + optional Screen Lock PIN) in a safe place off this phone.");
+    }
+    sc.body.addView(
+        SelfControlDialogUi.createWarnBanner(
+            activity, "🔐 Off-Device Recovery Safety Check", deviceAccountsMsg.toString().trim()));
+
+    CheckBox ackBox = new CheckBox(activity);
+    ackBox.setText(
+        "I understand this is a REAL Enterprise hardware lockout (not a fake warning), and I will save my Google Account ID & Email off-device.");
+    ackBox.setTextColor(SelfControlDialogUi.TEXT_PRIMARY);
+    ackBox.setTextSize(13.5f);
+    ackBox.setPadding(
+        SelfControlDialogUi.dp(activity, 4),
+        SelfControlDialogUi.dp(activity, 8),
+        SelfControlDialogUi.dp(activity, 4),
+        SelfControlDialogUi.dp(activity, 8));
+    sc.body.addView(ackBox);
+
+    AlertDialog dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle("Hardware FRP Safety Warning")
+            .setView(sc.scrollView)
+            .setPositiveButton("Continue to FRP Setup", (d, w) -> onContinue.run())
+            .setNegativeButton(android.R.string.cancel, null)
+            .create();
+    dialog.setOnShowListener(
+        d -> {
+          android.widget.Button pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+          pos.setEnabled(false);
+          ackBox.setOnCheckedChangeListener((btn, checked) -> pos.setEnabled(checked));
+        });
+    dialog.show();
+  }
+
   private void showLeaseSelectionDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    String[] options = new String[PRESET_LEASE_MINUTES.length];
+    int currentLease = SelfControlManager.getUnlockLeaseMinutes(activity);
+    int selectedIdx = 0;
+    String[] titles = new String[PRESET_LEASE_MINUTES.length];
+    String[] subtitles = new String[PRESET_LEASE_MINUTES.length];
     for (int i = 0; i < PRESET_LEASE_MINUTES.length; i++) {
       int min = PRESET_LEASE_MINUTES[i];
-      options[i] =
+      if (min == currentLease) {
+        selectedIdx = i;
+      }
+      titles[i] =
           min == 0
               ? getString(R.string.self_control_lease_unlimited)
               : getString(R.string.self_control_lease_minutes_format, min);
+      subtitles[i] =
+          min == 0
+              ? "Unlocked edits stay open indefinitely until you tighten them manually."
+              : ("Automatically re-locks unlocked changes after " + formatMinutesLabel(min) + ".");
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_lease_title)
-        .setItems(
-            options,
-            (dialog, which) -> requestSetLeaseMinutes(PRESET_LEASE_MINUTES[which]))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        getString(R.string.self_control_lease_title),
+        "Choose how long an unlocked relaxation stays open before CoreDPC re-locks it automatically:",
+        titles,
+        subtitles,
+        selectedIdx,
+        null,
+        null,
+        idx -> requestSetLeaseMinutes(PRESET_LEASE_MINUTES[idx]));
   }
 
   private void requestSetLeaseMinutes(int newLeaseMin) {
@@ -803,25 +1028,24 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     boolean isTightening =
         newLeaseMin > 0 && (currentLeaseMin == 0 || newLeaseMin < currentLeaseMin);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setUnlockLeaseMinutesDirect(context, newLeaseMin);
+      refreshUi();
     } else {
       String label =
           newLeaseMin == 0
               ? getString(R.string.self_control_lease_unlimited)
               : newLeaseMin + "m";
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
+      confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
           "",
           String.valueOf(newLeaseMin),
           getString(R.string.self_control_pending_lease_title, label));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
-    refreshUi();
   }
 
   private void showCoreRedLineVaultHubDialog() {
@@ -834,52 +1058,45 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     String floorLabel =
         floorMin <= 0 ? "Off (0 minutes)" : formatMinutesLabel(floorMin);
 
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
-
-    android.widget.TextView info = new android.widget.TextView(activity);
-    info.setTextSize(13f);
-    info.setTextColor(0xFF455A64);
-    info.setPadding(0, 0, 0, pad / 2);
-    info.setText(
-        "ℹ️ How Minimum Delay for Critical Protections Works:\n"
-            + "• Suppose you want to keep your main Cooldown Delay short (e.g. 0 or 5 minutes) so you can easily adjust everyday apps or settings, BUT you still want a longer waiting period before you can turn off your core filters (like the 22,300+ Filter, Unified DNS, or SafeSearch).\n"
-            + "• Any protection checked below will ALWAYS require waiting out at least this Minimum Delay before it can be turned off — even when your main Cooldown Delay is set to 0 minutes.");
-    root.addView(info);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "ℹ️ How Minimum Delay for Critical Protections Works",
+            "• Keep your everyday Cooldown Delay short (e.g., 0 or 5 minutes) for everyday tweaks while enforcing a longer minimum wait before core protections (22,300+ Filter, Private DNS, SafeSearch, Safe Mode) can be disabled.\n"
+                + "• Any protection selected below ALWAYS waits at least this Minimum Delay."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "⏱️ Minimum Delay Duration: " + floorLabel,
+            "Tap to pick a preset or custom minute floor (up to 48 hours).",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBaselineFloorDialog();
+            }));
 
-    android.widget.Button floorBtn = new android.widget.Button(activity);
-    floorBtn.setAllCaps(false);
-    floorBtn.setText("⏱️ Minimum Delay Duration: " + floorLabel + " (Tap to Change)");
-    floorBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBaselineFloorDialog();
-        });
-    root.addView(floorBtn);
-
-    android.widget.Button polBtn = new android.widget.Button(activity);
-    polBtn.setAllCaps(false);
-    polBtn.setText(
-        "🛡️ Select Critical Protections ("
-            + policies.size()
-            + " / "
-            + BASELINE_POLICY_KEYS.length
-            + " selected)…");
-    polBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBaselinePoliciesDialog();
-        });
-    root.addView(polBtn);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🛡️ Select Critical Protections ("
+                + policies.size()
+                + " / "
+                + BASELINE_POLICY_KEYS.length
+                + " selected)",
+            "Choose which core shields require this extended cooldown.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBaselinePoliciesDialog();
+            }));
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("🔒 Minimum Delay for Critical Protections")
-            .setView(root)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshUi())
             .create();
     dlgRef[0] = dlg;
@@ -895,6 +1112,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         Util.isDeviceOwner(activity)
             || Util.isProfileOwner(activity)
             || (mDpm != null && mDpm.isAdminActive(mAdminComponent));
+    boolean canTransfer =
+        Util.isDeviceOwner(activity) && Util.SDK_INT >= VERSION_CODES.P;
     long delayMs =
         Math.min(SelfControlManager.getDelayMillis(activity), TimeUnit.HOURS.toMillis(48));
     String delayDesc =
@@ -902,33 +1121,42 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             ? "Immediate (0m delay)"
             : ("Requires " + SelfControlManager.formatDuration(delayMs) + " cooldown");
 
-    List<String> items = new ArrayList<>();
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
     items.add(
-        "🔄 Reset All Policies to Default (Keep Device Owner Active)\n"
-            + "   Clears all blocks & unsuspends all apps without losing ADB setup ("
-            + delayDesc
-            + ")");
+        new SelfControlDialogUi.ActionItem(
+            "🔄 Reset All Policies to Default",
+            "Clears all blocks & unsuspends all apps while keeping Device Owner active ("
+                + delayDesc
+                + ").",
+            false,
+            this::queueBreakGlassEmergencyReset));
     if (hasAdmin) {
       items.add(
-          "🔓 Unenroll & Remove Device Owner Completely\n"
-              + "   Resets all policies AND removes CoreDPC's admin authority so you can uninstall ("
-              + delayDesc
-              + ")");
+          new SelfControlDialogUi.ActionItem(
+              "🔓 Unenroll & Remove Device Owner Completely",
+              "Resets all policies AND removes CoreDPC's admin authority so you can uninstall ("
+                  + delayDesc
+                  + ").",
+              true,
+              this::requestRemoveDeviceOwner));
+    }
+    if (canTransfer) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "🛡️ Advanced: Transfer Device Ownership (DPC Apps Only)",
+              "Hand Device Owner control to another dedicated Device Policy Controller app.",
+              false,
+              this::showSafeTransferOwnershipPrompt));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Reset Policies or Unenroll CoreDPC")
-        .setItems(
-            items.toArray(new String[0]),
-            (dialog, which) -> {
-              if (which == 0) {
-                queueBreakGlassEmergencyReset();
-              } else if (which == 1) {
-                requestRemoveDeviceOwner();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "Reset Policies, Unenroll, or Transfer",
+        "⚠️ Authority & Reset Actions",
+        "Unenrollment and full policy resets obey your cooldown delay timer unless Break-Glass is currently 0 minutes.",
+        true,
+        items,
+        getString(android.R.string.cancel));
   }
 
   private void showSafeTransferOwnershipPrompt() {
@@ -936,13 +1164,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createWarnBanner(
+            activity,
+            "⚠️ Read Carefully Before Transferring Device Ownership",
+            "• Android Device Owner can ONLY be transferred to another dedicated Device Policy Controller (DPC) app that explicitly supports ownership transfer and provides its own unenroll button.\n\n"
+                + "• System packages and ordinary apps are automatically filtered out by CoreDPC so you cannot accidentally lock yourself out.\n\n"
+                + "• Only transfer ownership to a verified DPC app with a known 'Remove Device Owner' option."));
     new AlertDialog.Builder(activity)
-        .setTitle("⚠️ Important Warning: Transferring Device Ownership")
-        .setMessage(
-            "READ CAREFULLY BEFORE PROCEEDING:\n\n"
-                + "• Android Device Owner can ONLY be transferred to another dedicated Device Policy Controller (DPC) app that explicitly supports Android Enterprise ownership transfer and provides its own unenroll/remove-admin button.\n\n"
-                + "• System apps (like Google Play Services 'com.google.android.gms', Gmail 'com.google.android.gm', Find My Device) and ordinary screen blockers are NOT Device Owner controllers and are automatically filtered out by CoreDPC so you cannot accidentally lock yourself out of your phone.\n\n"
-                + "• Only transfer ownership to a verified DPC app that you know has a 'Remove Device Owner' option.")
+        .setTitle("Transfer Device Ownership")
+        .setView(sc.scrollView)
         .setPositiveButton(
             "Continue to DPC Picker",
             (d, w) ->
@@ -960,30 +1192,45 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    String[] options = new String[PRESET_BASELINE_FLOOR_MINUTES.length + 1];
+    int currentFloor = SelfControlManager.getBaselineFloorMinutes(activity);
+    int selectedIdx = -1;
+    int total = PRESET_BASELINE_FLOOR_MINUTES.length + 1;
+    String[] titles = new String[total];
+    String[] subtitles = new String[total];
     for (int i = 0; i < PRESET_BASELINE_FLOOR_MINUTES.length; i++) {
       int min = PRESET_BASELINE_FLOOR_MINUTES[i];
-      options[i] =
+      if (min == currentFloor) {
+        selectedIdx = i;
+      }
+      titles[i] = min == 0 ? "0 minutes (Off)" : formatMinutesLabel(min);
+      subtitles[i] =
           min == 0
-              ? "0 minutes (Off — Use standard delay for all policies)"
-              : formatMinutesLabel(min);
+              ? "Use standard cooldown delay for all policies."
+              : ("Wait at least " + formatMinutesLabel(min) + " before disabling critical shields.");
     }
-    options[PRESET_BASELINE_FLOOR_MINUTES.length] =
+    titles[PRESET_BASELINE_FLOOR_MINUTES.length] =
         getString(R.string.self_control_delay_custom_option);
+    subtitles[PRESET_BASELINE_FLOOR_MINUTES.length] = "Enter any minute value (0 to 2,880 minutes).";
+    if (selectedIdx < 0) {
+      selectedIdx = PRESET_BASELINE_FLOOR_MINUTES.length;
+    }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Select Minimum Delay Duration")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which < PRESET_BASELINE_FLOOR_MINUTES.length) {
-                requestSetBaselineFloorMinutes(PRESET_BASELINE_FLOOR_MINUTES[which]);
-              } else {
-                showCustomBaselineFloorPrompt();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "Select Minimum Delay Duration",
+        "Choose how long core protections stay protected against sudden removal:",
+        titles,
+        subtitles,
+        selectedIdx,
+        null,
+        null,
+        which -> {
+          if (which < PRESET_BASELINE_FLOOR_MINUTES.length) {
+            requestSetBaselineFloorMinutes(PRESET_BASELINE_FLOOR_MINUTES[which]);
+          } else {
+            showCustomBaselineFloorPrompt();
+          }
+        });
   }
 
   private void showCustomBaselineFloorPrompt() {
@@ -991,29 +1238,33 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    final EditText input = new EditText(activity);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Custom Critical Cooldown Floor",
+            "Optional longer minimum delay for core filtering rules (Private DNS, Content Filter, SafeSearch, etc.), capped at 2,880 minutes (48 hours)."));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity, getString(R.string.self_control_delay_custom_hint), "");
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
-    input.setHint(R.string.self_control_delay_custom_hint);
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_baseline_floor_title)
-        .setMessage(
-            "Recommended baseline safety floor: 15 to 60 minutes.\n"
-                + "Maximum permitted: 1,440 minutes (24 hours).\n\n"
-                + "Enter baseline delay floor in minutes:")
-        .setView(input)
+        .setView(sc.scrollView)
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
               try {
                 int minutes = Integer.parseInt(input.getText().toString().trim());
-                if (minutes > 1440) {
+                if (minutes > 2880) {
                   Toast.makeText(
                           activity,
-                          "Delay capped at 1,440 minutes (24 hours) for safety",
+                          "Delay capped at 2,880 minutes (48 hours) for safety",
                           Toast.LENGTH_LONG)
                       .show();
-                  minutes = 1440;
+                  minutes = 2880;
                 }
                 if (minutes >= 0) {
                   requestSetBaselineFloorMinutes(minutes);
@@ -1036,8 +1287,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     boolean isTightening = newMinutes > currentFloor;
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int effectiveDelay =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BASELINE_FLOOR, "");
 
-    if (isTightening && instantAllowed) {
+    if ((isTightening && instantAllowed) || effectiveDelay == 0) {
       SelfControlManager.setBaselineFloorMinutesDirect(context, newMinutes);
       Toast.makeText(
               context,
@@ -1061,30 +1315,33 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
     Set<String> currentVault = SelfControlManager.getBaselinePolicies(activity);
-    boolean[] checked = new boolean[BASELINE_POLICY_KEYS.length];
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
     for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
-      checked[i] = currentVault.contains(BASELINE_POLICY_KEYS[i]);
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              BASELINE_POLICY_LABELS[i],
+              "Key: " + BASELINE_POLICY_KEYS[i],
+              currentVault.contains(BASELINE_POLICY_KEYS[i])));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_baseline_policies_title)
-        .setMultiChoiceItems(
-            BASELINE_POLICY_LABELS,
-            checked,
-            (dialog, which, isChecked) -> checked[which] = isChecked)
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              Set<String> newVault = new HashSet<>();
-              for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
-                if (checked[i]) {
-                  newVault.add(BASELINE_POLICY_KEYS[i]);
-                }
-              }
-              requestSetBaselinePolicies(newVault);
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        getString(R.string.self_control_baseline_policies_title),
+        "Checked shields ALWAYS obey the Minimum Delay Floor even if your main cooldown is shorter:",
+        false,
+        entries,
+        "Save Selection",
+        null,
+        null,
+        checkedStates -> {
+          Set<String> newVault = new HashSet<>();
+          for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
+            if (checkedStates[i]) {
+              newVault.add(BASELINE_POLICY_KEYS[i]);
+            }
+          }
+          requestSetBaselinePolicies(newVault);
+        });
   }
 
   private void requestSetBaselinePolicies(Set<String> newVault) {
@@ -1097,10 +1354,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
 
-    boolean isLoosened = !newVault.containsAll(currentVault);
+    boolean isTightening = newVault.containsAll(currentVault);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int effectiveDelay =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BASELINE_POLICIES, "");
 
-    if (!isLoosened && instantAllowed) {
+    if ((isTightening && instantAllowed) || effectiveDelay == 0) {
       SelfControlManager.setBaselinePoliciesDirect(context, newVault);
       Toast.makeText(
               context,
@@ -1287,6 +1547,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     b.show();
   }
 
+  private void copyAdbCommandToClipboard(Activity activity, String label, String command) {
+    try {
+      android.content.ClipboardManager clipboard =
+          (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+      android.content.ClipData clip = android.content.ClipData.newPlainText("ADB Command", command);
+      if (clipboard != null) {
+        clipboard.setPrimaryClip(clip);
+        Toast.makeText(activity, "Copied: " + label, Toast.LENGTH_SHORT).show();
+      }
+    } catch (Exception e) {
+      Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
+    }
+  }
+
   private void showWriteSecureSettingsDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -1298,74 +1572,50 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     final String adbAllInOneCommand =
         "adb shell \"dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver && pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS && appops set com.afwsamples.testdpc GET_USAGE_STATS allow\"";
 
-    StringBuilder sb = new StringBuilder();
-    sb.append("⚡ WRITE_SECURE_SETTINGS AUTHORITY:\n\n");
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
     if (granted) {
-      sb.append("• Status: ✅ Granted (Privileged Auto-Recovery Active)\n\n");
-      sb.append("• Superpowers Unlocked:\n");
-      sb.append(
-          "  1. Instant Silent Auto-Re-Enable: If Samsung Device Care, Xiaomi MIUI, or any task"
-              + " killer shuts down the Accessibility Guard, TestDPC automatically turns it back"
-              + " ON in < 5ms.\n");
-      sb.append(
-          "  2. Permanent Resilience: Survives reboots and eliminates the need for manual user"
-              + " re-enabling.\n\n");
-      sb.append("No further action required!");
+      sc.body.addView(
+          SelfControlDialogUi.createBannerCard(
+              activity,
+              SelfControlDialogUi.BANNER_OK_BG,
+              SelfControlDialogUi.BANNER_OK_BORDER,
+              SelfControlDialogUi.BANNER_OK_TITLE,
+              "✅ WRITE_SECURE_SETTINGS Granted",
+              "Privileged Auto-Recovery is active.\n\n"
+                  + "• Instant Silent Auto-Re-Enable: If Samsung Device Care, Xiaomi MIUI, or any task killer stops Accessibility Guard, CoreDPC restores it silently.\n"
+                  + "• Survives reboots cleanly without manual toggling."));
     } else {
-      sb.append("• Status: ⚠️ Not Granted\n\n");
-      sb.append("• Why is this needed?\n");
-      sb.append(
-          "  By default, Android prevents apps (even Device Owners) from silently turning on"
-              + " Accessibility Services in the background to protect user privacy.\n\n");
-      sb.append("• Option A: Grant Permission Only (if already Device Owner):\n");
-      sb.append("  ").append(adbSingleCommand).append("\n\n");
-      sb.append("• Option B: All-In-One Provisioning (DO + Secure Settings + Usage Access):\n");
-      sb.append("  ").append(adbAllInOneCommand).append("\n\n");
-      sb.append("Tap 'Copy Command' below to copy either command to your clipboard.");
+      sc.body.addView(
+          SelfControlDialogUi.createWarnBanner(
+              activity,
+              "⚠️ WRITE_SECURE_SETTINGS Not Granted",
+              "By default Android prevents apps (even Device Owners) from silently re-enabling Accessibility Services after system task-killers shut them down.\n\n"
+                  + "Tap either command card below to copy the ADB command:"));
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "📋 Copy Single Permission Command (Existing DO)",
+              adbSingleCommand,
+              false,
+              () ->
+                  copyAdbCommandToClipboard(
+                      activity, "Single Permission Command", adbSingleCommand)));
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "📋 Copy All-In-One Provisioning Command",
+              adbAllInOneCommand,
+              false,
+              () ->
+                  copyAdbCommandToClipboard(
+                      activity, "All-In-One Provisioning Command", adbAllInOneCommand)));
     }
 
-    AlertDialog.Builder b =
-        new AlertDialog.Builder(activity)
-            .setTitle("Secure Settings Authority (ADB)")
-            .setMessage(sb.toString())
-            .setPositiveButton(android.R.string.ok, null);
-    if (!granted) {
-      b.setNeutralButton(
-          "Copy Command",
-          (dialog, which) -> {
-            String[] copyOptions = {
-              "Copy Single Permission Command",
-              "Copy All-In-One Chained Setup (DO + Permissions)"
-            };
-            new AlertDialog.Builder(activity)
-                .setTitle("Select Command to Copy")
-                .setItems(
-                    copyOptions,
-                    (dlg, idx) -> {
-                      String toCopy = (idx == 0) ? adbSingleCommand : adbAllInOneCommand;
-                      try {
-                        android.content.ClipboardManager clipboard =
-                            (android.content.ClipboardManager)
-                                activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        android.content.ClipData clip =
-                            android.content.ClipData.newPlainText("ADB Command", toCopy);
-                        if (clipboard != null) {
-                          clipboard.setPrimaryClip(clip);
-                          Toast.makeText(
-                                  activity,
-                                  "Copied: " + copyOptions[idx],
-                                  Toast.LENGTH_SHORT)
-                              .show();
-                        }
-                      } catch (Exception e) {
-                        Toast.makeText(activity, "Failed to copy to clipboard", Toast.LENGTH_SHORT).show();
-                      }
-                    })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-          });
-    }
-    b.show();
+    new AlertDialog.Builder(activity)
+        .setTitle("Secure Settings Authority (ADB)")
+        .setView(sc.scrollView)
+        .setPositiveButton(android.R.string.ok, null)
+        .show();
   }
 
   private void requestRemoveDeviceOwner() {
@@ -1374,34 +1624,77 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
     int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int authMode = SelfControlManager.getAuthorityMode(activity);
+    boolean isWorkProfile = (authMode == SelfControlManager.AUTHORITY_WORK_PROFILE_PO);
     String authorityType =
-        Util.isDeviceOwner(activity)
+        (authMode == SelfControlManager.AUTHORITY_DEVICE_OWNER)
             ? "Device Owner"
-            : (Util.isProfileOwner(activity) ? "Profile Owner" : "Device Admin");
+            : (isWorkProfile
+                ? "Work Profile Owner"
+                : (authMode == SelfControlManager.AUTHORITY_PERSONAL_PO
+                    ? "Personal Profile Owner"
+                    : "Device Admin"));
 
     if (delayMin == 0) {
+      StringBuilder warnMsg = new StringBuilder();
+      warnMsg
+          .append("Are you sure you want to revoke ")
+          .append(authorityType)
+          .append("? This will clear all CoreDPC restrictions, app locks, and unregister CoreDPC.");
+      if (isWorkProfile) {
+        warnMsg.append("\n\n⚠️ Note: On a Work Profile, revoking destroys the Work Profile container.");
+      } else if (authMode == SelfControlManager.AUTHORITY_PERSONAL_PO) {
+        warnMsg.append(
+            "\n\nℹ️ Note for Google / Gemini: CoreDPC clears every policy cleanly before revoking. If Google or Gemini still shows cached profile restrictions afterward, clear Google/Gemini app cache or reboot once.");
+      }
       new AlertDialog.Builder(activity)
           .setTitle("Revoke Admin Privileges")
-          .setMessage(
-              "Are you sure you want to revoke "
-                  + authorityType
-                  + "? This will reset all self-control policies and unregister TestDPC.")
+          .setMessage(warnMsg.toString())
           .setPositiveButton(
               "Revoke Now",
               (dialog, which) -> {
                 SelfControlManager.executeEmergencyBreakGlassReset(activity);
+                boolean revokedCleanly = false;
                 if (Util.isDeviceOwner(activity)) {
-                  mDpm.clearDeviceOwnerApp(activity.getPackageName());
+                  try {
+                    mDpm.clearDeviceOwnerApp(activity.getPackageName());
+                    revokedCleanly = true;
+                  } catch (Exception e) {
+                    Toast.makeText(
+                            activity,
+                            "Failed clearing Device Owner: " + e.getMessage(),
+                            Toast.LENGTH_LONG)
+                        .show();
+                  }
                 } else if (Util.isProfileOwner(activity)) {
                   try {
                     mDpm.clearProfileOwner(mAdminComponent);
+                    revokedCleanly = true;
                   } catch (Exception e) {
-                    mDpm.wipeData(0);
+                    if (Util.isManagedProfile(activity)) {
+                      mDpm.wipeData(0);
+                      revokedCleanly = true;
+                    } else {
+                      Toast.makeText(
+                              activity,
+                              "clearProfileOwner blocked by OS ("
+                                  + e.getMessage()
+                                  + "). Policies were cleared safely without wiping personal data.",
+                              Toast.LENGTH_LONG)
+                          .show();
+                    }
                   }
                 } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
                   mDpm.removeActiveAdmin(mAdminComponent);
+                  revokedCleanly = true;
                 }
-                Toast.makeText(activity, "Admin privileges revoked", Toast.LENGTH_SHORT).show();
+                if (revokedCleanly) {
+                  String doneMsg =
+                      (authMode == SelfControlManager.AUTHORITY_PERSONAL_PO)
+                          ? "Profile Owner & all policies cleared. Reboot/clear Google cache if Gemini cached old state."
+                          : "Admin privileges revoked";
+                  Toast.makeText(activity, doneMsg, Toast.LENGTH_LONG).show();
+                }
                 refreshUi();
               })
           .setNegativeButton(android.R.string.cancel, null)
@@ -1435,79 +1728,29 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
   }
 
-  private void startLinkGoogleDriveBackupFlow() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(activity);
-    boolean isLinked = !TextUtils.isEmpty(linkedUri);
-    String linkedName = isLinked ? SelfControlManager.getLinkedBackupDisplayName(activity) : "";
-    String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
-
-    if (!isLinked) {
-      showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
-      return;
-    }
-
-    String[] options = {
-      "💾 Save / Update Linked Backup Now (" + linkedName + ")",
-      "📄 Create New Device-Named Auto-Backup File (" + defaultDeviceFile + ")…",
-      "❌ Unlink Current Auto-Backup File"
-    };
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_gdrive_link_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
-                Toast.makeText(
-                        activity,
-                        ok
-                            ? "Saved latest configuration to " + linkedName
-                            : "Failed writing to backup file. Please create a new backup file.",
-                        Toast.LENGTH_SHORT)
-                    .show();
-              } else if (which == 1) {
-                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
-              } else if (which == 2) {
-                SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
-                Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
-                refreshUi();
-              }
-            })
-        .setNeutralButton(
-            "💡 How Cloud Picker Works",
-            (dialog, which) ->
-                showInfoDialog(
-                    R.string.self_control_gdrive_link_title,
-                    R.string.self_control_gdrive_link_info))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
-  }
-
   private void showBackupFilenamePrompt(String suggestedName, int requestCode) {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    final EditText input = new EditText(activity);
-    input.setText(suggestedName);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createWarnBanner(
+            activity,
+            "☁️ How Auto-Backup Sync File Works",
+            "Saving locally only protects settings while your phone is healthy. Storing this linked file in Google Drive keeps it safe even if wiped or lost.\n\n"
+                + "In the system file picker next:\n"
+                + "1. Tap the top-left menu (☰) and select Google Drive.\n"
+                + "2. Pick a folder and tap 'Save'.\n"
+                + "CoreDPC will keep that file synced whenever rules change."));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(activity, "Backup filename (.json)", suggestedName);
     input.setSelection(suggestedName.length());
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle("Save Configuration Backup")
-        .setMessage(
-            "⚠️ Online Cloud Warning:\nSaving locally on your phone is not safe if your device is wiped, lost, or broken.\n\n"
-                + "💡 How to Save to Google Drive:\n"
-                + "In the system file picker that opens next:\n"
-                + "1. Tap the top-left menu icon (☰).\n"
-                + "2. Tap Google Drive and select your Google account.\n"
-                + "3. Tap 'Save'.\n\n"
-                + "Enter filename below:")
-        .setView(input)
+        .setView(sc.scrollView)
         .setPositiveButton(
             "Choose Save Location…",
             (dialog, which) -> {
@@ -1529,7 +1772,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               startActivityForResult(intent, requestCode);
             })
         .setNeutralButton(
-            "☁️ Upload to Google Drive Directly",
+            "☁️ One-Time Drive Upload Instead",
             (dialog, which) -> uploadBackupDirectlyToGoogleDrive())
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -1559,7 +1802,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       Intent sendIntent = new Intent(Intent.ACTION_SEND);
       sendIntent.setType("application/json");
       sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
-      sendIntent.putExtra(Intent.EXTRA_SUBJECT, "CoreDPC Backup: " + fileName);
+      sendIntent.putExtra(Intent.EXTRA_SUBJECT, "CoreDPC Backup Snapshot: " + fileName);
       sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
       Intent driveIntent = new Intent(sendIntent);
@@ -1568,7 +1811,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         startActivity(driveIntent);
       } else {
         startActivity(
-            Intent.createChooser(sendIntent, "Save Configuration Backup to Google Drive / Cloud"));
+            Intent.createChooser(sendIntent, "Upload One-Time Backup Snapshot to Cloud"));
       }
     } catch (Exception e) {
       Log.w(TAG, "Failed initiating direct Google Drive upload", e);
@@ -1578,53 +1821,42 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
   }
 
-  private void showRestoreBackupOptionsDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
+  private void launchJsonBackupOpenDocument(boolean allFilesFallback) {
+    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    intent.addCategory(Intent.CATEGORY_OPENABLE);
+    if (allFilesFallback) {
+      intent.setType("*/*");
+      startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK);
+    } else {
+      intent.setType("application/json");
+      intent.putExtra(
+          Intent.EXTRA_MIME_TYPES,
+          new String[] {"application/json", "text/json", "text/plain"});
+      startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
     }
-    String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
-    String[] options = {
-      "☁️ Direct Upload to Google Drive (Account & Folder Picker)…",
-      "📂 Import Configuration File (.json from Google Drive / Storage)…",
-      "📤 Export / Save File (" + defaultDeviceFile + ")…",
-      "📋 Manual JSON Paste / Text Import…",
-      "🔍 View / Copy Current JSON Config"
-    };
-
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_restore_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                uploadBackupDirectlyToGoogleDrive();
-              } else if (which == 1) {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-              } else if (which == 2) {
-                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
-              } else if (which == 3) {
-                showManualJsonPasteDialog();
-              } else if (which == 4) {
-                showCurrentJsonConfigDialog();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
   }
 
   private void showManualJsonPasteDialog() {
     Activity activity = getActivity();
-    final EditText input = new EditText(activity);
-    input.setHint("Paste self_control_backup.json content here…");
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Paste Configuration JSON",
+            "Paste the contents of a CoreDPC .json backup file below to restore all rules & lists."));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity, "Paste self_control_backup.json content here…", "");
     input.setTextSize(12);
+    input.setMinLines(4);
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle("Paste Configuration JSON")
-        .setView(input)
+        .setView(sc.scrollView)
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> handleRestoredBackupJson(input.getText().toString().trim()))
@@ -1634,14 +1866,22 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private void showCurrentJsonConfigDialog() {
     Activity activity = getActivity();
-    final EditText input = new EditText(activity);
-    input.setText(SelfControlManager.exportConfigToJson(activity));
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    String jsonText = SelfControlManager.exportConfigToJson(activity);
+    final EditText input = SelfControlDialogUi.createStyledInput(activity, "", jsonText);
     input.setTextSize(11);
     input.setTextIsSelectable(true);
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle("Current Self Control Configuration")
-        .setView(input)
+        .setView(sc.scrollView)
+        .setNeutralButton(
+            "Copy All",
+            (d, w) -> copyAdbCommandToClipboard(activity, "Configuration JSON", jsonText))
         .setPositiveButton(android.R.string.ok, null)
         .show();
   }
@@ -1651,9 +1891,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || TextUtils.isEmpty(json)) {
       return;
     }
+    String trimmed = json.trim();
+    if (!trimmed.startsWith("{")) {
+      Toast.makeText(
+              activity,
+              "Selected file does not look like a valid CoreDPC JSON backup.",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
     int delayMin = SelfControlManager.getDelayMinutes(activity);
     if (delayMin == 0) {
-      if (SelfControlManager.applyImportedConfigJsonDirect(activity, json)) {
+      if (SelfControlManager.applyImportedConfigJsonDirect(activity, trimmed)) {
         Toast.makeText(activity, "Configuration restored successfully", Toast.LENGTH_SHORT).show();
       } else {
         Toast.makeText(activity, "Invalid configuration format", Toast.LENGTH_SHORT).show();
@@ -1664,7 +1913,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
           SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
           "",
-          json,
+          trimmed,
           getString(R.string.self_control_pending_restore_backup));
       Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
@@ -1704,7 +1953,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               ok ? "Configuration exported successfully!" : "Failed to export configuration.",
               Toast.LENGTH_SHORT)
           .show();
-    } else if (requestCode == REQUEST_CODE_RESTORE_GDRIVE_BACKUP) {
+    } else if (requestCode == REQUEST_CODE_RESTORE_GDRIVE_BACKUP
+        || requestCode == REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK) {
       String json = SelfControlManager.readBackupFromUri(activity, uri);
       handleRestoredBackupJson(json);
     }
@@ -1784,9 +2034,17 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    showInfoDialog(activity.getString(titleRes), activity.getString(messageRes));
+  }
+
+  private void showInfoDialog(String title, String message) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
     new AlertDialog.Builder(activity)
-        .setTitle(titleRes)
-        .setMessage(messageRes)
+        .setTitle(title)
+        .setMessage(message)
         .setPositiveButton(R.string.self_control_info_dialog_close, null)
         .show();
   }
@@ -1810,66 +2068,97 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    int authMode = SelfControlManager.getAuthorityMode(activity);
     String authLabel;
-    if (Util.isDeviceOwner(activity)) {
-      authLabel = "✅ Authority Mode: Device Owner (DO — Full Control)";
-    } else if (Util.isProfileOwner(activity)) {
-      authLabel = "⚠️ Authority Mode: Profile Owner (Work Profile Only)";
-    } else if (mDpm != null && mDpm.isAdminActive(mAdminComponent)) {
-      authLabel = "⚠️ Authority Mode: Device Admin (Basic Admin)";
+    String authSub;
+    boolean authDanger = false;
+    if (authMode == SelfControlManager.AUTHORITY_DEVICE_OWNER) {
+      authLabel = "✅ Authority Mode: Device Owner (DO)";
+      authSub = "Full OS-level enforcement active.";
+    } else if (authMode == SelfControlManager.AUTHORITY_PERSONAL_PO) {
+      authLabel = "⚠️ Authority Mode: Personal Profile Owner";
+      authSub = "Most shields active; tap for OS difference & upgrade guide.";
+    } else if (authMode == SelfControlManager.AUTHORITY_WORK_PROFILE_PO) {
+      authLabel = "⚠️ Authority Mode: Work Profile Only";
+      authSub = "Does NOT filter personal apps! Tap for full Device Owner ADB setup.";
+      authDanger = true;
+    } else if (authMode == SelfControlManager.AUTHORITY_ADMIN_ONLY) {
+      authLabel = "⚠️ Authority Mode: Basic Device Admin";
+      authSub = "Limited protections; tap for ADB Device Owner guide.";
+      authDanger = true;
     } else {
-      authLabel = "⚠️ Authority Mode: Unmanaged (Tap for ADB setup)";
+      authLabel = "⚠️ Authority Mode: Unmanaged";
+      authSub = "Tap for ADB Device Owner setup instructions.";
+      authDanger = true;
     }
 
     boolean hasUsage = SelfControlManager.hasUsageStatsPermission(activity);
     boolean hasSecure = SelfControlManager.hasWriteSecureSettingsPermission(activity);
     boolean hasBattery = SelfControlManager.isIgnoringBatteryOptimizations(activity);
 
-    String[] options = {
-      authLabel,
-      (hasUsage ? "✅ " : "⚠️ ")
-          + "Usage Access Permission ("
-          + (hasUsage ? "Granted & Protected" : "Missing — Tap to Grant")
-          + ")",
-      (hasSecure ? "✅ " : "⚡ ")
-          + "Secure Settings ADB Authority ("
-          + (hasSecure ? "Granted — Silent Recovery Active" : "Tap for 1-line ADB Command")
-          + ")",
-      (hasBattery ? "✅ " : "⚠️ ")
-          + "Unrestricted Battery Shield ("
-          + (hasBattery ? "Exempt from Doze" : "Tap to Exempt from Doze")
-          + ")"
-    };
-
-    new AlertDialog.Builder(activity)
-        .setTitle("System Permissions & Authority Health")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                showManagementPrivilegesInfoDialog();
-              } else if (which == 1) {
-                if (!hasUsage) {
-                  try {
-                    startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                  } catch (Exception e) {
-                    Toast.makeText(
-                            activity,
-                            "Unable to open Usage Access Settings",
-                            Toast.LENGTH_SHORT)
-                        .show();
-                  }
-                } else {
-                  showUsageAccessInfoDialog();
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            authLabel, authSub, authDanger, this::showManagementPrivilegesInfoDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (hasUsage ? "✅ " : "⚠️ ") + "Usage Access Permission",
+            hasUsage ? "Granted & Protected — tap for details" : "Missing — tap to open Settings",
+            !hasUsage,
+            () -> {
+              if (!hasUsage) {
+                try {
+                  startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                } catch (Exception e) {
+                  Toast.makeText(
+                          activity,
+                          "Unable to open Usage Access Settings",
+                          Toast.LENGTH_SHORT)
+                      .show();
                 }
-              } else if (which == 2) {
-                showWriteSecureSettingsDialog();
-              } else if (which == 3) {
-                requestBatteryOptimizationExemption();
+              } else {
+                showUsageAccessInfoDialog();
               }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+            }));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (hasSecure ? "✅ " : "⚡ ") + "Secure Settings ADB Authority",
+            hasSecure
+                ? "Granted — silent Accessibility auto-recovery active"
+                : "Not granted — tap for 1-line copyable ADB command",
+            false,
+            this::showWriteSecureSettingsDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (hasBattery ? "✅ " : "⚠️ ") + "Unrestricted Battery Shield",
+            hasBattery ? "Exempt from Android Doze throttling" : "Tap to exempt from Doze",
+            !hasBattery,
+            this::requestBatteryOptimizationExemption));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🔋 OEM Autostart & Background Manager",
+            "Open manufacturer battery manager so guardians aren't killed in background.",
+            false,
+            () -> {
+              try {
+                startActivity(SelfControlManager.getOemAutostartIntent(activity));
+              } catch (Exception e) {
+                Toast.makeText(
+                        activity,
+                        "Could not open OEM battery settings directly",
+                        Toast.LENGTH_SHORT)
+                    .show();
+              }
+            }));
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "System Permissions & Authority Health",
+        "🛡️ Guardian Health Overview",
+        "Ensure CoreDPC has authority and exemption from battery killers so protections never drop.",
+        false,
+        items,
+        "Close");
   }
 
   private void showUnifiedBackupHubDialog() {
@@ -1882,65 +2171,98 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     String linkedName = isLinked ? SelfControlManager.getLinkedBackupDisplayName(activity) : "";
     String defaultDeviceFile = SelfControlManager.getDefaultDeviceBackupFilename();
 
-    String[] options = {
-      "☁️ Direct Upload to Google Drive (Account & Folder Picker)…",
-      isLinked
-          ? ("💾 Save / Update Linked Auto-Backup Now (" + linkedName + ")")
-          : ("🔗 Link Auto-Backup File to Cloud SAF (" + defaultDeviceFile + ")…"),
-      "📂 Import Configuration File (.json from Google Drive / Storage)…",
-      "📤 Export / Save Standalone Backup File (" + defaultDeviceFile + ")…",
-      "📋 Manual JSON Paste / Text Import…",
-      "🔍 View / Copy Current JSON Config",
-      isLinked
-          ? "❌ Unlink Current Auto-Backup File"
-          : "💡 Why Device-Named Backups & Cloud Picker Info"
-    };
-
-    new AlertDialog.Builder(activity)
-        .setTitle("Backup, Export & Import Configuration")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                uploadBackupDirectlyToGoogleDrive();
-              } else if (which == 1) {
-                if (isLinked) {
-                  boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
-                  Toast.makeText(
-                          activity,
-                          ok
-                              ? "Saved latest configuration to " + linkedName
-                              : "Failed writing to backup file. Please create a new backup file.",
-                          Toast.LENGTH_SHORT)
-                      .show();
-                } else {
-                  showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
-                }
-              } else if (which == 2) {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
-              } else if (which == 3) {
-                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP);
-              } else if (which == 4) {
-                showManualJsonPasteDialog();
-              } else if (which == 5) {
-                showCurrentJsonConfigDialog();
-              } else if (which == 6) {
-                if (isLinked) {
-                  SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
-                  Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
-                  refreshUi();
-                } else {
-                  showInfoDialog(
-                      R.string.self_control_gdrive_link_title,
-                      R.string.self_control_gdrive_link_info);
-                }
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            isLinked
+                ? ("🔄 Save Linked Auto-Backup Now (" + linkedName + ")")
+                : ("🔗 Create & Link Continuous Auto-Backup File (" + defaultDeviceFile + ")"),
+            isLinked
+                ? "Overwrites your continuous sync file right now (automatically updates on changes)."
+                : "Recommended: Pick a Drive/Cloud folder via SAF so CoreDPC keeps one file synced automatically.",
+            false,
+            () -> {
+              if (isLinked) {
+                boolean ok = SelfControlManager.writeBackupToUri(activity, Uri.parse(linkedUri));
+                Toast.makeText(
+                        activity,
+                        ok
+                            ? "Saved latest configuration to " + linkedName
+                            : "Failed writing to backup file. Please create a new backup file.",
+                        Toast.LENGTH_SHORT)
+                    .show();
+              } else {
+                showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP);
               }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+            }));
+    if (isLinked) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "📄 Link a Different Auto-Backup File",
+              "Replace " + linkedName + " with a new file location.",
+              false,
+              () ->
+                  showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_LINK_GDRIVE_BACKUP)));
+    }
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "☁️ Upload One-Time Snapshot to Google Drive",
+            "Sends a static snapshot via Google Drive Share. Note: NOT auto-updated when rules change later.",
+            false,
+            this::uploadBackupDirectlyToGoogleDrive));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📂 Import Configuration (.json Filter)",
+            "Opens file picker filtered to .json / text config files in Drive & Storage.",
+            false,
+            () -> launchJsonBackupOpenDocument(false)));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🗂️ Import Any File (Fallback Picker)",
+            "Use if Google Drive hides an older backup .json under a generic MIME type.",
+            false,
+            () -> launchJsonBackupOpenDocument(true)));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📤 Export Standalone Snapshot (" + defaultDeviceFile + ")",
+            "Save a separate snapshot without changing your continuous Auto-Backup link.",
+            false,
+            () -> showBackupFilenamePrompt(defaultDeviceFile, REQUEST_CODE_EXPORT_STANDALONE_BACKUP)));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📋 Paste JSON Text Manually",
+            "Restore by pasting exported JSON text directly.",
+            false,
+            this::showManualJsonPasteDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🔍 View / Copy Current JSON Config",
+            "Inspect or copy your current rules JSON (excludes optional off-device PIN sheets).",
+            false,
+            this::showCurrentJsonConfigDialog));
+    if (isLinked) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "❌ Unlink Current Auto-Backup File",
+              "Stops automatic overwriting of " + linkedName + ".",
+              true,
+              () -> {
+                SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
+                Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
+                refreshUi();
+              }));
+    }
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "Backup, Export & Import",
+        "Auto-Sync Link vs One-Time Upload",
+        "• Auto-Backup Link continuously updates one cloud/storage file whenever rules change.\n"
+            + "• One-Time Drive Upload shares a static copy and is NOT linked for future updates.\n"
+            + "• Note: Optional Screen Lock PINs from the EFRP sheet are never saved to backups.",
+        false,
+        items,
+        getString(android.R.string.cancel));
   }
 
   private void showGitHubUpdatesHubDialog() {
@@ -1957,57 +2279,71 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             + GitHubUpdateManager.getCurrentVersionCode(activity)
             + ")";
 
-    String[] options = {
-      "🚀 Check for Updates Now (Installed: " + ver + ")",
-      "🌐 GitHub Repository Source ("
-          + (TextUtils.isEmpty(slug) ? "Not configured — Tap to set" : slug)
-          + ")",
-      (autoCheck ? "☑ " : "☐ ") + "Automatic Background Update Checks"
-    };
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🚀 Check for Updates Now",
+            "Installed: " + ver,
+            false,
+            this::checkGithubUpdateNow));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🌐 GitLab Repository Source",
+            TextUtils.isEmpty(slug) ? "Not configured — tap to set owner/repo" : slug,
+            false,
+            this::showConfigureRepoDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (autoCheck ? "✅ " : "☐ ") + "Automatic Background Update Checks",
+            autoCheck ? "Enabled — tap to pause" : "Disabled — tap to enable",
+            false,
+            () -> {
+              GitHubUpdateManager.setAutoCheckEnabledDirect(activity, !autoCheck);
+              Toast.makeText(
+                      activity,
+                      !autoCheck
+                          ? "Automatic update checks enabled"
+                          : "Automatic update checks disabled",
+                      Toast.LENGTH_SHORT)
+                  .show();
+              refreshUi();
+            }));
 
-    new AlertDialog.Builder(activity)
-        .setTitle("App Updates & GitHub Releases")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                checkGithubUpdateNow();
-              } else if (which == 1) {
-                showConfigureRepoDialog();
-              } else if (which == 2) {
-                GitHubUpdateManager.setAutoCheckEnabledDirect(activity, !autoCheck);
-                Toast.makeText(
-                        activity,
-                        !autoCheck
-                            ? "Automatic update checks enabled"
-                            : "Automatic update checks disabled",
-                        Toast.LENGTH_SHORT)
-                    .show();
-                refreshUi();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "App Updates & GitLab Releases",
+        null,
+        null,
+        false,
+        items,
+        "Close");
   }
 
   private void showConfigureRepoDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) return;
-    final EditText input = new EditText(activity);
-    input.setHint("e.g. anonymous-org/testdpc-selfcontrol");
-    input.setText(GitHubUpdateManager.getRepoSlug(activity));
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "GitLab Repository Source",
+            "Enter your GitLab repository in 'owner/repo' format (or paste its URL). CoreDPC checks GitLab Releases for silent DPC updates."));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity,
+            "e.g. blockerguy/coredpc",
+            GitHubUpdateManager.getRepoSlug(activity));
+    sc.body.addView(input);
+
     new AlertDialog.Builder(activity)
-        .setTitle("GitHub Repository Source")
-        .setMessage(
-            "Enter your anonymous GitHub repository in the format 'owner/repo' (or paste the GitHub repository URL):\n\n"
-                + "TestDPC will query the latest releases from this repository and can install updates silently in the background.")
-        .setView(input)
+        .setTitle("GitLab Repository Source")
+        .setView(sc.scrollView)
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
               String slug = input.getText().toString().trim();
               GitHubUpdateManager.setRepoSlugDirect(activity, slug);
-              Toast.makeText(activity, "GitHub repository updated.", Toast.LENGTH_SHORT).show();
+              Toast.makeText(activity, "Repository updated.", Toast.LENGTH_SHORT).show();
               refreshUi();
             })
         .setNegativeButton(android.R.string.cancel, null)
@@ -2024,7 +2360,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
 
     final android.app.ProgressDialog progress = new android.app.ProgressDialog(activity);
-    progress.setMessage("Checking GitHub for latest release…");
+    progress.setMessage("Checking GitLab for latest release…");
     progress.setCancelable(false);
     progress.show();
 
@@ -2045,7 +2381,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                   .setTitle("🚀 Update Available: " + release.tagName)
                   .setIcon(android.R.drawable.ic_dialog_info)
                   .setMessage(
-                      "A new production release is available on GitHub!\n\n"
+                      "A new production release is available on GitLab!\n\n"
                           + "• Version: " + release.tagName + sizeMb + "\n"
                           + "• Title: " + release.title + "\n\n"
                           + "Release Notes:\n"
@@ -2063,11 +2399,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                   .setTitle("Up to Date")
                   .setIcon(android.R.drawable.ic_dialog_info)
                   .setMessage(
-                      "You are already running the latest version of TestDPC.\n\n"
+                      "You are already running the latest version of CoreDPC.\n\n"
                           + "• Installed Version: v"
                           + GitHubUpdateManager.getCurrentVersionName(activity)
                           + "\n"
-                          + "• Latest GitHub Release: "
+                          + "• Latest Release: "
                           + release.tagName)
                   .setPositiveButton(android.R.string.ok, null)
                   .show();
@@ -2092,7 +2428,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       Activity activity, GitHubUpdateManager.ReleaseInfo release) {
     final android.app.ProgressDialog downloadProgress = new android.app.ProgressDialog(activity);
     downloadProgress.setTitle("Downloading Update");
-    downloadProgress.setMessage("Connecting to GitHub CDN…");
+    downloadProgress.setMessage("Connecting to release server…");
     downloadProgress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
     downloadProgress.setMax(100);
     downloadProgress.setCancelable(false);

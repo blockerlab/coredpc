@@ -73,6 +73,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -82,7 +83,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -145,6 +150,8 @@ public class SelfControlManager {
   public static final String KEY_LOCKED_DEFAULT_LAUNCHER_PKG = "locked_default_launcher_pkg";
   public static final String KEY_LOCK_DEFAULT_APPS_SETTINGS = "lock_default_apps_settings";
   public static final String KEY_EXCLUSIVE_SUSPENDED_BROWSERS = "exclusive_suspended_browsers";
+  public static final String KEY_EXCLUSIVE_HIDDEN_BROWSERS = "exclusive_hidden_browsers";
+  private static final String KEY_UNMANAGED_CURRENTLY_HIDDEN = "unmanaged_currently_hidden";
   private static final String KEY_EDGE_PLUCKY_ENFORCED = "edge_plucky_enforced";
   private static final String KEY_BROWSER_DOH_MODE = "browser_doh_mode";
   private static final String KEY_BROWSER_DOH_TEMPLATE = "browser_doh_template";
@@ -172,6 +179,8 @@ public class SelfControlManager {
   private static final String KEY_BLOCK_SHORTS_REELS = "block_shorts_reels";
   private static final String KEY_BLOCKED_KEYWORDS = "blocked_keywords";
   private static final String KEY_BLOCKED_SETTINGS_SECTIONS = "blocked_settings_sections";
+  private static final String KEY_CUSTOM_ELEMENT_RULES_JSON = "custom_element_rules_json";
+  private static final String KEY_LAST_CAPTURED_ELEMENT_JSON = "last_captured_element_json";
   private static final String KEY_TELEGRAM_ADULT_SHIELD = "telegram_adult_shield";
   private static final String KEY_TELEGRAM_BLOCK_GLOBAL_SEARCH = "telegram_block_global_search";
   private static final String KEY_TELEGRAM_WHITELIST = "telegram_whitelist";
@@ -186,8 +195,52 @@ public class SelfControlManager {
       "builtin_pack_domain_as_keywords";
   private static final String KEY_URL_BLOCKLIST_AS_KEYWORDS = "url_blocklist_as_keywords";
   private static final String KEY_LOCK_ACCESSIBILITY_IN_SETTINGS = "lock_accessibility_in_settings";
+  private static final String KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS =
+      "lock_accessibility_installed_apps";
+  private static final String KEY_MIGRATED_A11Y_INSTALLED_V2 = "migrated_a11y_installed_v2";
+  private static final String KEY_A11Y_SAFE_MODE_GUARD = "a11y_safe_mode_guard";
+  private static final String KEY_A11Y_FACTORY_RESET_GUARD = "a11y_factory_reset_guard";
   private static final String KEY_LOCK_SPECIAL_ACCESS_SETTINGS = "lock_special_access_settings";
+  private static final String KEY_LOCKED_SPECIAL_PERMISSIONS = "locked_special_permissions";
+
+  public static final String SPECIAL_PERM_HUB = "special_perm_hub";
+  public static final String SPECIAL_PERM_USAGE_ACCESS = "special_perm_usage_access";
+  public static final String SPECIAL_PERM_OVERLAY = "special_perm_overlay";
+  public static final String SPECIAL_PERM_DEVICE_ADMIN = "special_perm_device_admin";
+  public static final String SPECIAL_PERM_ALARMS = "special_perm_alarms";
+  public static final String SPECIAL_PERM_MODIFY_SETTINGS = "special_perm_modify_settings";
+  public static final String SPECIAL_PERM_NOTIFICATION_ACCESS = "special_perm_notification_access";
+  public static final String SPECIAL_PERM_ALL_FILES_AND_UNKNOWN =
+      "special_perm_all_files_and_unknown";
+
+  public static final String[] ALL_SPECIAL_PERMISSION_KEYS = {
+    SPECIAL_PERM_HUB,
+    SPECIAL_PERM_USAGE_ACCESS,
+    SPECIAL_PERM_OVERLAY,
+    SPECIAL_PERM_DEVICE_ADMIN,
+    SPECIAL_PERM_ALARMS,
+    SPECIAL_PERM_MODIFY_SETTINGS,
+    SPECIAL_PERM_NOTIFICATION_ACCESS,
+    SPECIAL_PERM_ALL_FILES_AND_UNKNOWN
+  };
+  private static final String KEY_AUTO_APPLY_PENDING_CHANGES = "auto_apply_pending_changes";
   private static final String KEY_KEYWORD_EXEMPT_PACKAGES = "keyword_exempt_packages";
+  private static final String KEY_SAFE_APPS_DOMAIN_ONLY = "safe_apps_domain_only";
+  private static final String KEY_SCRUB_EDITABLE_TEXT = "scrub_editable_text";
+  private static final String KEY_LOCKOUT_OVERLAY_ENABLED = "lockout_overlay_enabled";
+  private static final String KEY_BLOCK_PAGE_BASE_DELAY_SECONDS = "block_page_base_delay_seconds";
+  public static final int DEFAULT_BLOCK_PAGE_BASE_DELAY_SECONDS = 3;
+  public static final int MIN_BLOCK_PAGE_BASE_DELAY_SECONDS = 1;
+  public static final int MAX_BLOCK_PAGE_BASE_DELAY_SECONDS = 120;
+  private static final String KEY_BROWSER_SCROLL_SYNC_LOCK = "browser_scroll_sync_lock";
+  private static final String KEY_SMART_APP_SHIELD_ENABLED = "smart_app_shield_enabled";
+  private static final String KEY_APP_SHIELD_MODE = "app_shield_mode";
+  private static final String KEY_DEFAULT_UNCATEGORIZED_TIER = "default_uncategorized_tier";
+  private static final String KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES =
+      "custom_tier_full_scan_packages";
+  private static final String KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES =
+      "custom_tier_web_only_packages";
+  private static final String KEY_HIGH_RISK_UGC_PACKAGES = "high_risk_ugc_packages";
   private static final String KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES = "blocked_in_app_webview_packages";
   private static final String KEY_SCREEN_BLOCK_TOAST_MODE = "screen_block_toast_mode";
   private static final String KEY_BLOCK_UNMANAGED_BROWSERS = "block_unmanaged_browsers";
@@ -199,10 +252,26 @@ public class SelfControlManager {
   private static final String KEY_PANIC_LOCK_END_MILLIS = "panic_lock_end_millis";
   private static final String KEY_PANIC_LOCK_PACKAGES = "panic_lock_packages";
   private static final String KEY_PANIC_CURRENTLY_SUSPENDED = "panic_currently_suspended";
+  private static final String KEY_MANUALLY_SUSPENDED_PACKAGES = "manually_suspended_packages";
+  private static final String KEY_ACCESSIBILITY_TAMPER_SUSPENDED = "accessibility_tamper_suspended";
   private static final String KEY_PROTECTED_COMPANION_APPS = "protected_companion_apps";
+  private static final String KEY_PROTECTED_GUARD_BOX_ACTION = "protected_guard_box_action";
   private static final String KEY_GUARDIAN_APP_OPTIONS_JSON = "guardian_app_options_json";
   private static final String KEY_BASELINE_FLOOR_MINUTES = "baseline_floor_minutes";
   private static final String KEY_BASELINE_POLICIES = "baseline_policies";
+  private static final String KEY_EFRP_ACCOUNT_LABELS = "efrp_account_labels_json";
+  private static final String KEY_EFRP_RECOVERY_KIT_EXPORTED = "efrp_recovery_kit_exported";
+
+  // Privacy-first local progress & onboarding state (100% on-device)
+  private static final String KEY_ONBOARDING_COMPLETED = "onboarding_completed";
+  private static final String KEY_PROTECTION_START_EPOCH_MS = "protection_start_epoch_ms";
+  private static final String KEY_TOTAL_BLOCKS_COUNT = "stats_total_blocks_count";
+  private static final String KEY_TODAY_BLOCKS_DAY = "stats_today_blocks_day";
+  private static final String KEY_TODAY_BLOCKS_COUNT = "stats_today_blocks_count";
+  private static final String KEY_STATS_URL_COUNT = "stats_url_blocks_count";
+  private static final String KEY_STATS_KEYWORD_COUNT = "stats_keyword_blocks_count";
+  private static final String KEY_STATS_ELEMENT_COUNT = "stats_element_blocks_count";
+  private static final String KEY_STATS_APP_COUNT = "stats_app_blocks_count";
 
   public static final int GUARDIAN_OPT_UNINSTALL = 1;
   public static final int GUARDIAN_OPT_APP_INFO = 2;
@@ -261,6 +330,8 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_BROWSER_DOH = "set_browser_doh";
   public static final String ACTION_TYPE_SET_BROWSER_EXTENSIONS = "set_browser_extensions";
   public static final String ACTION_TYPE_SET_URL_BLOCKLIST = "set_url_blocklist";
+  public static final String ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS =
+      "set_url_blocklist_as_keywords";
   public static final String ACTION_TYPE_SET_PRIVATE_DNS = "set_private_dns";
   public static final String ACTION_TYPE_CLEAR_PASSCODE = "clear_passcode";
   public static final String ACTION_TYPE_EMERGENCY_RESET = "emergency_reset";
@@ -270,6 +341,18 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_BLOCKED_KEYWORDS = "set_blocked_keywords";
   public static final String ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS =
       "set_blocked_settings_sections";
+  public static final String ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES = "set_custom_element_rules";
+
+  public static final String ELEMENT_ACTION_PROACTIVE_SHIELD = "PROACTIVE_SHIELD";
+  public static final String ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB = "BLOCK_PAGE_CLEAN_TAB";
+  public static final String ELEMENT_ACTION_BLOCK_PAGE_HOME = "BLOCK_PAGE_HOME";
+  public static final String ELEMENT_ACTION_EJECT_ON_MATCH = "EJECT_ON_MATCH";
+  public static final String ELEMENT_ACTION_REVERT_SWITCH_ON = "REVERT_SWITCH_ON";
+  public static final String ELEMENT_ACTION_REVERT_SWITCH_OFF = "REVERT_SWITCH_OFF";
+  public static final String ELEMENT_ACTION_SHIELD_AND_REVERT_ON = "SHIELD_AND_REVERT_ON";
+  public static final String ELEMENT_ACTION_SHIELD_AND_REVERT_OFF = "SHIELD_AND_REVERT_OFF";
+  public static final String EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW =
+      "com.afwsamples.testdpc.OPEN_CUSTOM_ELEMENT_REVIEW";
   public static final String ACTION_TYPE_SET_TELEGRAM_SHIELD = "set_telegram_shield";
   public static final String ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH =
       "set_telegram_global_search";
@@ -278,10 +361,16 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_PACK_SUB_CATEGORIES = "set_pack_sub_categories";
   public static final String ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS =
       "set_builtin_pack_exceptions";
+  public static final String ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS =
+      "set_builtin_domains_as_keywords";
   public static final String ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS =
       "set_lock_accessibility_settings";
+  public static final String ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS =
+      "set_lock_a11y_installed_apps";
   public static final String ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS =
       "set_lock_special_access_settings";
+  public static final String ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS =
+      "set_locked_special_permissions";
   public static final String ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES =
       "set_keyword_exempt_packages";
   public static final String ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS =
@@ -297,6 +386,30 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_BASELINE_POLICIES = "set_baseline_policies";
   public static final String ACTION_TYPE_SET_SEARCH_ENGINE_MODE = "set_search_engine_mode";
   public static final String ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES = "set_allowed_search_engines";
+  public static final String ACTION_TYPE_SET_LOCKOUT_OVERLAY = "set_lockout_overlay";
+  public static final String ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS =
+      "set_block_page_delay_seconds";
+  public static final String ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK =
+      "set_browser_scroll_sync_lock";
+  public static final String ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY = "set_safe_apps_domain_only";
+  public static final String ACTION_TYPE_SET_SCRUB_EDITABLE_TEXT = "set_scrub_editable_text";
+  public static final String ACTION_TYPE_SET_SMART_APP_SHIELD = "set_smart_app_shield";
+  public static final String ACTION_TYPE_SET_APP_SHIELD_MODE = "set_app_shield_mode";
+  public static final String ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER =
+      "set_default_uncategorized_tier";
+  public static final String ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES = "set_custom_tier_packages";
+  public static final String ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES = "set_high_risk_ugc_packages";
+  public static final String ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD = "set_a11y_safe_mode_guard";
+  public static final String ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD =
+      "set_a11y_factory_reset_guard";
+  public static final String ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION =
+      "set_protected_guard_box_action";
+
+  public static final int AUTHORITY_NONE = 0;
+  public static final int AUTHORITY_ADMIN_ONLY = 1;
+  public static final int AUTHORITY_WORK_PROFILE_PO = 2;
+  public static final int AUTHORITY_PERSONAL_PO = 3;
+  public static final int AUTHORITY_DEVICE_OWNER = 4;
 
   private static JSONObject sCachedPackJson;
   private static List<String> sCachedBuiltinDomains;
@@ -371,6 +484,7 @@ public class SelfControlManager {
     public final String displayTitle;
     public final long requestedAtMillis;
     public final long readyAtMillis;
+    public final boolean autoApplyWhenReady;
 
     public PendingChange(
         String id,
@@ -380,6 +494,26 @@ public class SelfControlManager {
         String displayTitle,
         long requestedAtMillis,
         long readyAtMillis) {
+      this(
+          id,
+          actionType,
+          targetKey,
+          targetValue,
+          displayTitle,
+          requestedAtMillis,
+          readyAtMillis,
+          false);
+    }
+
+    public PendingChange(
+        String id,
+        String actionType,
+        String targetKey,
+        String targetValue,
+        String displayTitle,
+        long requestedAtMillis,
+        long readyAtMillis,
+        boolean autoApplyWhenReady) {
       this.id = id;
       this.actionType = actionType;
       this.targetKey = targetKey;
@@ -387,18 +521,20 @@ public class SelfControlManager {
       this.displayTitle = displayTitle;
       this.requestedAtMillis = requestedAtMillis;
       this.readyAtMillis = readyAtMillis;
+      this.autoApplyWhenReady = autoApplyWhenReady;
     }
 
     public boolean isReady(long nowMillis) {
-      return nowMillis >= readyAtMillis && !isExpired(nowMillis);
+      return nowMillis >= readyAtMillis;
     }
 
     public boolean isExpired(long nowMillis) {
-      return nowMillis > getExpiresAtMillis();
+      // Never auto-relock / discard a completed cooldown request if the user forgets to open the app
+      return false;
     }
 
     public long getExpiresAtMillis() {
-      return readyAtMillis + APPLY_WINDOW_MILLIS;
+      return Long.MAX_VALUE;
     }
 
     public long getRemainingMillis(long nowMillis) {
@@ -406,7 +542,7 @@ public class SelfControlManager {
     }
 
     public long getRemainingApplyWindowMillis(long nowMillis) {
-      return Math.max(0L, getExpiresAtMillis() - nowMillis);
+      return Long.MAX_VALUE;
     }
 
     public JSONObject toJson() throws JSONException {
@@ -418,6 +554,7 @@ public class SelfControlManager {
       obj.put("displayTitle", displayTitle);
       obj.put("requestedAtMillis", requestedAtMillis);
       obj.put("readyAtMillis", readyAtMillis);
+      obj.put("autoApplyWhenReady", autoApplyWhenReady);
       return obj;
     }
 
@@ -429,7 +566,8 @@ public class SelfControlManager {
           obj.optString("targetValue", ""),
           obj.getString("displayTitle"),
           obj.getLong("requestedAtMillis"),
-          obj.getLong("readyAtMillis"));
+          obj.getLong("readyAtMillis"),
+          obj.optBoolean("autoApplyWhenReady", false));
     }
 
     @Override
@@ -493,13 +631,28 @@ public class SelfControlManager {
       Log.w(TAG, "Could not enforce DPC and companion user-control protection", e);
     }
 
-    // Auto-grant and permanently lock all declared runtime permissions for CoreDPC itself
-    // so the user cannot revoke them in Android Settings -> Apps -> Permissions
+    // Auto-grant and permanently lock non-location runtime permissions for CoreDPC itself,
+    // and explicitly clear any location permissions so Android never displays a location spy alert.
     try {
+      String[] locationPerms = {
+        android.Manifest.permission.ACCESS_FINE_LOCATION,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      };
+      for (String locPerm : locationPerms) {
+        try {
+          dpm.setPermissionGrantState(
+              admin, selfPkg, locPerm, DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED);
+        } catch (Exception ignored) {
+        }
+      }
       PackageManager pm = context.getPackageManager();
       PackageInfo pi = pm.getPackageInfo(selfPkg, PackageManager.GET_PERMISSIONS);
       if (pi != null && pi.requestedPermissions != null) {
         for (String perm : pi.requestedPermissions) {
+          if (perm != null && perm.contains("LOCATION")) {
+            continue;
+          }
           try {
             dpm.setPermissionGrantState(
                 admin,
@@ -538,6 +691,50 @@ public class SelfControlManager {
       }
     } catch (Exception e) {
       Log.d(TAG, "AppOps reflection not supported for self: " + e.getMessage());
+    }
+  }
+
+  /**
+   * Returns true if Android's OS-level {@code setUserControlDisabledPackages} policy is actively
+   * locking {@code pkg} (meaning Force stop, Disable, and Clear data are natively disabled).
+   */
+  public static boolean isOsUserControlDisabledForPackage(Context context, String pkg) {
+    if (context == null || TextUtils.isEmpty(pkg) || Util.SDK_INT < VERSION_CODES.R) {
+      return false;
+    }
+    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return false;
+    }
+    try {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      if (dpm == null || admin == null) {
+        return false;
+      }
+      List<String> disabled = dpm.getUserControlDisabledPackages(admin);
+      return disabled != null && disabled.contains(pkg);
+    } catch (Exception ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * Returns true if Android's OS-level {@code setUninstallBlocked} policy is actively blocking
+   * uninstall of {@code pkg}.
+   */
+  public static boolean isOsUninstallBlockedForPackage(Context context, String pkg) {
+    if (context == null || TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return false;
+    }
+    try {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      return dpm != null && admin != null && dpm.isUninstallBlocked(admin, pkg);
+    } catch (Exception ignored) {
+      return false;
     }
   }
 
@@ -631,6 +828,7 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_BUILTIN_ADULT_PACK:
       case ACTION_TYPE_SET_PACK_SUB_CATEGORIES:
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
+      case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
         return BASELINE_POLICY_ADULT_PACK;
 
       case ACTION_TYPE_SET_BROWSER_POLICY:
@@ -643,6 +841,7 @@ public class SelfControlManager {
         return null;
 
       case ACTION_TYPE_SET_URL_BLOCKLIST:
+      case ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS:
         return BASELINE_POLICY_URL_BLOCKLIST;
 
       case ACTION_TYPE_SET_VPN_GUARD:
@@ -657,6 +856,10 @@ public class SelfControlManager {
         return BASELINE_POLICY_PRIVATE_DNS;
 
       case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
+      case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
+      case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
+      case ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS:
+      case ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION:
         return BASELINE_POLICY_LOCK_ACCESSIBILITY;
 
       case ACTION_TYPE_SET_YOUTUBE_RESTRICT:
@@ -784,6 +987,73 @@ public class SelfControlManager {
   }
 
   @TargetApi(VERSION_CODES.N)
+  private static final long SELF_INITIATED_PKG_EVENT_TTL_NS = 15_000_000_000L;
+  private static final ConcurrentHashMap<String, Long> sSelfInitiatedPkgEvents =
+      new ConcurrentHashMap<>();
+
+  public static void markSelfInitiatedPackageChange(String packageName) {
+    if (packageName != null && !packageName.isEmpty()) {
+      sSelfInitiatedPkgEvents.put(packageName, System.nanoTime());
+    }
+  }
+
+  public static boolean isSelfInitiatedPackageChangeRecent(String packageName) {
+    if (packageName == null || packageName.isEmpty()) {
+      return false;
+    }
+    Long ts = sSelfInitiatedPkgEvents.get(packageName);
+    if (ts == null) {
+      return false;
+    }
+    if ((System.nanoTime() - ts) <= SELF_INITIATED_PKG_EVENT_TTL_NS) {
+      return true;
+    }
+    sSelfInitiatedPkgEvents.remove(packageName, ts);
+    return false;
+  }
+
+  private static boolean isPackageInstalledEvenIfHidden(
+      Context context,
+      PackageManager pm,
+      DevicePolicyManager dpm,
+      ComponentName admin,
+      String pkg) {
+    try {
+      pm.getApplicationInfo(pkg, 0);
+      return true;
+    } catch (PackageManager.NameNotFoundException e) {
+      if (Util.SDK_INT >= VERSION_CODES.N
+          && dpm != null
+          && admin != null
+          && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
+        try {
+          pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+          return dpm.isApplicationHidden(admin, pkg);
+        } catch (Exception ignored) {
+        }
+      }
+      return false;
+    }
+  }
+
+  @TargetApi(VERSION_CODES.LOLLIPOP)
+  private static boolean setApplicationHiddenIdempotent(
+      DevicePolicyManager dpm, ComponentName admin, String pkg, boolean hidden) {
+    if (dpm == null || admin == null || TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    boolean currentlyHidden = false;
+    try {
+      currentlyHidden = dpm.isApplicationHidden(admin, pkg);
+    } catch (Exception ignored) {
+    }
+    if (currentlyHidden == hidden) {
+      return true;
+    }
+    markSelfInitiatedPackageChange(pkg);
+    return dpm.setApplicationHidden(admin, pkg, hidden);
+  }
+
   public static void onNewPackageInstalled(Context context, String packageName) {
     if (Util.SDK_INT < VERSION_CODES.N || TextUtils.isEmpty(packageName)) {
       return;
@@ -791,9 +1061,14 @@ public class SelfControlManager {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return;
     }
+    // Never treat unhiding/re-hiding triggered by CoreDPC itself as a fresh app install.
+    if (isSelfInitiatedPackageChangeRecent(packageName)) {
+      return;
+    }
     // Re-apply browser & Smart WebView policies so the new package also receives WebView rules
     applyBrowserAndWebViewPolicies(context);
     reconcileUnmanagedBrowsers(context);
+    reconcileExclusiveBrowserMode(context);
 
     if (getInstallMode(context) != INSTALL_MODE_SMART) {
       return;
@@ -831,13 +1106,16 @@ public class SelfControlManager {
       applyUserRestrictionWithAutoTime(context, UserManager.DISALLOW_CONFIG_DATE_TIME, true);
     }
     reconcileExpiredLeases(context);
+    getPendingChanges(context);
     reconcileScheduledWindow(context);
     reconcilePanicLock(context);
     reconcileUnmanagedBrowsers(context);
+    reconcileExclusiveBrowserMode(context);
     reconcileDailyQuotas(context);
     reconcileAccessibilityTamperGuard(context);
     reconcilePrivateDns(context);
     checkAndNotifyZeroDelay(context);
+    ensureManualSuspendedMigrated(context);
 
     if (getInstallMode(context) != INSTALL_MODE_SMART) {
       return;
@@ -915,6 +1193,218 @@ public class SelfControlManager {
     recordAppLease(context, packageName, getUnlockLeaseMinutes(context));
   }
 
+  /**
+   * Returns the name of the first active rule/owner requiring {@code pkg} to stay suspended, or
+   * {@code null} if nothing currently requires its suspension.
+   */
+  static String getFirstSuspensionReason(
+      String pkg,
+      boolean isManualSuspended,
+      boolean isSmartModeUnapproved,
+      Set<String> suspendedBySchedule,
+      Set<String> suspendedByQuota,
+      Set<String> suspendedByPanic,
+      Set<String> suspendedByUnmanaged,
+      Set<String> suspendedByExclusive,
+      Set<String> suspendedByTamper) {
+    if (pkg == null) {
+      return null;
+    }
+    if (isManualSuspended) {
+      return "Manual Suspension";
+    }
+    if (isSmartModeUnapproved) {
+      return "Smart Install Mode";
+    }
+    if (suspendedBySchedule != null && suspendedBySchedule.contains(pkg)) {
+      return "Active Schedule";
+    }
+    if (suspendedByQuota != null && suspendedByQuota.contains(pkg)) {
+      return "Daily Quota";
+    }
+    if (suspendedByPanic != null && suspendedByPanic.contains(pkg)) {
+      return "Panic Lock";
+    }
+    if (suspendedByUnmanaged != null && suspendedByUnmanaged.contains(pkg)) {
+      return "Unmanaged Browser Lock";
+    }
+    if (suspendedByExclusive != null && suspendedByExclusive.contains(pkg)) {
+      return "Exclusive Browser Mode";
+    }
+    if (suspendedByTamper != null && suspendedByTamper.contains(pkg)) {
+      return "Accessibility Tamper Guard";
+    }
+    return null;
+  }
+
+  static boolean shouldPackageRemainSuspended(
+      String pkg,
+      boolean isManualSuspended,
+      boolean isSmartModeUnapproved,
+      Set<String> suspendedBySchedule,
+      Set<String> suspendedByQuota,
+      Set<String> suspendedByPanic,
+      Set<String> suspendedByUnmanaged,
+      Set<String> suspendedByExclusive,
+      Set<String> suspendedByTamper) {
+    return getFirstSuspensionReason(
+            pkg,
+            isManualSuspended,
+            isSmartModeUnapproved,
+            suspendedBySchedule,
+            suspendedByQuota,
+            suspendedByPanic,
+            suspendedByUnmanaged,
+            suspendedByExclusive,
+            suspendedByTamper)
+        != null;
+  }
+
+  @TargetApi(VERSION_CODES.N)
+  private static void ensureManualSuspendedMigrated(Context context) {
+    if (Util.SDK_INT < VERSION_CODES.N) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    if (prefs.contains(KEY_MANUALLY_SUSPENDED_PACKAGES)) {
+      return;
+    }
+    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return;
+    }
+    Set<String> ruleOwned = new HashSet<>();
+    ruleOwned.addAll(prefs.getStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, Collections.emptySet()));
+    ruleOwned.addAll(prefs.getStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()));
+    ruleOwned.addAll(prefs.getStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet()));
+    ruleOwned.addAll(prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, Collections.emptySet()));
+    ruleOwned.addAll(prefs.getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()));
+    ruleOwned.addAll(
+        prefs.getStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, Collections.emptySet()));
+
+    boolean smartMode = getInstallMode(context) == INSTALL_MODE_SMART;
+    boolean hasApproved = prefs.contains(KEY_APPROVED_PACKAGES);
+    Set<String> approved =
+        hasApproved
+            ? prefs.getStringSet(KEY_APPROVED_PACKAGES, Collections.emptySet())
+            : Collections.emptySet();
+
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    PackageManager pm = context.getPackageManager();
+    Set<String> manual = new HashSet<>();
+    for (android.content.pm.ApplicationInfo info : pm.getInstalledApplications(0)) {
+      String pkg = info.packageName;
+      if (ruleOwned.contains(pkg) || isExemptSystemPackage(context, pkg)) {
+        continue;
+      }
+      if (smartMode && hasApproved && !approved.contains(pkg)) {
+        continue;
+      }
+      try {
+        if (dpm.isPackageSuspended(admin, pkg)) {
+          manual.add(pkg);
+        }
+      } catch (PackageManager.NameNotFoundException | IllegalArgumentException ignored) {
+      }
+    }
+    prefs.edit().putStringSet(KEY_MANUALLY_SUSPENDED_PACKAGES, manual).apply();
+  }
+
+  public static void setPackageManuallySuspended(
+      Context context, String packageName, boolean suspended) {
+    if (TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    ensureManualSuspendedMigrated(context);
+    SharedPreferences prefs = getPrefs(context);
+    Set<String> manual =
+        new HashSet<>(
+            prefs.getStringSet(KEY_MANUALLY_SUSPENDED_PACKAGES, Collections.emptySet()));
+    if (suspended) {
+      manual.add(packageName);
+    } else {
+      manual.remove(packageName);
+    }
+    prefs.edit().putStringSet(KEY_MANUALLY_SUSPENDED_PACKAGES, manual).apply();
+  }
+
+  /**
+   * Returns a human-readable blocking reason if any active rule or manual suspension still requires
+   * {@code packageName} to stay suspended, or {@code null} if safe to unsuspend.
+   */
+  public static String getActiveSuspensionHoldReason(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return null;
+    }
+    ensureManualSuspendedMigrated(context);
+    SharedPreferences prefs = getPrefs(context);
+    Set<String> manual =
+        prefs.getStringSet(KEY_MANUALLY_SUSPENDED_PACKAGES, Collections.emptySet());
+    boolean isManual = manual.contains(packageName);
+    boolean isSmartUnapproved =
+        getInstallMode(context) == INSTALL_MODE_SMART
+            && !isExemptSystemPackage(context, packageName)
+            && prefs.contains(KEY_APPROVED_PACKAGES)
+            && !prefs.getStringSet(KEY_APPROVED_PACKAGES, Collections.emptySet())
+                .contains(packageName);
+    return getFirstSuspensionReason(
+        packageName,
+        isManual,
+        isSmartUnapproved,
+        prefs.getStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, Collections.emptySet()),
+        prefs.getStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()),
+        prefs.getStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet()),
+        prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, Collections.emptySet()),
+        prefs.getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()),
+        prefs.getStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, Collections.emptySet()));
+  }
+
+  @TargetApi(VERSION_CODES.N)
+  private static void unsuspendPackagesIfUnheld(Context context, Collection<String> packages) {
+    if (Util.SDK_INT < VERSION_CODES.N || packages == null || packages.isEmpty()) {
+      return;
+    }
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    for (String pkg : packages) {
+      String holdReason = getActiveSuspensionHoldReason(context, pkg);
+      if (holdReason != null) {
+        Log.i(TAG, "Retaining suspension on " + pkg + " due to active " + holdReason);
+        continue;
+      }
+      try {
+        dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
+      } catch (Exception e) {
+        Log.w(TAG, "Failed unsuspending " + pkg, e);
+      }
+    }
+  }
+
+  /**
+   * Explicitly releases manual/Smart-Mode hold on {@code packageName} and unsuspends it unless an
+   * active policy rule still locks it. Returns {@code ""} if unsuspended, a non-empty hold reason
+   * if still locked by another rule, or {@code null} if {@link DevicePolicyManager} rejected it.
+   */
+  @TargetApi(VERSION_CODES.N)
+  public static String tryExplicitUnsuspendPackage(
+      Context context, String packageName, int leaseMinutes) {
+    if (Util.SDK_INT < VERSION_CODES.N || TextUtils.isEmpty(packageName)) {
+      return null;
+    }
+    setPackageManuallySuspended(context, packageName, false);
+    markPackageApproved(context, packageName);
+    recordAppLease(context, packageName, leaseMinutes);
+    String holdReason = getActiveSuspensionHoldReason(context, packageName);
+    if (holdReason != null) {
+      Log.i(TAG, "Manual suspension cleared for " + packageName + ", held by " + holdReason);
+      return holdReason;
+    }
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    String[] failed = dpm.setPackagesSuspended(admin, new String[] {packageName}, false);
+    return (failed != null && failed.length == 0) ? "" : null;
+  }
+
   @TargetApi(VERSION_CODES.N)
   public static void reconcileExpiredLeases(Context context) {
     SharedPreferences prefs = getPrefs(context);
@@ -936,6 +1426,9 @@ public class SelfControlManager {
         if (now >= expiresAt) {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
           removePackageFromApproved(context, pkg);
+          if (getInstallMode(context) != INSTALL_MODE_SMART) {
+            setPackageManuallySuspended(context, pkg, true);
+          }
           expiredKeys.add(pkg);
           Log.i(TAG, "Temporary unlock lease expired; re-suspended: " + pkg);
         }
@@ -993,21 +1486,20 @@ public class SelfControlManager {
     getPrefs(context).edit().putStringSet(KEY_SCHEDULE_PACKAGES, new HashSet<>(packages)).apply();
     removePendingChange(context, ACTION_TYPE_SET_SCHEDULE_PACKAGES);
 
-    // If any packages were removed while suspended by schedule, unsuspend them
+    // If any packages were removed while suspended by schedule, unsuspend them unless held by another rule
     if (Util.SDK_INT >= VERSION_CODES.N) {
       SharedPreferences prefs = getPrefs(context);
       Set<String> suspendedBySchedule =
           new HashSet<>(
               prefs.getStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, Collections.emptySet()));
-      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      List<String> candidatesToUnsuspend = new ArrayList<>();
       for (String removedPkg : prev) {
-        if (!packages.contains(removedPkg) && suspendedBySchedule.contains(removedPkg)) {
-          dpm.setPackagesSuspended(admin, new String[] {removedPkg}, false);
-          suspendedBySchedule.remove(removedPkg);
+        if (!packages.contains(removedPkg) && suspendedBySchedule.remove(removedPkg)) {
+          candidatesToUnsuspend.add(removedPkg);
         }
       }
       prefs.edit().putStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, suspendedBySchedule).apply();
+      unsuspendPackagesIfUnheld(context, candidatesToUnsuspend);
     }
     reconcileScheduledWindow(context);
   }
@@ -1052,26 +1544,24 @@ public class SelfControlManager {
         new HashSet<>(
             prefs.getStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, Collections.emptySet()));
 
-    // Unsuspend any package that was previously suspended by schedule but is no longer in an active window
-    Set<String> toUnsuspend = new HashSet<>(suspendedBySchedule);
-    toUnsuspend.removeAll(activeScheduledPkgs);
-    for (String pkg : toUnsuspend) {
-      dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
-      suspendedBySchedule.remove(pkg);
-    }
-
-    // Suspend packages in any currently active schedule window
+    // Suspend packages in any currently active schedule window first, claim ownership even if already suspended
     for (String pkg : activeScheduledPkgs) {
       try {
         if (!dpm.isPackageSuspended(admin, pkg)) {
           dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
-          suspendedBySchedule.add(pkg);
         }
+        suspendedBySchedule.add(pkg);
       } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
         Log.w(TAG, "Failed suspending scheduled pkg: " + pkg, e);
       }
     }
+
+    // Release packages no longer in any active window, persisting before checking other owners
+    Set<String> toUnsuspend = new HashSet<>(suspendedBySchedule);
+    toUnsuspend.removeAll(activeScheduledPkgs);
+    suspendedBySchedule.removeAll(toUnsuspend);
     prefs.edit().putStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, suspendedBySchedule).apply();
+    unsuspendPackagesIfUnheld(context, toUnsuspend);
   }
 
   // --- Browser & WebView Enterprise Hardening ---
@@ -1114,15 +1604,28 @@ public class SelfControlManager {
     return getPrefs(context).getBoolean(KEY_BLOCK_IN_APP_BROWSERS, false);
   }
 
+  static boolean isLockDefaultBrowserEnabled(SharedPreferences prefs) {
+    return prefs.getBoolean(KEY_LOCK_DEFAULT_BROWSER, false)
+        || prefs.getBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false);
+  }
+
   public static boolean isLockDefaultBrowserEnabled(Context context) {
-    return getPrefs(context).getBoolean(KEY_LOCK_DEFAULT_BROWSER, false);
+    return isLockDefaultBrowserEnabled(getPrefs(context));
   }
 
   public static void setBrowserPolicyBooleanDirect(
       Context context, String policyKey, boolean enabled) {
-    getPrefs(context).edit().putBoolean(policyKey, enabled).apply();
+    SharedPreferences.Editor ed = getPrefs(context).edit().putBoolean(policyKey, enabled);
+    if (KEY_LOCK_DEFAULT_BROWSER.equals(policyKey) && !enabled) {
+      // Turning off Lock Default Browser cleanly exits Exclusive Browser Mode & unhides browsers.
+      ed.putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false);
+    }
+    ed.apply();
     removePendingChange(context, ACTION_TYPE_SET_BROWSER_POLICY + ":" + policyKey);
     if (KEY_LOCK_DEFAULT_BROWSER.equals(policyKey)) {
+      if (!enabled) {
+        removePendingChange(context, ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE);
+      }
       updatePersistentDefaultBrowserLock(context, enabled);
     } else {
       applyBrowserAndWebViewPolicies(context);
@@ -1393,6 +1896,34 @@ public class SelfControlManager {
     applyBrowserAndWebViewPolicies(context);
   }
 
+  /** Normalizes a raw extension list into a lowercase set of trimmed entries for diff checks. */
+  public static Set<String> parseExtensionLineSet(String raw) {
+    Set<String> set = new HashSet<>();
+    if (raw == null) {
+      return set;
+    }
+    for (String part : raw.split("[\n,]")) {
+      String trimmed = part.trim().toLowerCase(Locale.US);
+      if (!trimmed.isEmpty()) {
+        set.add(trimmed);
+      }
+    }
+    return set;
+  }
+
+  /**
+   * Returns true if {@code newRaw} removes or alters any entry present in {@code currentRaw},
+   * preventing cooldown bypasses via length-padding or replacement.
+   */
+  public static boolean areExtensionListsLoosened(String currentRaw, String newRaw) {
+    Set<String> currentSet = parseExtensionLineSet(currentRaw);
+    if (currentSet.isEmpty()) {
+      return false;
+    }
+    Set<String> newSet = parseExtensionLineSet(newRaw);
+    return !newSet.containsAll(currentSet);
+  }
+
   // --- Optional Shorts/Reels, Keyword & Settings Section Guard ---
 
   public static boolean isAccessibilityGuardServiceEnabled(Context context) {
@@ -1575,6 +2106,7 @@ public class SelfControlManager {
   public static void setBuiltinPackDomainsAsKeywordsDirect(Context context, boolean enabled) {
     getPrefs(context).edit().putBoolean(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS, enabled).apply();
     sLastBuiltinPackConfigSignature = null;
+    removePendingChange(context, ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS);
   }
 
   public static boolean isUrlBlocklistAsKeywordsEnabled(Context context) {
@@ -1583,6 +2115,7 @@ public class SelfControlManager {
 
   public static void setUrlBlocklistAsKeywordsDirect(Context context, boolean enabled) {
     getPrefs(context).edit().putBoolean(KEY_URL_BLOCKLIST_AS_KEYWORDS, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS);
   }
 
   public static String getBuiltinPackConfigSignature(Context context) {
@@ -1629,6 +2162,7 @@ public class SelfControlManager {
       new HashSet<>(
           Arrays.asList(
               "home", "back", "next", "more", "menu", "info", "help", "free", "open", "play",
+              "xxx", "xxxx", "xxxxx", "xxxxxx", "cvv", "cvc", "iban", "visa", "mastercard",
               "view", "page", "site", "main", "work", "time", "chat", "news", "mail", "file",
               "save", "edit", "copy", "link", "send", "call", "text", "read", "find", "book",
               "note", "apps", "data", "wifi", "sync", "dark", "lock", "safe", "test", "core",
@@ -1639,6 +2173,16 @@ public class SelfControlManager {
               "mandatory", "maxim", "moral", "mysterious", "nifty", "onion", "orca", "pan",
               "passion", "pawn", "plush", "pluto", "polaris", "priced", "prior", "proxy", "pub",
               "radical", "recipe", "restrict", "ribbon", "google", "youtube", "android", "chrome",
+              // Generic UI / web-tech words that leaked into the pack from subdomain labels
+              "sidebar", "avatars", "webdata", "bannerlink", "bannerrotation", "clicktrack",
+              "clickheat", "flashservice", "personalfirewall", "characterlibrary", "modelcenter",
+              "baseguru", "newtour", "angelsupport", "updatenationwide", "adventuretime", "rateme",
+              "nicewow", "netbulb", "overdistracted", "farmingideas", "underground1970",
+              "dailybasis", "mixtape", "deviantart", "eonline", "justjared", "keepersecurity",
+              "hollywoodlife", "missioncollege", "virginradio", "virginriver", "wickedlocal",
+              "foliovision", "skimlinks", "winsite", "whowhere", "cartoonvalley", "bookmarklinks",
+              "freeimage", "postimage", "easypic", "funpic", "newsfilter", "qualitypage",
+              "famousboard",
               "facebook", "articles", "article", "signup", "signin", "login", "tools", "users",
               "user", "profiles", "profile", "projects", "project", "groups", "group", "styles",
               "style", "previews", "preview", "redirects", "redirect", "recruits", "recruit",
@@ -1730,11 +2274,23 @@ public class SelfControlManager {
           appendJsonArrayToList(sCachedPackJson, "substrings", substrings, exceptions);
         }
       }
-      Set<String> excludedDomainStems = null;
+      // Always exclude single-word keywords that are merely subdomain labels (e.g. "sidebar" from
+      // sidebar.angelfire.com, Tumblr usernames). They are still blocked as URLs, but as on-screen
+      // words they only cause false positives in normal apps.
+      Set<String> excludedDomainStems = new HashSet<>(1500);
+      JSONArray sArr = sCachedPackJson.optJSONArray("subdomains");
+      if (sArr != null) {
+        for (int i = 0; i < sArr.length(); i++) {
+          String s = sArr.optString(i, "");
+          int dot = s.indexOf('.');
+          if (dot > 0) {
+            excludedDomainStems.add(s.substring(0, dot).toLowerCase(Locale.ROOT));
+          }
+        }
+      }
       if (!domainsAsKeywords) {
         // When Domain-as-Keywords is OFF, exclude single-word domain stems from "keywords"
         // so domains are only blocked when visited as URLs, while keeping performer names & phrases.
-        excludedDomainStems = new HashSet<>(4500);
         JSONArray rArr = sCachedPackJson.optJSONArray("roots");
         if (rArr != null) {
           for (int i = 0; i < rArr.length(); i++) {
@@ -1893,8 +2449,14 @@ public class SelfControlManager {
     return getPrefs(context).getBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false);
   }
 
+  static void applyLockAccessibilityInSettingsPrefs(SharedPreferences prefs, boolean enabled) {
+    // Keep 'Settings -> Accessibility -> Installed apps' accessible for other apps (Bitwarden,
+    // Tasker, screen readers); CoreDPC's own row/detail screen stays strictly shielded & locked.
+    prefs.edit().putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, enabled).apply();
+  }
+
   public static void setLockAccessibilityInSettingsDirect(Context context, boolean enabled) {
-    getPrefs(context).edit().putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, enabled).apply();
+    applyLockAccessibilityInSettingsPrefs(getPrefs(context), enabled);
     removePendingChange(context, ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS);
     if (enabled) {
       tryAutoReEnableAccessibilityService(context);
@@ -1902,12 +2464,244 @@ public class SelfControlManager {
     reconcileAccessibilityTamperGuard(context);
   }
 
+  static boolean isLockAccessibilityInstalledAppsEnabled(SharedPreferences prefs) {
+    if (!prefs.getBoolean(KEY_MIGRATED_A11Y_INSTALLED_V2, false)) {
+      // One-time migration: older versions silently auto-enabled Installed Apps submenu lock
+      // whenever CoreDPC's Accessibility lock was turned on, locking users out of all 3rd-party
+      // accessibility apps. Reset that silent auto-default cleanly unless toggled on explicitly now.
+      prefs
+          .edit()
+          .remove(KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS)
+          .putBoolean(KEY_MIGRATED_A11Y_INSTALLED_V2, true)
+          .apply();
+    }
+    return prefs.getBoolean(KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS, false);
+  }
+
+  public static boolean isLockAccessibilityInstalledAppsEnabled(Context context) {
+    return isLockAccessibilityInstalledAppsEnabled(getPrefs(context));
+  }
+
+  public static void setLockAccessibilityInstalledAppsDirect(Context context, boolean enabled) {
+    getPrefs(context)
+        .edit()
+        .putBoolean(KEY_MIGRATED_A11Y_INSTALLED_V2, true)
+        .putBoolean(KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS, enabled)
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS);
+  }
+
+  /**
+   * Enables a third-party AccessibilityService directly via Device Owner Secure Settings so the
+   * user never needs to unlock or visit Settings -> Accessibility -> Installed apps on Samsung/OEMs.
+   */
+  public static boolean enableAccessibilityServiceComponent(
+      Context context, String flattenedComponent) {
+    return setAccessibilityServiceComponentEnabled(context, flattenedComponent, true);
+  }
+
+  public static boolean setAccessibilityServiceComponentEnabled(
+      Context context, String flattenedComponent, boolean enable) {
+    if (TextUtils.isEmpty(flattenedComponent) || !Util.isDeviceOwner(context)) {
+      return false;
+    }
+    try {
+      ComponentName targetCn = ComponentName.unflattenFromString(flattenedComponent.trim());
+      String targetPkg = targetCn != null ? targetCn.getPackageName() : "";
+      if (!enable) {
+        // Anti-bypass guard: NEVER allow disabling CoreDPC's own AccessibilityService or a Protected Companion's service
+        if (context.getPackageName().equals(targetPkg)
+            || getExpandedProtectedCompanionPackages(context).contains(targetPkg)) {
+          return false;
+        }
+      }
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      String current =
+          android.provider.Settings.Secure.getString(
+              context.getContentResolver(),
+              android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+      String flatFull = targetCn != null ? targetCn.flattenToString() : flattenedComponent.trim();
+      String flatShort =
+          targetCn != null ? targetCn.flattenToShortString() : flattenedComponent.trim();
+      Set<String> services = new java.util.LinkedHashSet<>();
+      if (!TextUtils.isEmpty(current)) {
+        for (String item : current.split(":")) {
+          String trimmed = item.trim();
+          if (TextUtils.isEmpty(trimmed)) {
+            continue;
+          }
+          if (!enable && (trimmed.equals(flatFull) || trimmed.equals(flatShort))) {
+            continue;
+          }
+          services.add(trimmed);
+        }
+      }
+      if (enable) {
+        services.add(flatFull);
+      }
+      String joined = TextUtils.join(":", services);
+      dpm.setSecureSetting(
+          admin, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, joined);
+      if (enable || !services.isEmpty()) {
+        dpm.setSecureSetting(admin, android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, "1");
+      }
+      return true;
+    } catch (Exception e) {
+      Log.w(TAG, "Failed updating accessibility service component: " + flattenedComponent, e);
+      return false;
+    }
+  }
+
+  private static final String SECURE_ENABLED_NOTIFICATION_LISTENERS =
+      "enabled_notification_listeners";
+
+  public static boolean setNotificationListenerComponentEnabled(
+      Context context, String flattenedComponent, boolean enable) {
+    if (TextUtils.isEmpty(flattenedComponent)) {
+      return false;
+    }
+    try {
+      ComponentName targetCn = ComponentName.unflattenFromString(flattenedComponent.trim());
+      String targetPkg = targetCn != null ? targetCn.getPackageName() : "";
+      if (!enable) {
+        if (context.getPackageName().equals(targetPkg)
+            || getExpandedProtectedCompanionPackages(context).contains(targetPkg)) {
+          return false;
+        }
+      }
+      String current =
+          android.provider.Settings.Secure.getString(
+              context.getContentResolver(), SECURE_ENABLED_NOTIFICATION_LISTENERS);
+      String flatFull = targetCn != null ? targetCn.flattenToString() : flattenedComponent.trim();
+      String flatShort =
+          targetCn != null ? targetCn.flattenToShortString() : flattenedComponent.trim();
+      Set<String> listeners = new java.util.LinkedHashSet<>();
+      if (!TextUtils.isEmpty(current)) {
+        for (String item : current.split(":")) {
+          String trimmed = item.trim();
+          if (TextUtils.isEmpty(trimmed)) {
+            continue;
+          }
+          if (!enable && (trimmed.equals(flatFull) || trimmed.equals(flatShort))) {
+            continue;
+          }
+          listeners.add(trimmed);
+        }
+      }
+      if (enable) {
+        listeners.add(flatFull);
+      }
+      String joined = TextUtils.join(":", listeners);
+      if (Util.isDeviceOwner(context)) {
+        try {
+          DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+          ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+          dpm.setSecureSetting(admin, SECURE_ENABLED_NOTIFICATION_LISTENERS, joined);
+          return true;
+        } catch (Exception ignored) {
+          // Fall through to Settings.Secure.putString if WRITE_SECURE_SETTINGS is held
+        }
+      }
+      return android.provider.Settings.Secure.putString(
+          context.getContentResolver(), SECURE_ENABLED_NOTIFICATION_LISTENERS, joined);
+    } catch (Exception e) {
+      Log.w(TAG, "Failed updating notification listener component: " + flattenedComponent, e);
+      return false;
+    }
+  }
+
+  private static volatile String sSafeSpecialPermissionPassPkg = null;
+  private static volatile long sSafeSpecialPermissionPassExpiryMs = 0L;
+
+  public static void grantTemporarySafeSpecialPermissionPass(Context context, String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return;
+    }
+    if (context.getPackageName().equals(pkg)
+        || getExpandedProtectedCompanionPackages(context).contains(pkg)) {
+      return;
+    }
+    sSafeSpecialPermissionPassPkg = pkg;
+    sSafeSpecialPermissionPassExpiryMs = System.currentTimeMillis() + 45_000L;
+  }
+
+  public static void clearSafeSpecialPermissionPass() {
+    sSafeSpecialPermissionPassPkg = null;
+    sSafeSpecialPermissionPassExpiryMs = 0L;
+  }
+
+  public static boolean isSafeSpecialPermissionPassActive(Context context) {
+    return !TextUtils.isEmpty(sSafeSpecialPermissionPassPkg)
+        && System.currentTimeMillis() < sSafeSpecialPermissionPassExpiryMs;
+  }
+
+  public static String getSafeSpecialPermissionPassPackage() {
+    if (System.currentTimeMillis() >= sSafeSpecialPermissionPassExpiryMs) {
+      return null;
+    }
+    return sSafeSpecialPermissionPassPkg;
+  }
+
   public static boolean isLockSpecialAccessSettingsEnabled(Context context) {
-    return getPrefs(context).getBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false);
+    return getPrefs(context).getBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false)
+        || hasAnyLockedSpecialPermission(context);
+  }
+
+  /**
+   * Returns true if {@code updated} retains every item from {@code current} (adding items or no-op
+   * is tightening; removing or swapping out any locked item requires waiting out the cooldown).
+   */
+  static boolean isSetTightening(Set<String> current, Set<String> updated) {
+    if (current == null || current.isEmpty()) {
+      return true;
+    }
+    return updated != null && updated.containsAll(current);
   }
 
   public static void setLockSpecialAccessSettingsDirect(Context context, boolean enabled) {
-    getPrefs(context).edit().putBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, enabled).apply();
+    SharedPreferences.Editor ed = getPrefs(context).edit();
+    ed.putBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, enabled);
+    if (enabled) {
+      Set<String> all = new HashSet<>(Arrays.asList(ALL_SPECIAL_PERMISSION_KEYS));
+      ed.putStringSet(KEY_LOCKED_SPECIAL_PERMISSIONS, all);
+    } else {
+      ed.putStringSet(KEY_LOCKED_SPECIAL_PERMISSIONS, Collections.emptySet());
+    }
+    ed.apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS);
+    removePendingChange(context, ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS);
+  }
+
+  public static Set<String> getLockedSpecialPermissions(Context context) {
+    SharedPreferences prefs = getPrefs(context);
+    if (prefs.contains(KEY_LOCKED_SPECIAL_PERMISSIONS)) {
+      return new HashSet<>(
+          prefs.getStringSet(KEY_LOCKED_SPECIAL_PERMISSIONS, Collections.emptySet()));
+    }
+    if (prefs.getBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false)) {
+      return new HashSet<>(Arrays.asList(ALL_SPECIAL_PERMISSION_KEYS));
+    }
+    return Collections.emptySet();
+  }
+
+  public static boolean isSpecialPermissionLocked(Context context, String permKey) {
+    return getLockedSpecialPermissions(context).contains(permKey);
+  }
+
+  public static boolean hasAnyLockedSpecialPermission(Context context) {
+    return !getLockedSpecialPermissions(context).isEmpty();
+  }
+
+  public static void setLockedSpecialPermissionsDirect(Context context, Set<String> perms) {
+    Set<String> copy = perms != null ? new HashSet<>(perms) : Collections.emptySet();
+    boolean hubOrAll = copy.contains(SPECIAL_PERM_HUB);
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_LOCKED_SPECIAL_PERMISSIONS, copy)
+        .putBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, hubOrAll)
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS);
     removePendingChange(context, ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS);
   }
 
@@ -2032,6 +2826,52 @@ public class SelfControlManager {
     reconcileCompanionGuardian(context);
   }
 
+  /**
+   * Default shield style for CoreDPC Anti-Tamper & Guardian Companion App rows/buttons.
+   * Defaults to {@link #ELEMENT_ACTION_EJECT_ON_MATCH} (Orange Trap Box with escalating wait)
+   * instead of passive Red Boxes that tempt repeated tapping.
+   */
+  static String normalizeProtectedGuardBoxAction(String raw) {
+    return ELEMENT_ACTION_PROACTIVE_SHIELD.equals(raw)
+        ? ELEMENT_ACTION_PROACTIVE_SHIELD
+        : ELEMENT_ACTION_EJECT_ON_MATCH;
+  }
+
+  static String getProtectedGuardBoxAction(SharedPreferences prefs) {
+    return normalizeProtectedGuardBoxAction(
+        prefs.getString(KEY_PROTECTED_GUARD_BOX_ACTION, ELEMENT_ACTION_EJECT_ON_MATCH));
+  }
+
+  public static String getProtectedGuardBoxAction(Context context) {
+    return getProtectedGuardBoxAction(getPrefs(context));
+  }
+
+  static void setProtectedGuardBoxActionInPrefs(SharedPreferences prefs, String action) {
+    prefs
+        .edit()
+        .putString(KEY_PROTECTED_GUARD_BOX_ACTION, normalizeProtectedGuardBoxAction(action))
+        .apply();
+  }
+
+  public static void setProtectedGuardBoxActionDirect(Context context, String action) {
+    setProtectedGuardBoxActionInPrefs(getPrefs(context), action);
+    removePendingChange(context, ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION);
+  }
+
+  public static boolean isEdgeCompanionProtected(Context context) {
+    return getProtectedCompanionApps(context).contains("com.microsoft.emmx");
+  }
+
+  public static void setEdgeCompanionProtectedDirect(Context context, boolean enabled) {
+    Set<String> updated = new HashSet<>(getProtectedCompanionApps(context));
+    if (enabled) {
+      updated.add("com.microsoft.emmx");
+    } else {
+      updated.remove("com.microsoft.emmx");
+    }
+    setProtectedCompanionAppsDirect(context, updated);
+  }
+
   public static void armorCompanionPackage(
       Context context, DevicePolicyManager dpm, ComponentName admin, PackageManager pm, String pkg) {
     try {
@@ -2056,11 +2896,14 @@ public class SelfControlManager {
         }
       }
 
-      // 3. Grant all declared runtime permissions requested by companion blocker
+      // 3. Grant non-location runtime permissions requested by companion blocker
       try {
         PackageInfo pi = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS);
         if (pi.requestedPermissions != null) {
           for (String perm : pi.requestedPermissions) {
+            if (perm != null && perm.contains("LOCATION")) {
+              continue;
+            }
             try {
               dpm.setPermissionGrantState(
                   admin,
@@ -2236,6 +3079,32 @@ public class SelfControlManager {
   private static Handler sA11yHealHandler;
   private static volatile boolean sIsHealingAccessibility = false;
   private static volatile long sLastHealAttemptMs = 0L;
+  private static volatile long sUnconnectedSinceMs = 0L;
+  private static final String KEY_A11Y_HEAL_PENDING_MS = "a11y_heal_pending_ms";
+
+  public static boolean isHealingAccessibility() {
+    return sIsHealingAccessibility;
+  }
+
+  /**
+   * If a previous two-phase Accessibility heal was interrupted between Phase 1 (strip) and Phase 2
+   * (re-enable) due to a process kill or crash, immediately restore the service configuration.
+   */
+  public static void resumePendingAccessibilityHealIfNeeded(Context context) {
+    if (context == null || sIsHealingAccessibility) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    long pendingMs = prefs.getLong(KEY_A11Y_HEAL_PENDING_MS, 0L);
+    if (pendingMs > 0L) {
+      long age = System.currentTimeMillis() - pendingMs;
+      prefs.edit().remove(KEY_A11Y_HEAL_PENDING_MS).apply();
+      if (age >= 0L && age < 120_000L) {
+        Log.i(TAG, "Resuming interrupted Phase 2 Accessibility Service heal (ageMs=" + age + ")");
+        tryAutoReEnableAccessibilityService(context);
+      }
+    }
+  }
 
   private static synchronized Handler getA11yHealHandler() {
     if (sA11yHealHandler == null) {
@@ -2314,6 +3183,7 @@ public class SelfControlManager {
 
     sIsHealingAccessibility = true;
     sLastHealAttemptMs = now;
+    getPrefs(appContext).edit().putLong(KEY_A11Y_HEAL_PENDING_MS, now).apply();
     Log.i(
         TAG,
         "Starting asynchronous Accessibility Service self-heal ("
@@ -2355,6 +3225,7 @@ public class SelfControlManager {
           () -> {
             try {
               sIsHealingAccessibility = false;
+              getPrefs(appContext).edit().remove(KEY_A11Y_HEAL_PENDING_MS).apply();
               tryAutoReEnableAccessibilityService(appContext);
               Log.i(TAG, "Completed Phase 2 of Accessibility Service self-heal (" + reason + ")");
             } catch (Throwable t) {
@@ -2536,15 +3407,16 @@ public class SelfControlManager {
     if (sIsHealingAccessibility) {
       return;
     }
+    resumePendingAccessibilityHealIfNeeded(context);
 
     // Always attempt auto-re-enable for CoreDPC and any companion apps guarded by A11Y watchdog!
     tryAutoReEnableAccessibilityService(context);
 
     SharedPreferences prefs = getPrefs(context);
     final String keyArmed = "accessibility_tamper_armed";
-    final String keySuspended = "accessibility_tamper_suspended";
     Set<String> suspendedByTamper =
-        new HashSet<>(prefs.getStringSet(keySuspended, Collections.emptySet()));
+        new HashSet<>(
+            prefs.getStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, Collections.emptySet()));
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
@@ -2553,25 +3425,25 @@ public class SelfControlManager {
     boolean serviceRunning = isAccessibilityGuardServiceRunning(context);
 
     if (!lockEnabled) {
+      sUnconnectedSinceMs = 0L;
       if (serviceConfigured && !serviceRunning) {
         // Even when lock is OFF, if user had accessibility configured ON but it's stuck in zombie state, auto-heal!
         healStuckAccessibilityServices(context, false, "unlocked-zombie-heal");
       }
-      if (!suspendedByTamper.isEmpty()) {
-        for (String pkg : suspendedByTamper) {
-          dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
-        }
-      }
       prefs
           .edit()
           .putBoolean(keyArmed, false)
-          .putStringSet(keySuspended, Collections.emptySet())
+          .putStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, Collections.emptySet())
           .apply();
+      unsuspendPackagesIfUnheld(context, suspendedByTamper);
       return;
     }
 
     // If locked and not currently running, try to auto-re-enable it silently right now!
     if (!serviceRunning) {
+      if (sUnconnectedSinceMs == 0L) {
+        sUnconnectedSinceMs = System.currentTimeMillis();
+      }
       if (serviceConfigured) {
         healStuckAccessibilityServices(context, false, "tamper-guard-zombie-heal");
       } else {
@@ -2580,31 +3452,39 @@ public class SelfControlManager {
     }
 
     if (serviceRunning) {
-      // Accessibility Service is ON -> arm the watchdog and unsuspend any tamper-locked packages
-      if (!suspendedByTamper.isEmpty()) {
-        for (String pkg : suspendedByTamper) {
-          dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
-        }
-        suspendedByTamper.clear();
-      }
-      prefs.edit().putBoolean(keyArmed, true).putStringSet(keySuspended, suspendedByTamper).apply();
-    } else if (prefs.getBoolean(keyArmed, false) && !serviceConfigured) {
-      // Accessibility Service was turned OFF while locked and WRITE_SECURE_SETTINGS wasn't granted:
-      // Immediately suspend browsers & target apps via DevicePolicyManager until re-enabled!
-      Set<String> targets = getPanicLockPackages(context);
-      for (String pkg : targets) {
-        if (!isExemptSystemPackage(context, pkg)) {
-          try {
-            if (!dpm.isPackageSuspended(admin, pkg)) {
-              dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+      sUnconnectedSinceMs = 0L;
+      // Accessibility Service is ON -> arm the watchdog and unsuspend tamper-locked packages if unheld
+      Set<String> previouslyTamperSuspended = new HashSet<>(suspendedByTamper);
+      suspendedByTamper.clear();
+      prefs
+          .edit()
+          .putBoolean(keyArmed, true)
+          .putStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, suspendedByTamper)
+          .apply();
+      unsuspendPackagesIfUnheld(context, previouslyTamperSuspended);
+    } else if (prefs.getBoolean(keyArmed, false)) {
+      long disconnectDurationMs =
+          sUnconnectedSinceMs > 0L ? (System.currentTimeMillis() - sUnconnectedSinceMs) : 0L;
+      boolean prolongedZombieCrash = serviceConfigured && disconnectDurationMs >= 20_000L;
+      if (!serviceConfigured || prolongedZombieCrash) {
+        // Accessibility Service was turned OFF while locked (without WRITE_SECURE_SETTINGS)
+        // OR remained crashed/unbound for >= 20s despite self-heal attempts:
+        // Immediately suspend browsers & target apps via DevicePolicyManager until recovered!
+        Set<String> targets = getPanicLockPackages(context);
+        for (String pkg : targets) {
+          if (!isExemptSystemPackage(context, pkg)) {
+            try {
+              if (!dpm.isPackageSuspended(admin, pkg)) {
+                dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+              }
               suspendedByTamper.add(pkg);
+            } catch (Exception e) {
+              Log.w(TAG, "Failed suspending target pkg during tamper fallback: " + pkg, e);
             }
-          } catch (Exception e) {
-            Log.w(TAG, "Failed suspending target pkg during tamper fallback: " + pkg, e);
           }
         }
+        prefs.edit().putStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, suspendedByTamper).apply();
       }
-      prefs.edit().putStringSet(keySuspended, suspendedByTamper).apply();
     }
   }
 
@@ -2619,6 +3499,380 @@ public class SelfControlManager {
         .putStringSet(KEY_KEYWORD_EXEMPT_PACKAGES, new HashSet<>(packages))
         .apply();
     removePendingChange(context, ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES);
+  }
+
+  public static boolean isSafeAppsDomainOnlyEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_SAFE_APPS_DOMAIN_ONLY, true);
+  }
+
+  public static void setSafeAppsDomainOnlyEnabledDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_SAFE_APPS_DOMAIN_ONLY, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY);
+  }
+
+  public static boolean isScrubEditableTextEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_SCRUB_EDITABLE_TEXT, true);
+  }
+
+  public static void setScrubEditableTextEnabledDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_SCRUB_EDITABLE_TEXT, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_SCRUB_EDITABLE_TEXT);
+  }
+
+  public static boolean isLockoutOverlayEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_LOCKOUT_OVERLAY_ENABLED, true);
+  }
+
+  public static void setLockoutOverlayEnabledDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_LOCKOUT_OVERLAY_ENABLED, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_LOCKOUT_OVERLAY);
+  }
+
+  /** Clamps the base Block Page penalty wait time to safe bounds [1s..120s]. */
+  public static int clampBlockPageBaseDelaySeconds(int seconds) {
+    return Math.max(
+        MIN_BLOCK_PAGE_BASE_DELAY_SECONDS,
+        Math.min(MAX_BLOCK_PAGE_BASE_DELAY_SECONDS, seconds));
+  }
+
+  public static int getBlockPageBaseDelaySeconds(Context context) {
+    int stored =
+        getPrefs(context)
+            .getInt(KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, DEFAULT_BLOCK_PAGE_BASE_DELAY_SECONDS);
+    return clampBlockPageBaseDelaySeconds(stored);
+  }
+
+  public static void setBlockPageBaseDelaySecondsDirect(Context context, int seconds) {
+    getPrefs(context)
+        .edit()
+        .putInt(KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, clampBlockPageBaseDelaySeconds(seconds))
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS);
+  }
+
+  /** Tightening means making the mandatory base wait at least as long as the current value. */
+  public static boolean isBlockPageDelayTightening(int oldSeconds, int newSeconds) {
+    return clampBlockPageBaseDelaySeconds(newSeconds)
+        >= clampBlockPageBaseDelaySeconds(oldSeconds);
+  }
+
+  public static boolean isBrowserScrollSyncLockEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_BROWSER_SCROLL_SYNC_LOCK, true);
+  }
+
+  public static void setBrowserScrollSyncLockDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_BROWSER_SCROLL_SYNC_LOCK, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK);
+  }
+
+  public static final Set<String> DEFAULT_HIGH_RISK_UGC_PACKAGES =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "org.telegram.messenger",
+                  "org.telegram.messenger.web",
+                  "org.telegram.plus",
+                  "org.thunderdog.challegram",
+                  "nekox.messenger",
+                  "org.telegram.messenger.beta",
+                  "com.discord",
+                  "com.aliucord",
+                  "com.vendetta",
+                  "com.reddit.frontpage",
+                  "com.rubenmayayo.reddit",
+                  "me.ccrama.redditslide",
+                  "org.quantumbadger.redreader",
+                  "com.laurencedawson.reddit_sync",
+                  "com.andrewshu.android.reddit",
+                  "ml.docilealligator.infinityforreddit",
+                  "com.twitter.android",
+                  "com.twitter.android.lite",
+                  "com.instagram.android",
+                  "com.instagram.barcelona",
+                  "com.instagram.lite",
+                  "com.zhiliaoapp.musically",
+                  "com.zhiliaoapp.musically.go",
+                  "com.ss.android.ugc.trill",
+                  "com.snapchat.android",
+                  "com.facebook.katana",
+                  "com.facebook.lite",
+                  "com.tumblr",
+                  "com.pinterest",
+                  "tv.twitch.android.app",
+                  "com.kick.app",
+                  "com.google.android.youtube",
+                  "app.revanced.android.youtube",
+                  "com.vanced.android.youtube",
+                  "org.schabi.newpipe",
+                  "com.valvesoftware.android.steam.community")));
+
+  public static final int APP_SHIELD_MODE_SMART = 0;
+  public static final int APP_SHIELD_MODE_STRICT = 1;
+  public static final int APP_SHIELD_MODE_CUSTOM = 2;
+
+  public static final int APP_TIER_FULL_SCAN = 1;
+  public static final int APP_TIER_WEB_ONLY = 2;
+  public static final int APP_TIER_EXEMPT = 3;
+
+  public static boolean isBrowserPackage(String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    for (String managed : BROWSER_AND_WEBVIEW_PACKAGES) {
+      if (pkg.equalsIgnoreCase(managed)) {
+        return true;
+      }
+    }
+    for (String unmanaged : KNOWN_UNMANAGED_OR_PROXY_BROWSERS) {
+      if (pkg.equalsIgnoreCase(unmanaged)) {
+        return true;
+      }
+    }
+    return pkg.startsWith("com.android.chrome")
+        || pkg.startsWith("com.chrome.")
+        || pkg.startsWith("org.mozilla.")
+        || pkg.startsWith("com.opera.")
+        || pkg.startsWith("com.brave.")
+        || pkg.startsWith("com.microsoft.emmx")
+        || pkg.startsWith("com.duckduckgo.")
+        || pkg.equals("org.cromite.cromite")
+        || pkg.equals("com.sec.android.app.sbrowser")
+        || pkg.equals("com.yandex.browser");
+  }
+
+  public static int getAppShieldMode(Context context) {
+    return getPrefs(context).getInt(KEY_APP_SHIELD_MODE, APP_SHIELD_MODE_SMART);
+  }
+
+  public static void setAppShieldModeDirect(Context context, int mode) {
+    getPrefs(context).edit().putInt(KEY_APP_SHIELD_MODE, mode).apply();
+    getPrefs(context)
+        .edit()
+        .putBoolean(KEY_SMART_APP_SHIELD_ENABLED, mode != APP_SHIELD_MODE_STRICT)
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_APP_SHIELD_MODE);
+  }
+
+  public static int getDefaultUncategorizedTier(Context context) {
+    return getPrefs(context).getInt(KEY_DEFAULT_UNCATEGORIZED_TIER, APP_TIER_WEB_ONLY);
+  }
+
+  public static void setDefaultUncategorizedTierDirect(Context context, int tier) {
+    getPrefs(context).edit().putInt(KEY_DEFAULT_UNCATEGORIZED_TIER, tier).apply();
+    removePendingChange(context, ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER);
+  }
+
+  public static Set<String> getCustomTierFullScanPackages(Context context) {
+    Set<String> set = getPrefs(context).getStringSet(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES, null);
+    if (set == null) {
+      return new HashSet<>(DEFAULT_HIGH_RISK_UGC_PACKAGES);
+    }
+    return new HashSet<>(set);
+  }
+
+  public static void setCustomTierFullScanPackagesDirect(Context context, Set<String> packages) {
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES, new HashSet<>(packages))
+        .apply();
+  }
+
+  public static Set<String> getCustomTierWebOnlyPackages(Context context) {
+    Set<String> set = getPrefs(context).getStringSet(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES, null);
+    if (set == null) {
+      return Collections.emptySet();
+    }
+    return new HashSet<>(set);
+  }
+
+  public static void setCustomTierWebOnlyPackagesDirect(Context context, Set<String> packages) {
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES, new HashSet<>(packages))
+        .apply();
+  }
+
+  public static void setCustomTierPackagesDirect(
+      Context context, Set<String> fullScan, Set<String> webOnly) {
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES, new HashSet<>(fullScan))
+        .putStringSet(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES, new HashSet<>(webOnly))
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES);
+  }
+
+  public static boolean isPrivateCommunicationApp(String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return false;
+    }
+    return packageName.equals("com.whatsapp")
+        || packageName.equals("com.whatsapp.w4b")
+        || packageName.equals("org.thoughtcrime.securesms")
+        || packageName.equals("com.google.android.apps.messaging")
+        || packageName.equals("com.samsung.android.messaging")
+        || packageName.equals("com.facebook.orca")
+        || packageName.equals("com.viber.voip")
+        || packageName.equals("ch.protonmail.android")
+        || packageName.equals("com.google.android.gm")
+        || packageName.equals("com.microsoft.office.outlook")
+        || packageName.equals("com.slack")
+        || packageName.equals("com.microsoft.teams")
+        || packageName.equals("com.skype.raider");
+  }
+
+  public static int getAutoDetectedTier(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return APP_TIER_WEB_ONLY;
+    }
+    if (isBrowserPackage(packageName)) {
+      return APP_TIER_FULL_SCAN;
+    }
+    if (DEFAULT_HIGH_RISK_UGC_PACKAGES.contains(packageName)) {
+      return APP_TIER_FULL_SCAN;
+    }
+    if (isPrivateCommunicationApp(packageName)) {
+      return APP_TIER_WEB_ONLY;
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        int cat = ai.category;
+        if (cat == ApplicationInfo.CATEGORY_SOCIAL
+            || cat == ApplicationInfo.CATEGORY_NEWS
+            || cat == ApplicationInfo.CATEGORY_VIDEO
+            || cat == ApplicationInfo.CATEGORY_IMAGE) {
+          return APP_TIER_FULL_SCAN;
+        }
+        if (cat == ApplicationInfo.CATEGORY_PRODUCTIVITY
+            || cat == ApplicationInfo.CATEGORY_MAPS
+            || cat == ApplicationInfo.CATEGORY_AUDIO
+            || cat == ApplicationInfo.CATEGORY_GAME) {
+          return APP_TIER_WEB_ONLY;
+        }
+      }
+      if (pm.checkPermission(android.Manifest.permission.INTERNET, packageName)
+          != PackageManager.PERMISSION_GRANTED) {
+        return APP_TIER_WEB_ONLY;
+      }
+    } catch (Throwable ignored) {
+    }
+    return getDefaultUncategorizedTier(context);
+  }
+
+  static int resolveEffectiveAppTier(
+      String packageName,
+      int mode,
+      Set<String> exemptPackages,
+      Set<String> customWebPackages,
+      Set<String> customFullPackages,
+      boolean hasCustomFullPref,
+      Set<String> highRiskUgcPackages,
+      boolean isPrivateCommApp,
+      boolean isBrowserApp,
+      int autoDetectedTier) {
+    if (packageName == null || packageName.isEmpty()) {
+      return APP_TIER_WEB_ONLY;
+    }
+    // Tier 3 (Trusted Exempt): completely skips Accessibility screen & mini-browser scanning
+    if (exemptPackages != null && exemptPackages.contains(packageName)) {
+      return APP_TIER_EXEMPT;
+    }
+
+    // Explicit per-app tier overrides now apply seamlessly across BOTH Smart & Strict modes.
+    if (customWebPackages != null && customWebPackages.contains(packageName)) {
+      return APP_TIER_WEB_ONLY;
+    }
+    if (hasCustomFullPref
+        && customFullPackages != null
+        && customFullPackages.contains(packageName)) {
+      return APP_TIER_FULL_SCAN;
+    }
+
+    if (mode == APP_SHIELD_MODE_STRICT) {
+      return APP_TIER_FULL_SCAN;
+    }
+
+    // Smart Mode (including legacy Custom mode migrated onto Smart + per-app overrides):
+    if (isPrivateCommApp) {
+      return APP_TIER_WEB_ONLY;
+    }
+    if (isBrowserApp) {
+      return APP_TIER_FULL_SCAN;
+    }
+    if (highRiskUgcPackages != null && highRiskUgcPackages.contains(packageName)) {
+      return APP_TIER_FULL_SCAN;
+    }
+    return autoDetectedTier;
+  }
+
+  public static int getEffectiveAppTier(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return APP_TIER_WEB_ONLY;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    int mode = getAppShieldMode(context);
+    boolean isPrivateComm = isPrivateCommunicationApp(packageName);
+    boolean isBrowser = isBrowserPackage(packageName);
+    int autoDetected = getAutoDetectedTier(context, packageName);
+    return resolveEffectiveAppTier(
+        packageName,
+        mode,
+        getKeywordExemptPackages(context),
+        getCustomTierWebOnlyPackages(context),
+        prefs.contains(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES)
+            ? getCustomTierFullScanPackages(context)
+            : null,
+        prefs.contains(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES),
+        getHighRiskUgcPackages(context),
+        isPrivateComm,
+        isBrowser,
+        autoDetected);
+  }
+
+  public static boolean isSmartAppShieldEnabled(Context context) {
+    return getAppShieldMode(context) != APP_SHIELD_MODE_STRICT;
+  }
+
+  public static void setSmartAppShieldEnabledDirect(Context context, boolean enabled) {
+    setAppShieldModeDirect(context, enabled ? APP_SHIELD_MODE_SMART : APP_SHIELD_MODE_STRICT);
+  }
+
+  public static Set<String> getHighRiskUgcPackages(Context context) {
+    Set<String> set = getPrefs(context).getStringSet(KEY_HIGH_RISK_UGC_PACKAGES, null);
+    if (set == null) {
+      return new HashSet<>(DEFAULT_HIGH_RISK_UGC_PACKAGES);
+    }
+    return new HashSet<>(set);
+  }
+
+  public static void setHighRiskUgcPackagesDirect(Context context, Set<String> packages) {
+    getPrefs(context)
+        .edit()
+        .putStringSet(KEY_HIGH_RISK_UGC_PACKAGES, new HashSet<>(packages))
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES);
+  }
+
+  public static boolean isHighRiskUgcPackage(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName) || isPrivateCommunicationApp(packageName)) {
+      return false;
+    }
+    return getHighRiskUgcPackages(context).contains(packageName);
+  }
+
+  public static void resetAppShieldTiersToDefaults(Context context) {
+    getPrefs(context)
+        .edit()
+        .putInt(KEY_APP_SHIELD_MODE, APP_SHIELD_MODE_SMART)
+        .putBoolean(KEY_SMART_APP_SHIELD_ENABLED, true)
+        .putInt(KEY_DEFAULT_UNCATEGORIZED_TIER, APP_TIER_WEB_ONLY)
+        .putStringSet(KEY_HIGH_RISK_UGC_PACKAGES, new HashSet<>(DEFAULT_HIGH_RISK_UGC_PACKAGES))
+        .putStringSet(
+            KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES, new HashSet<>(DEFAULT_HIGH_RISK_UGC_PACKAGES))
+        .putStringSet(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES, Collections.emptySet())
+        .apply();
   }
 
   public static Set<String> getRecommendedSafeProductivityApps(Context context) {
@@ -2636,17 +3890,38 @@ public class SelfControlManager {
       "com.google.android.apps.messaging",
       "com.google.android.apps.tachyon",
       "com.google.android.apps.nbu.files",
+      "com.google.android.apps.tasks",
+      // Samsung Notes & Tools
+      "com.samsung.android.app.notes",
+      "com.samsung.android.app.notes.addons",
+      // Xiaomi / MIUI Notes
+      "com.miui.notes",
+      // OPPO / ColorOS / OnePlus Notes
+      "com.coloros.note",
+      "com.oppo.quicknote",
+      "com.oneplus.note",
+      // Huawei / Honor Notes
+      "com.huawei.notepad",
+      "com.hihonor.notepad",
+      // Microsoft Office & To Do
       "com.microsoft.office.officehubrow",
       "com.microsoft.office.word",
       "com.microsoft.office.excel",
       "com.microsoft.office.powerpoint",
       "com.microsoft.office.onenote",
       "com.microsoft.office.outlook",
+      "com.microsoft.todos",
       "com.adobe.reader",
+      // Notes, Knowledge Base & Study
       "notion.id",
       "md.obsidian",
       "com.evernote",
       "com.ichi2.anki",
+      "net.cozic.joplin",
+      "com.automattic.simplenote",
+      "com.standardnotes",
+      "com.ticktick.task",
+      "com.todoist",
       "ch.protonmail.android",
       "org.thoughtcrime.securesms",
       "com.whatsapp",
@@ -2712,20 +3987,298 @@ public class SelfControlManager {
   private static final String KEY_BLOCKED_EVENTS_LOG_JSON = "blocked_events_log_json";
   private static final int MAX_BLOCKED_EVENTS_LOG = 150;
 
+  public static final String STAT_CATEGORY_URL = "url";
+  public static final String STAT_CATEGORY_KEYWORD = "keyword";
+  public static final String STAT_CATEGORY_ELEMENT = "element";
+  public static final String STAT_CATEGORY_APP = "app";
+
+  /** Classifies a block reason string into one of the four local counter buckets. */
+  public static String classifyBlockEventCategory(String reason) {
+    if (reason == null) {
+      return STAT_CATEGORY_APP;
+    }
+    String lower = reason.toLowerCase(Locale.US);
+    if (lower.contains("custom element") || lower.contains("element") || lower.contains("switch") || lower.contains("orange") || lower.contains("trap")) {
+      return STAT_CATEGORY_ELEMENT;
+    }
+    if (lower.contains("keyword") || lower.contains("symbol") || lower.contains("phrase") || lower.contains("shorts") || lower.contains("reels") || lower.contains("telegram")) {
+      return STAT_CATEGORY_KEYWORD;
+    }
+    if (lower.contains("url") || lower.contains("domain") || lower.contains("pack") || lower.contains("search engine") || lower.contains("browser") || lower.contains("safesearch") || lower.contains("webview") || lower.contains("youtube") || lower.contains("incognito")) {
+      return STAT_CATEGORY_URL;
+    }
+    return STAT_CATEGORY_APP;
+  }
+
+  /**
+   * Pure helper checking whether at least one content, focus, or anti-tamper policy flag is active.
+   */
+  public static boolean hasAnyActivePolicyFlags(
+      boolean builtinPack,
+      boolean customContentOrUrls,
+      boolean dnsOrDoh,
+      boolean browserRestrictions,
+      boolean accessibilityFeatures,
+      boolean focusOrSessions,
+      boolean hardeningOrRestrictions) {
+    return builtinPack
+        || customContentOrUrls
+        || dnsOrDoh
+        || browserRestrictions
+        || accessibilityFeatures
+        || focusOrSessions
+        || hardeningOrRestrictions;
+  }
+
+  /**
+   * Returns true if the user has configured at least one active protection policy, content filter,
+   * browser guard, focus session, or device hardening restriction.
+   */
+  public static boolean hasAnyActiveSelfControlPolicies(Context context) {
+    if (context == null) {
+      return false;
+    }
+    boolean builtinPack = isBuiltinAdultPackEnabled(context);
+    boolean customContentOrUrls =
+        !getBlockedKeywords(context).isEmpty() || !getBrowserUrlBlocklist(context).isEmpty();
+    boolean dnsOrDoh =
+        !TextUtils.isEmpty(getLockedPrivateDnsHost(context))
+            || !"off".equals(getBrowserDohMode(context));
+    boolean browserRestrictions =
+        SearchEngineCatalog.getSearchEngineMode(context) != SearchEngineCatalog.MODE_UNRESTRICTED
+            || isBrowserSafeSearchForced(context)
+            || isBrowserIncognitoDisabled(context)
+            || isBrowserHistoryLocked(context)
+            || getYouTubeRestrictedMode(context) > YOUTUBE_RESTRICT_OFF
+            || isSmartWebViewEnforcementEnabled(context)
+            || isBlockInAppBrowsersEnabled(context)
+            || isBlockUnmanagedBrowsersEnabled(context);
+    boolean accessibilityFeatures =
+        isShortsAndReelsBlocked(context)
+            || isTelegramAdultShieldEnabled(context)
+            || isAccessibilitySafeModeGuardEnabled(context)
+            || isAccessibilityFactoryResetGuardEnabled(context)
+            || !getCustomElementRules(context).isEmpty()
+            || !getBlockedSettingsSections(context).isEmpty()
+            || !getProtectedCompanionApps(context).isEmpty();
+    boolean focusOrSessions =
+        !getNamedSchedules(context).isEmpty()
+            || !getDailyQuotasMap(context).isEmpty()
+            || isPanicLockActive(context)
+            || isKioskSessionActive(context);
+    boolean hardening = !VPN_GUARD_MODE_OFF.equals(getVpnGuardMode(context));
+    if (!hardening) {
+      try {
+        UserManager um = (UserManager) context.getSystemService(Context.USER_SERVICE);
+        if (um != null) {
+          Bundle r = um.getUserRestrictions();
+          if (r != null) {
+            hardening =
+                r.getBoolean(UserManager.DISALLOW_CONFIG_DATE_TIME, false)
+                    || r.getBoolean(UserManager.DISALLOW_SAFE_BOOT, false)
+                    || r.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false)
+                    || r.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, false)
+                    || r.getBoolean(UserManager.DISALLOW_APPS_CONTROL, false)
+                    || r.getBoolean(UserManager.DISALLOW_CONFIG_VPN, false)
+                    || r.getBoolean(UserManager.DISALLOW_CONFIG_DEFAULT_APPS, false)
+                    || r.getBoolean(UserManager.DISALLOW_ADD_USER, false)
+                    || r.getBoolean(UserManager.DISALLOW_USER_SWITCH, false)
+                    || r.getBoolean("no_add_managed_profile", false)
+                    || r.getBoolean("no_add_private_profile", false);
+          }
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    boolean active =
+        hasAnyActivePolicyFlags(
+            builtinPack,
+            customContentOrUrls,
+            dnsOrDoh,
+            browserRestrictions,
+            accessibilityFeatures,
+            focusOrSessions,
+            hardening);
+    if (active) {
+      ensureProtectionStartRecorded(context);
+    }
+    return active;
+  }
+
+  public static int computeElapsedDays(long startEpochMs, long nowEpochMs) {
+    if (startEpochMs <= 0L || nowEpochMs <= startEpochMs) {
+      return 0;
+    }
+    return (int) ((nowEpochMs - startEpochMs) / TimeUnit.DAYS.toMillis(1));
+  }
+
+  private static int getCurrentDayInt() {
+    Calendar cal = Calendar.getInstance();
+    return (cal.get(Calendar.YEAR) * 10000)
+        + ((cal.get(Calendar.MONTH) + 1) * 100)
+        + cal.get(Calendar.DAY_OF_MONTH);
+  }
+
+  public static void ensureProtectionStartRecorded(Context context) {
+    if (context == null) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    if (prefs.getLong(KEY_PROTECTION_START_EPOCH_MS, 0L) <= 0L) {
+      prefs.edit().putLong(KEY_PROTECTION_START_EPOCH_MS, System.currentTimeMillis()).apply();
+    }
+  }
+
+  public static int getTotalBlockedCount(Context context) {
+    return getPrefs(context).getInt(KEY_TOTAL_BLOCKS_COUNT, 0);
+  }
+
+  public static int getTodayBlockedCount(Context context) {
+    SharedPreferences prefs = getPrefs(context);
+    int day = prefs.getInt(KEY_TODAY_BLOCKS_DAY, 0);
+    return (day == getCurrentDayInt()) ? prefs.getInt(KEY_TODAY_BLOCKS_COUNT, 0) : 0;
+  }
+
+  public static int getCategoryBlockedCount(Context context, String category) {
+    SharedPreferences prefs = getPrefs(context);
+    if (STAT_CATEGORY_URL.equals(category)) {
+      return prefs.getInt(KEY_STATS_URL_COUNT, 0);
+    } else if (STAT_CATEGORY_KEYWORD.equals(category)) {
+      return prefs.getInt(KEY_STATS_KEYWORD_COUNT, 0);
+    } else if (STAT_CATEGORY_ELEMENT.equals(category)) {
+      return prefs.getInt(KEY_STATS_ELEMENT_COUNT, 0);
+    }
+    return prefs.getInt(KEY_STATS_APP_COUNT, 0);
+  }
+
+  public static int getCleanDaysStreak(Context context) {
+    if (context == null) {
+      return 0;
+    }
+    long startMs = getPrefs(context).getLong(KEY_PROTECTION_START_EPOCH_MS, 0L);
+    return computeElapsedDays(startMs, System.currentTimeMillis());
+  }
+
+  public static boolean isOnboardingCompleted(Context context) {
+    return getPrefs(context).getBoolean(KEY_ONBOARDING_COMPLETED, false);
+  }
+
+  public static void setOnboardingCompleted(Context context, boolean completed) {
+    getPrefs(context).edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply();
+  }
+
+  public static boolean shouldShowGuidedOnboarding(Context context) {
+    return context != null
+        && !isOnboardingCompleted(context)
+        && !hasAnyActiveSelfControlPolicies(context);
+  }
+
+  /** Describes a suggested 1-tap exception or exemption derived from a {@link BlockedEvent}. */
+  public static final class ExceptionCandidate {
+    public static final int ACTION_EXEMPT_APP = 1;
+    public static final int ACTION_WHITELIST_TERM = 2;
+    public final int actionType;
+    public final String value;
+    public final String buttonLabel;
+
+    public ExceptionCandidate(int actionType, String value, String buttonLabel) {
+      this.actionType = actionType;
+      this.value = value;
+      this.buttonLabel = buttonLabel;
+    }
+  }
+
+  /**
+   * Extracts a clean domain/keyword whitelist candidate or app-exemption candidate from a blocked
+   * event for 1-tap action in the Blocked Events Log.
+   */
+  public static ExceptionCandidate extractExceptionCandidateFromBlockedEvent(BlockedEvent event) {
+    if (event == null) {
+      return null;
+    }
+    String reason = event.reason != null ? event.reason.toLowerCase(Locale.US) : "";
+    String detail = event.detail != null ? event.detail.trim() : "";
+
+    // Prefer term whitelist when detail clearly names a domain or keyword
+    if (reason.contains("keyword")
+        || reason.contains("domain")
+        || reason.contains("pack")
+        || reason.contains("url")) {
+      String clean = detail;
+      int parenIdx = clean.indexOf('(');
+      if (parenIdx > 0) {
+        clean = clean.substring(0, parenIdx).trim();
+      }
+      if (clean.startsWith("http://")) clean = clean.substring(7);
+      if (clean.startsWith("https://")) clean = clean.substring(8);
+      int slashIdx = clean.indexOf('/');
+      if (slashIdx > 0 && (clean.contains("."))) {
+        clean = clean.substring(0, slashIdx);
+      }
+      clean = clean.trim().toLowerCase(Locale.US);
+      if (!clean.isEmpty() && clean.length() <= 120 && !clean.contains(" ")) {
+        return new ExceptionCandidate(
+            ExceptionCandidate.ACTION_WHITELIST_TERM,
+            clean,
+            "Allow \"" + clean + "\" in Whitelist");
+      }
+      if (!clean.isEmpty() && clean.length() <= 64) {
+        return new ExceptionCandidate(
+            ExceptionCandidate.ACTION_WHITELIST_TERM,
+            clean,
+            "Whitelist term \"" + clean + "\"");
+      }
+    }
+
+    if (event.packageName != null && !event.packageName.isEmpty()) {
+      return new ExceptionCandidate(
+          ExceptionCandidate.ACTION_EXEMPT_APP,
+          event.packageName,
+          "Exempt app (" + event.packageName + ") from scanner");
+    }
+    return null;
+  }
+
   public static synchronized void logBlockedEvent(
       Context context, String pkg, String reason, String detail) {
     try {
       SharedPreferences prefs = getPrefs(context);
       String raw = prefs.getString(KEY_BLOCKED_EVENTS_LOG_JSON, "[]");
       JSONArray arr = new JSONArray(raw);
-      BlockedEvent event = new BlockedEvent(System.currentTimeMillis(), pkg, reason, detail);
+      long now = System.currentTimeMillis();
+      BlockedEvent event = new BlockedEvent(now, pkg, reason, detail);
       JSONArray updated = new JSONArray();
       updated.put(event.toJson());
       int limit = Math.min(arr.length(), MAX_BLOCKED_EVENTS_LOG - 1);
       for (int i = 0; i < limit; i++) {
         updated.put(arr.get(i));
       }
-      prefs.edit().putString(KEY_BLOCKED_EVENTS_LOG_JSON, updated.toString()).apply();
+      int today = getCurrentDayInt();
+      int prevDay = prefs.getInt(KEY_TODAY_BLOCKS_DAY, 0);
+      int todayCount = (prevDay == today) ? prefs.getInt(KEY_TODAY_BLOCKS_COUNT, 0) + 1 : 1;
+      int totalCount = prefs.getInt(KEY_TOTAL_BLOCKS_COUNT, 0) + 1;
+      String cat = classifyBlockEventCategory(reason);
+
+      SharedPreferences.Editor editor =
+          prefs
+              .edit()
+              .putString(KEY_BLOCKED_EVENTS_LOG_JSON, updated.toString())
+              .putInt(KEY_TODAY_BLOCKS_DAY, today)
+              .putInt(KEY_TODAY_BLOCKS_COUNT, todayCount)
+              .putInt(KEY_TOTAL_BLOCKS_COUNT, totalCount);
+      if (prefs.getLong(KEY_PROTECTION_START_EPOCH_MS, 0L) <= 0L) {
+        editor.putLong(KEY_PROTECTION_START_EPOCH_MS, now);
+      }
+      if (STAT_CATEGORY_URL.equals(cat)) {
+        editor.putInt(KEY_STATS_URL_COUNT, prefs.getInt(KEY_STATS_URL_COUNT, 0) + 1);
+      } else if (STAT_CATEGORY_KEYWORD.equals(cat)) {
+        editor.putInt(KEY_STATS_KEYWORD_COUNT, prefs.getInt(KEY_STATS_KEYWORD_COUNT, 0) + 1);
+      } else if (STAT_CATEGORY_ELEMENT.equals(cat)) {
+        editor.putInt(KEY_STATS_ELEMENT_COUNT, prefs.getInt(KEY_STATS_ELEMENT_COUNT, 0) + 1);
+      } else {
+        editor.putInt(KEY_STATS_APP_COUNT, prefs.getInt(KEY_STATS_APP_COUNT, 0) + 1);
+      }
+      editor.apply();
     } catch (Exception e) {
       Log.e(TAG, "Failed to log blocked event", e);
     }
@@ -2780,6 +4333,7 @@ public class SelfControlManager {
     getPrefs(context).edit().putBoolean(KEY_BLOCK_UNMANAGED_BROWSERS, enabled).apply();
     removePendingChange(context, ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS);
     reconcileUnmanagedBrowsers(context);
+    reconcileExclusiveBrowserMode(context);
   }
 
   public static Set<String> getAllowedUnmanagedBrowsers(Context context) {
@@ -2794,6 +4348,7 @@ public class SelfControlManager {
         .apply();
     removePendingChange(context, ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS);
     reconcileUnmanagedBrowsers(context);
+    reconcileExclusiveBrowserMode(context);
   }
 
   /**
@@ -2809,31 +4364,35 @@ public class SelfControlManager {
     managedSet.add("com.google.android.captiveportallogin");
 
     PackageManager pm = context.getPackageManager();
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
     Set<String> unmanaged = new HashSet<>();
 
-    // 1. Check known unmanaged / proxy browsers if installed (including 1,267+ curated catalog browsers)
+    // 1. Check known unmanaged / proxy browsers if installed (even if currently hidden by DPC)
     for (String pkg : getAllKnownUnmanagedBrowsers(context)) {
-      if (!managedSet.contains(pkg)) {
-        try {
-          pm.getApplicationInfo(pkg, 0);
-          unmanaged.add(pkg);
-        } catch (PackageManager.NameNotFoundException ignored) {
-        }
+      if (!managedSet.contains(pkg)
+          && isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
+        unmanaged.add(pkg);
       }
     }
 
-    // 2. Dynamically detect any installed app resolving http:// browser intents
-    Intent browseIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com"));
-    browseIntent.addCategory(Intent.CATEGORY_BROWSABLE);
-    List<ResolveInfo> resolvers =
-        pm.queryIntentActivities(browseIntent, PackageManager.MATCH_ALL);
+    // 2. Dynamically detect installed apps declaring CATEGORY_APP_BROWSER (avoids catching non-browser
+    // document/cast link viewers like PDF readers or casting utilities that handle http:// URLs)
+    Intent browserCategoryIntent = new Intent(Intent.ACTION_MAIN);
+    browserCategoryIntent.addCategory(Intent.CATEGORY_APP_BROWSER);
+    int queryFlags =
+        Util.SDK_INT >= VERSION_CODES.N
+            ? (PackageManager.MATCH_ALL | PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            : PackageManager.MATCH_ALL;
+    List<ResolveInfo> resolvers = pm.queryIntentActivities(browserCategoryIntent, queryFlags);
     if (resolvers != null) {
       for (ResolveInfo info : resolvers) {
         if (info.activityInfo != null) {
           String pkg = info.activityInfo.packageName;
           if (!TextUtils.isEmpty(pkg)
               && !managedSet.contains(pkg)
-              && !isExemptSystemPackage(context, pkg)) {
+              && !isExemptSystemPackage(context, pkg)
+              && isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
             unmanaged.add(pkg);
           }
         }
@@ -2856,45 +4415,90 @@ public class SelfControlManager {
     Set<String> suspendedByUnmanaged =
         new HashSet<>(
             prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, Collections.emptySet()));
+    Set<String> hiddenByUnmanaged =
+        new HashSet<>(prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_HIDDEN, Collections.emptySet()));
 
     if (!isBlockUnmanagedBrowsersEnabled(context)) {
-      if (!suspendedByUnmanaged.isEmpty()) {
-        for (String pkg : suspendedByUnmanaged) {
-          dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
+      if (!hiddenByUnmanaged.isEmpty()) {
+        for (String hPkg : hiddenByUnmanaged) {
+          try {
+            setApplicationHiddenIdempotent(dpm, admin, hPkg, false);
+          } catch (Exception e) {
+            Log.w(TAG, "Failed unhiding unmanaged browser: " + hPkg, e);
+          }
         }
+        prefs
+            .edit()
+            .putStringSet(KEY_UNMANAGED_CURRENTLY_HIDDEN, Collections.emptySet())
+            .apply();
+      }
+      if (!suspendedByUnmanaged.isEmpty()) {
         prefs
             .edit()
             .putStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, Collections.emptySet())
             .apply();
+        unsuspendPackagesIfUnheld(context, suspendedByUnmanaged);
       }
       return;
     }
 
     Set<String> allowedExceptions = getAllowedUnmanagedBrowsers(context);
     Set<String> installedUnmanaged = getInstalledUnmanagedBrowsers(context);
-    Set<String> shouldBeSuspended = new HashSet<>(installedUnmanaged);
-    shouldBeSuspended.removeAll(allowedExceptions);
+    Set<String> shouldBeBlocked = new HashSet<>(installedUnmanaged);
+    shouldBeBlocked.removeAll(allowedExceptions);
+    String designated = getLockedDefaultBrowserPackage(context);
+    shouldBeBlocked.remove(designated);
 
-    // Unsuspend any browser that the user added to Allowed Exceptions
-    for (String prevPkg : new HashSet<>(suspendedByUnmanaged)) {
-      if (!shouldBeSuspended.contains(prevPkg)) {
-        dpm.setPackagesSuspended(admin, new String[] {prevPkg}, false);
-        suspendedByUnmanaged.remove(prevPkg);
+    // Hide any unmanaged browser not in Allowed Exceptions so link redirects & intent resolvers
+    // cannot invoke it; fall back to suspend only if setApplicationHidden is rejected.
+    Set<String> nextHidden = new HashSet<>();
+    Set<String> nextSuspended = new HashSet<>();
+    for (String pkg : shouldBeBlocked) {
+      if (isExemptSystemPackage(context, pkg)) {
+        continue;
       }
-    }
-
-    // Suspend any unmanaged browser not in Allowed Exceptions
-    for (String pkg : shouldBeSuspended) {
+      boolean hid = false;
       try {
-        if (!dpm.isPackageSuspended(admin, pkg)) {
-          dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
-        }
-        suspendedByUnmanaged.add(pkg);
+        hid = setApplicationHiddenIdempotent(dpm, admin, pkg, true);
       } catch (Exception e) {
-        Log.w(TAG, "Failed suspending unmanaged browser: " + pkg, e);
+        Log.w(TAG, "setApplicationHidden failed for unmanaged browser " + pkg + "; trying suspend", e);
+      }
+      if (hid) {
+        nextHidden.add(pkg);
+      } else {
+        try {
+          if (!dpm.isPackageSuspended(admin, pkg)) {
+            dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+          }
+          nextSuspended.add(pkg);
+        } catch (Exception e) {
+          Log.w(TAG, "Failed suspending unmanaged browser fallback: " + pkg, e);
+        }
       }
     }
-    prefs.edit().putStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, suspendedByUnmanaged).apply();
+
+    for (String prevHidden : hiddenByUnmanaged) {
+      if (!nextHidden.contains(prevHidden)) {
+        try {
+          setApplicationHiddenIdempotent(dpm, admin, prevHidden, false);
+        } catch (Exception e) {
+          Log.w(TAG, "Failed unhiding previously hidden unmanaged browser: " + prevHidden, e);
+        }
+      }
+    }
+
+    List<String> toRelease = new ArrayList<>();
+    for (String prevPkg : new HashSet<>(suspendedByUnmanaged)) {
+      if (!nextSuspended.contains(prevPkg)) {
+        toRelease.add(prevPkg);
+      }
+    }
+    prefs
+        .edit()
+        .putStringSet(KEY_UNMANAGED_CURRENTLY_HIDDEN, nextHidden)
+        .putStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, nextSuspended)
+        .apply();
+    unsuspendPackagesIfUnheld(context, toRelease);
   }
 
   // --- Multiple Named Schedules (with Day-of-Week Support) ---
@@ -2932,7 +4536,9 @@ public class SelfControlManager {
       Calendar cal = Calendar.getInstance();
       int dowIndex = cal.get(Calendar.DAY_OF_WEEK) - 1; // 0=Sun .. 6=Sat
       int currentMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-      if (startMin <= endMin) {
+      if (startMin == endMin) {
+        return (daysMask & (1 << dowIndex)) != 0;
+      } else if (startMin < endMin) {
         boolean dayMatches = (daysMask & (1 << dowIndex)) != 0;
         return dayMatches && currentMin >= startMin && currentMin < endMin;
       } else {
@@ -2944,6 +4550,46 @@ public class SelfControlManager {
           return (daysMask & (1 << prevDowIndex)) != 0;
         }
         return false;
+      }
+    }
+
+    /**
+     * Parses a 24-hour range string {@code HH:MM-HH:MM} (hyphen or en-dash) into
+     * {@code {startMinuteOfDay, endMinuteOfDay}}, or {@code null} if invalid.
+     */
+    public static int[] parseHoursRange(String rawHours) {
+      if (rawHours == null) {
+        return null;
+      }
+      String[] parts = rawHours.trim().split("[-–]");
+      if (parts.length != 2) {
+        return null;
+      }
+      int start = parseTimeOfDayMinutes(parts[0]);
+      int end = parseTimeOfDayMinutes(parts[1]);
+      if (start < 0 || end < 0) {
+        return null;
+      }
+      return new int[] {start, end};
+    }
+
+    private static int parseTimeOfDayMinutes(String part) {
+      if (part == null) {
+        return -1;
+      }
+      String[] hhmm = part.trim().split(":");
+      if (hhmm.length != 2) {
+        return -1;
+      }
+      try {
+        int h = Integer.parseInt(hhmm[0].trim());
+        int m = Integer.parseInt(hhmm[1].trim());
+        if (h < 0 || h > 23 || m < 0 || m > 59) {
+          return -1;
+        }
+        return h * 60 + m;
+      } catch (NumberFormatException e) {
+        return -1;
       }
     }
 
@@ -3260,10 +4906,8 @@ public class SelfControlManager {
 
     if (quotas.isEmpty()) {
       if (!suspendedByQuota.isEmpty()) {
-        for (String pkg : suspendedByQuota) {
-          dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
-        }
         prefs.edit().putStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()).apply();
+        unsuspendPackagesIfUnheld(context, suspendedByQuota);
       }
       return;
     }
@@ -3274,14 +4918,6 @@ public class SelfControlManager {
           "Daily Quotas active but Usage Access permission is missing! "
               + "Retaining suspensions to prevent quota bypass.");
       return;
-    }
-
-    for (String prevPkg : new HashSet<>(suspendedByQuota)) {
-      Integer limitMin = quotas.get(prevPkg);
-      if (limitMin == null || getTodayForegroundMinutes(context, prevPkg) < limitMin) {
-        dpm.setPackagesSuspended(admin, new String[] {prevPkg}, false);
-        suspendedByQuota.remove(prevPkg);
-      }
     }
 
     for (Map.Entry<String, Integer> entry : quotas.entrySet()) {
@@ -3299,7 +4935,17 @@ public class SelfControlManager {
         }
       }
     }
+
+    List<String> toRelease = new ArrayList<>();
+    for (String prevPkg : new HashSet<>(suspendedByQuota)) {
+      Integer limitMin = quotas.get(prevPkg);
+      if (limitMin == null || getTodayForegroundMinutes(context, prevPkg) < limitMin) {
+        suspendedByQuota.remove(prevPkg);
+        toRelease.add(prevPkg);
+      }
+    }
     prefs.edit().putStringSet(KEY_QUOTA_SUSPENDED_TODAY, suspendedByQuota).apply();
+    unsuspendPackagesIfUnheld(context, toRelease);
   }
 
   // --- One-Tap Immediate Device Lockdown ---
@@ -3610,14 +5256,12 @@ public class SelfControlManager {
       }
       prefs.edit().putStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, suspendedByPanic).apply();
     } else if (!suspendedByPanic.isEmpty()) {
-      for (String pkg : suspendedByPanic) {
-        dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
-      }
       prefs
           .edit()
           .putStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet())
           .putLong(KEY_PANIC_LOCK_END_MILLIS, 0L)
           .apply();
+      unsuspendPackagesIfUnheld(context, suspendedByPanic);
     }
   }
 
@@ -3644,6 +5288,883 @@ public class SelfControlManager {
     removePendingChange(context, ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS);
   }
 
+  /** Represents a targeted UI button, switch, or menu item block rule across any app. */
+  public static final long ELEMENT_PREVIEW_UNLIMITED_MILLIS = Long.MAX_VALUE / 2L;
+
+  public static class CustomElementRule {
+    public final String id;
+    public final String name;
+    public final String targetPackage;
+    public final String viewId;
+    public final String textMatch;
+    public final String rowContextText;
+    public final String screenText;
+    public final String action;
+    public final boolean enabled;
+    public final long previewExpiresAtMillis;
+
+    public CustomElementRule(
+        String id,
+        String name,
+        String targetPackage,
+        String viewId,
+        String textMatch,
+        String rowContextText,
+        String screenText,
+        String action,
+        boolean enabled,
+        long previewExpiresAtMillis) {
+      this.id = (id == null || id.trim().isEmpty())
+          ? "rule_" + UUID.randomUUID().toString().substring(0, 8)
+          : id.trim();
+      String cleanPkg = targetPackage == null ? "" : targetPackage.trim().toLowerCase(Locale.ROOT);
+      this.targetPackage = cleanPkg.isEmpty() ? "*" : cleanPkg;
+      this.viewId = viewId == null ? "" : viewId.trim().toLowerCase(Locale.ROOT);
+      this.textMatch = textMatch == null ? "" : textMatch.trim().toLowerCase(Locale.ROOT);
+      this.rowContextText =
+          rowContextText == null ? "" : rowContextText.trim().toLowerCase(Locale.ROOT);
+      this.screenText = screenText == null ? "" : screenText.trim().toLowerCase(Locale.ROOT);
+      this.action = normalizeElementAction(action);
+      this.enabled = enabled;
+      this.previewExpiresAtMillis = Math.max(0L, previewExpiresAtMillis);
+      String fallbackName = !this.rowContextText.isEmpty()
+          ? this.rowContextText
+          : (!this.textMatch.isEmpty() ? this.textMatch : this.viewId);
+      this.name = (name == null || name.trim().isEmpty())
+          ? (fallbackName.isEmpty() ? "Custom UI Target" : fallbackName)
+          : name.trim();
+    }
+
+    public boolean isEffectiveNow(long nowMillis) {
+      return enabled && (previewExpiresAtMillis == 0L || nowMillis < previewExpiresAtMillis);
+    }
+
+    public boolean isPreviewRule() {
+      return previewExpiresAtMillis > 0L;
+    }
+
+    public boolean isUnlimitedPreviewRule() {
+      return previewExpiresAtMillis >= ELEMENT_PREVIEW_UNLIMITED_MILLIS;
+    }
+
+    public boolean isSafeAndValid() {
+      if (viewId.isEmpty() && textMatch.isEmpty() && rowContextText.isEmpty()) {
+        return false;
+      }
+      if ("com.afwsamples.testdpc".equals(targetPackage)
+          || "com.android.incallui".equals(targetPackage)
+          || "com.samsung.android.incallui".equals(targetPackage)
+          || "com.google.android.dialer".equals(targetPackage)
+          || targetPackage.contains("inputmethod")
+          || targetPackage.contains("keyboard")
+          || targetPackage.contains("launcher")) {
+        return false;
+      }
+      if (textMatch.isEmpty() && rowContextText.isEmpty()) {
+        if ("*".equals(targetPackage)
+            && (!viewId.contains(":") || viewId.startsWith("android:id/"))) {
+          return false;
+        }
+        String vidShort = viewId;
+        int idIdx = viewId.indexOf(":id/");
+        if (idIdx >= 0) {
+          vidShort = viewId.substring(idIdx + 4);
+        }
+        if ("switch_widget".equals(vidShort)
+            || "checkbox".equals(vidShort)
+            || "button1".equals(vidShort)
+            || "button2".equals(vidShort)
+            || "button3".equals(vidShort)
+            || "title".equals(vidShort)
+            || "summary".equals(vidShort)
+            || "icon".equals(vidShort)
+            || "text1".equals(vidShort)
+            || "text2".equals(vidShort)
+            || "toggle".equals(vidShort)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    public String getMatchSignature() {
+      return targetPackage
+          + "|"
+          + viewId
+          + "|"
+          + textMatch
+          + "|"
+          + rowContextText
+          + "|"
+          + screenText;
+    }
+
+    public JSONObject toJson() throws JSONException {
+      JSONObject obj = new JSONObject();
+      obj.put("id", id);
+      obj.put("name", name);
+      obj.put("targetPackage", targetPackage);
+      obj.put("viewId", viewId);
+      obj.put("textMatch", textMatch);
+      obj.put("rowContextText", rowContextText);
+      obj.put("screenText", screenText);
+      obj.put("action", action);
+      obj.put("enabled", enabled);
+      if (previewExpiresAtMillis > 0L) {
+        obj.put("previewExpiresAtMillis", previewExpiresAtMillis);
+      }
+      return obj;
+    }
+
+    public static CustomElementRule fromJson(JSONObject obj) {
+      if (obj == null) {
+        return null;
+      }
+      String id = obj.optString("id", "");
+      String pkg = firstNonEmpty(
+          obj.optString("targetPackage", ""),
+          obj.optString("packageName", ""),
+          obj.optString("package", ""),
+          obj.optString("pkg", ""));
+      String vid = firstNonEmpty(
+          obj.optString("viewId", ""),
+          obj.optString("viewIdResourceName", ""),
+          obj.optString("resource-id", ""),
+          obj.optString("resourceId", ""),
+          obj.optString("id", "").contains(":id/") ? obj.optString("id", "") : "");
+      String txt = firstNonEmpty(
+          obj.optString("textMatch", ""),
+          obj.optString("text", ""),
+          obj.optString("label", ""),
+          obj.optString("contentDescription", ""),
+          obj.optString("content-desc", ""),
+          obj.optString("contentDesc", ""));
+      String rowTxt = firstNonEmpty(
+          obj.optString("rowContextText", ""),
+          obj.optString("rowText", ""),
+          obj.optString("parentText", ""));
+      String scrTxt = firstNonEmpty(
+          obj.optString("screenText", ""),
+          obj.optString("screenTitle", ""),
+          obj.optString("screen", ""));
+      String name = firstNonEmpty(obj.optString("name", ""), obj.optString("title", ""), "");
+      String act = obj.optString("action", ELEMENT_ACTION_PROACTIVE_SHIELD);
+      boolean en = obj.optBoolean("enabled", true);
+      long exp = obj.optLong("previewExpiresAtMillis", 0L);
+      return new CustomElementRule(id, name, pkg, vid, txt, rowTxt, scrTxt, act, en, exp);
+    }
+
+    private static String firstNonEmpty(String... candidates) {
+      if (candidates == null) {
+        return "";
+      }
+      for (String c : candidates) {
+        if (c != null && !c.trim().isEmpty()) {
+          return c.trim();
+        }
+      }
+      return "";
+    }
+  }
+
+  public static String normalizeElementAction(String action) {
+    if (action == null) {
+      return ELEMENT_ACTION_PROACTIVE_SHIELD;
+    }
+    String norm = action.trim().toUpperCase(Locale.ROOT);
+    if (ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(norm)
+        || "HARD_BLOCK_PAGE".equals(norm)
+        || "LOCKOUT_HOME".equals(norm)) {
+      return ELEMENT_ACTION_BLOCK_PAGE_HOME;
+    }
+    if (ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(norm)
+        || "BLOCK_PAGE".equals(norm)
+        || "BLOCK_WHOLE_PAGE".equals(norm)
+        || "SOFT_BLOCK_PAGE".equals(norm)
+        || "CLEAN_TAB".equals(norm)) {
+      return ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB;
+    }
+    if (ELEMENT_ACTION_EJECT_ON_MATCH.equals(norm) || "EJECT".equals(norm)) {
+      return ELEMENT_ACTION_EJECT_ON_MATCH;
+    }
+    if ("HIDE_OVERLAY".equals(norm) || "HIDE".equals(norm)) {
+      return ELEMENT_ACTION_PROACTIVE_SHIELD;
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(norm) || "SHIELD_ON".equals(norm)) {
+      return ELEMENT_ACTION_SHIELD_AND_REVERT_ON;
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(norm) || "SHIELD_OFF".equals(norm)) {
+      return ELEMENT_ACTION_SHIELD_AND_REVERT_OFF;
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_ON.equals(norm) || "REVERT_ON".equals(norm)) {
+      return ELEMENT_ACTION_REVERT_SWITCH_ON;
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(norm) || "REVERT_OFF".equals(norm)) {
+      return ELEMENT_ACTION_REVERT_SWITCH_OFF;
+    }
+    return ELEMENT_ACTION_PROACTIVE_SHIELD;
+  }
+
+  /** Returns {@code true} if the enforcement mode places a visual untappable padlock shield. */
+  public static boolean isElementShieldAction(String action) {
+    String norm = normalizeElementAction(action);
+    return ELEMENT_ACTION_PROACTIVE_SHIELD.equals(norm)
+        || ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(norm)
+        || ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(norm);
+  }
+
+  /**
+   * Returns {@code true} if matching the element immediately blocks the entire webpage/screen
+   * (either via Back + Clean Tab or immediate Home + Fullscreen Block Page).
+   */
+  public static boolean isElementAutoPageBlockAction(String action) {
+    String norm = normalizeElementAction(action);
+    return ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(norm)
+        || ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(norm);
+  }
+
+  /**
+   * Returns {@code Boolean.TRUE} to force a switch ON, {@code Boolean.FALSE} to force it OFF, or
+   * {@code null} when the rule does not auto-revert toggle state.
+   */
+  public static Boolean getElementDesiredSwitchState(String action) {
+    String norm = normalizeElementAction(action);
+    if (ELEMENT_ACTION_REVERT_SWITCH_ON.equals(norm)
+        || ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(norm)) {
+      return Boolean.TRUE;
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(norm)
+        || ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(norm)) {
+      return Boolean.FALSE;
+    }
+    return null;
+  }
+
+  public static boolean isElementActionAtLeastAsStrict(String oldAction, String newAction) {
+    String oldNorm = normalizeElementAction(oldAction);
+    String newNorm = normalizeElementAction(newAction);
+    if (oldNorm.equals(newNorm)) {
+      return true;
+    }
+    if (ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(newNorm)) {
+      return ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(oldNorm)
+          || ELEMENT_ACTION_EJECT_ON_MATCH.equals(oldNorm)
+          || ELEMENT_ACTION_PROACTIVE_SHIELD.equals(oldNorm);
+    }
+    if (ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(newNorm)) {
+      return ELEMENT_ACTION_EJECT_ON_MATCH.equals(oldNorm)
+          || ELEMENT_ACTION_PROACTIVE_SHIELD.equals(oldNorm);
+    }
+    if (ELEMENT_ACTION_EJECT_ON_MATCH.equals(newNorm)) {
+      return ELEMENT_ACTION_PROACTIVE_SHIELD.equals(oldNorm);
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(newNorm)) {
+      return ELEMENT_ACTION_PROACTIVE_SHIELD.equals(oldNorm)
+          || ELEMENT_ACTION_REVERT_SWITCH_ON.equals(oldNorm);
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(newNorm)) {
+      return ELEMENT_ACTION_PROACTIVE_SHIELD.equals(oldNorm)
+          || ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(oldNorm);
+    }
+    return false;
+  }
+
+  public static String formatElementActionLabel(String action) {
+    String norm = normalizeElementAction(action);
+    if (ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(norm)) {
+      return "Block Whole Page (Go Home + Lockout)";
+    }
+    if (ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(norm)) {
+      return "Block Whole Page (Close Tab / Back)";
+    }
+    if (ELEMENT_ACTION_EJECT_ON_MATCH.equals(norm)) {
+      return "Orange Trap Box (Recommended — Punish Tap + Increasing Delay)";
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(norm)) {
+      return "Lock Box + Switch ON";
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(norm)) {
+      return "Lock Box + Switch OFF";
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_ON.equals(norm)) {
+      return "Switch Guard ON (Auto-Revert)";
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(norm)) {
+      return "Switch Guard OFF (Auto-Revert)";
+    }
+    return "Lock Box (Element Only)";
+  }
+
+  /** Returns a concise plain-English explanation of what the enforcement mode does at runtime. */
+  public static String formatElementActionSummary(String action) {
+    String norm = normalizeElementAction(action);
+    if (ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(norm)) {
+      return "Auto-blocks the ENTIRE page the moment this element appears: kicks you to Home + shows the full-screen Block Page countdown.";
+    }
+    if (ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(norm)) {
+      return "Auto-blocks the ENTIRE page the moment this element appears: closes/redirects the tab to about:blank + shows a brief Block Page.";
+    }
+    if (ELEMENT_ACTION_EJECT_ON_MATCH.equals(norm)) {
+      return "Leaves the page open behind an orange trap box — if someone knowingly taps it, triggers the Block Page with an extra escalating wait penalty.";
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(norm)) {
+      return "Covers this switch with a red untappable lock box AND automatically flips it back ON if ever turned off.";
+    }
+    if (ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(norm)) {
+      return "Covers this switch with a red untappable lock box AND automatically flips it back OFF if ever turned on.";
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_ON.equals(norm)) {
+      return "Invisible switch guard: automatically flips this toggle back ON whenever it is turned off.";
+    }
+    if (ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(norm)) {
+      return "Invisible switch guard: automatically flips this toggle back OFF whenever it is turned on.";
+    }
+    return "Covers ONLY this button/widget with a red untappable lock box while keeping the rest of the page usable.";
+  }
+
+  public static String getCustomElementRulesRaw(Context context) {
+    return getPrefs(context).getString(KEY_CUSTOM_ELEMENT_RULES_JSON, "[]");
+  }
+
+  public static List<CustomElementRule> getCustomElementRules(Context context) {
+    return parseCustomElementRulesJson(getCustomElementRulesRaw(context));
+  }
+
+  public static List<CustomElementRule> parseCustomElementRulesJson(String json) {
+    List<CustomElementRule> list = new ArrayList<>();
+    if (json == null || json.trim().isEmpty()) {
+      return list;
+    }
+    try {
+      String trimmed = json.trim();
+      if (trimmed.startsWith("[")) {
+        JSONArray arr = new JSONArray(trimmed);
+        for (int i = 0; i < arr.length(); i++) {
+          CustomElementRule r = CustomElementRule.fromJson(arr.optJSONObject(i));
+          if (r != null && r.isSafeAndValid()) {
+            list.add(r);
+          }
+        }
+      } else if (trimmed.startsWith("{")) {
+        CustomElementRule r = CustomElementRule.fromJson(new JSONObject(trimmed));
+        if (r != null && r.isSafeAndValid()) {
+          list.add(r);
+        }
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Error parsing custom element rules JSON", e);
+    }
+    return list;
+  }
+
+  public static String serializeCustomElementRules(List<CustomElementRule> rules) {
+    JSONArray arr = new JSONArray();
+    if (rules != null) {
+      for (CustomElementRule r : rules) {
+        if (r != null && r.isSafeAndValid()) {
+          try {
+            arr.put(r.toJson());
+          } catch (JSONException ignored) {
+          }
+        }
+      }
+    }
+    return arr.toString();
+  }
+
+  public static void setCustomElementRulesDirect(Context context, String jsonRules) {
+    List<CustomElementRule> parsed = parseCustomElementRulesJson(jsonRules);
+    getPrefs(context)
+        .edit()
+        .putString(KEY_CUSTOM_ELEMENT_RULES_JSON, serializeCustomElementRules(parsed))
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES);
+  }
+
+  /**
+   * Returns {@code true} only if all previously active permanent rules remain active with the same
+   * or stricter enforcement, so adding/enabling rules tightens protection while removing/disabling
+   * rules requires waiting out the cooldown.
+   */
+  public static boolean isCustomElementRulesTightening(
+      List<CustomElementRule> oldRules, List<CustomElementRule> newRules) {
+    if (oldRules == null || oldRules.isEmpty()) {
+      return true;
+    }
+    Map<String, CustomElementRule> newActiveBySig = new HashMap<>();
+    if (newRules != null) {
+      for (CustomElementRule r : newRules) {
+        if (r != null && r.enabled && !r.isPreviewRule()) {
+          newActiveBySig.put(r.getMatchSignature(), r);
+        }
+      }
+    }
+    for (CustomElementRule oldR : oldRules) {
+      if (oldR != null && oldR.enabled && !oldR.isPreviewRule()) {
+        CustomElementRule matchedNew = newActiveBySig.get(oldR.getMatchSignature());
+        if (matchedNew == null || !isElementActionAtLeastAsStrict(oldR.action, matchedNew.action)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Extracts a normalized domain host (e.g. {@code "youtube.com"}) from browser address bar text
+   * or URLs, returning {@code ""} when the text is a search phrase, placeholder, or internal page.
+   */
+  public static String extractDomainHostFromUrlText(String rawUrl) {
+    if (rawUrl == null) {
+      return "";
+    }
+    String s = rawUrl.trim().toLowerCase(Locale.ROOT);
+    if (s.isEmpty() || s.startsWith("about:") || s.startsWith("chrome:") || s.startsWith("edge:")) {
+      return "";
+    }
+    // Strip accessibility status suffixes browsers append to the omnibox
+    // (e.g. "en.wikipedia.org. Connection is secure" or "example.com, Connection is not secure").
+    int spaceIdx = -1;
+    for (int i = 0; i < s.length(); i++) {
+      if (Character.isWhitespace(s.charAt(i))) {
+        spaceIdx = i;
+        break;
+      }
+    }
+    if (spaceIdx > 0) {
+      String afterSpace = s.substring(spaceIdx + 1).trim();
+      if (afterSpace.startsWith("connection is ")
+          || afterSpace.startsWith("not secure")
+          || afterSpace.startsWith("site information")
+          || afterSpace.startsWith("view site information")
+          || afterSpace.startsWith("- ")
+          || afterSpace.startsWith("— ")) {
+        s = s.substring(0, spaceIdx);
+        while (s.endsWith(".") || s.endsWith(",")) {
+          s = s.substring(0, s.length() - 1);
+        }
+      }
+    }
+    int schemeIdx = s.indexOf("://");
+    if (schemeIdx >= 0) {
+      s = s.substring(schemeIdx + 3);
+    }
+    // Reject multi-word search queries or address-bar placeholders before any path delimiter
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '/' || c == '?' || c == '#' || c == ':') {
+        s = s.substring(0, i);
+        break;
+      }
+      if (Character.isWhitespace(c) || c == '@') {
+        return "";
+      }
+    }
+    if (s.startsWith("www.")) {
+      s = s.substring(4);
+    }
+    if (s.length() < 3 || s.length() > 120 || !s.contains(".") || s.startsWith(".") || s.endsWith(".")) {
+      return "";
+    }
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+        return "";
+      }
+    }
+    return s;
+  }
+
+  private static String unescapeXmlAttr(String val) {
+    if (val == null || val.isEmpty()) {
+      return "";
+    }
+    return val.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#10;", " ")
+        .trim();
+  }
+
+  private static String extractXmlAttribute(String tag, String attrName) {
+    Pattern p = Pattern.compile("\\b" + Pattern.quote(attrName) + "\\s*=\\s*\"([^\"]*)\"");
+    Matcher m = p.matcher(tag);
+    if (m.find()) {
+      return unescapeXmlAttr(m.group(1));
+    }
+    Pattern pSingle = Pattern.compile("\\b" + Pattern.quote(attrName) + "\\s*=\\s*'([^']*)'");
+    Matcher mSingle = pSingle.matcher(tag);
+    if (mSingle.find()) {
+      return unescapeXmlAttr(mSingle.group(1));
+    }
+    return "";
+  }
+
+  /**
+   * Multi-format importer accepting:
+   * <ul>
+   *   <li>JSON array/object (CoreDPC export or Accessibility Inspector node JSON)
+   *   <li>UIAutomator / Appium XML {@code <node .../>} dumps
+   *   <li>Pipe-delimited shorthand lines: {@code package | viewId | text | rowContextText | action}
+   * </ul>
+   */
+  public static List<CustomElementRule> parseImportedCustomRules(String rawInput) {
+    List<CustomElementRule> out = new ArrayList<>();
+    if (rawInput == null || rawInput.trim().isEmpty()) {
+      return out;
+    }
+    String trimmed = rawInput.trim();
+    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+      return parseCustomElementRulesJson(trimmed);
+    }
+    if (trimmed.contains("<node ")) {
+      Matcher nodeMatcher = Pattern.compile("<node\\b[^>]*>").matcher(trimmed);
+      while (nodeMatcher.find()) {
+        String tag = nodeMatcher.group();
+        String pkg = extractXmlAttribute(tag, "package");
+        String vid = extractXmlAttribute(tag, "resource-id");
+        String txt = extractXmlAttribute(tag, "text");
+        String desc = extractXmlAttribute(tag, "content-desc");
+        String cls = extractXmlAttribute(tag, "class");
+        String checkable = extractXmlAttribute(tag, "checkable");
+        String checked = extractXmlAttribute(tag, "checked");
+        String matchTxt = !txt.isEmpty() ? txt : desc;
+        if (vid.isEmpty() && matchTxt.isEmpty()) {
+          continue;
+        }
+        String action = ELEMENT_ACTION_PROACTIVE_SHIELD;
+        if ("true".equalsIgnoreCase(checkable)
+            || cls.contains("Switch")
+            || cls.contains("CheckBox")) {
+          action = "true".equalsIgnoreCase(checked)
+              ? ELEMENT_ACTION_REVERT_SWITCH_ON
+              : ELEMENT_ACTION_REVERT_SWITCH_OFF;
+        }
+        String displayName = !matchTxt.isEmpty() ? matchTxt : vid;
+        CustomElementRule r =
+            new CustomElementRule("", displayName, pkg, vid, matchTxt, "", "", action, true, 0L);
+        if (r.isSafeAndValid()) {
+          out.add(r);
+        }
+      }
+      return out;
+    }
+
+    // Pipe-delimited lines: package | viewId | text | rowContextText | action
+    for (String line : trimmed.split("[\\r\\n]+")) {
+      String cleanLine = line.trim();
+      if (cleanLine.isEmpty() || cleanLine.startsWith("#") || cleanLine.startsWith("//")) {
+        continue;
+      }
+      String[] parts = cleanLine.split("\\|", -1);
+      if (parts.length < 2) {
+        continue;
+      }
+      String pkg = parts[0].trim();
+      String vid = parts.length > 1 ? parts[1].trim() : "";
+      String txt = parts.length > 2 ? parts[2].trim() : "";
+      String rowTxt = parts.length > 3 ? parts[3].trim() : "";
+      String act = parts.length > 4 ? parts[4].trim() : ELEMENT_ACTION_PROACTIVE_SHIELD;
+      CustomElementRule r =
+          new CustomElementRule("", "", pkg, vid, txt, rowTxt, "", act, true, 0L);
+      if (r.isSafeAndValid()) {
+        out.add(r);
+      }
+    }
+    return out;
+  }
+
+  public static List<CustomElementRule> getBuiltInCustomElementPresets() {
+    List<CustomElementRule> presets = new ArrayList<>();
+    // Anti-Tamper & Special Settings Switches (OEM-safe row anchoring + Shield + Auto-Revert)
+    presets.add(
+        new CustomElementRule(
+            "preset_usb_debugging_switch",
+            "[Anti-Tamper] Developer: Lock 'USB debugging' OFF",
+            "com.android.settings",
+            "",
+            "",
+            "usb debugging",
+            "developer options",
+            ELEMENT_ACTION_SHIELD_AND_REVERT_OFF,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_wireless_debugging_switch",
+            "[Anti-Tamper] Developer: Lock 'Wireless debugging' OFF",
+            "com.android.settings",
+            "",
+            "",
+            "wireless debugging",
+            "developer options",
+            ELEMENT_ACTION_SHIELD_AND_REVERT_OFF,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_oem_unlocking_switch",
+            "[Anti-Tamper] Developer: Lock 'OEM unlocking' OFF",
+            "com.android.settings",
+            "",
+            "",
+            "oem unlocking",
+            "developer options",
+            ELEMENT_ACTION_SHIELD_AND_REVERT_OFF,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_allow_unknown_sources_switch",
+            "[Special Access] Sideload: Lock 'Allow from this source' OFF",
+            "com.android.settings",
+            "",
+            "",
+            "allow from this source",
+            "install unknown apps",
+            ELEMENT_ACTION_SHIELD_AND_REVERT_OFF,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_auto_time_switch",
+            "[Anti-Tamper] Date & Time: Lock 'Automatic date and time' ON",
+            "com.android.settings",
+            "",
+            "",
+            "automatic date and time",
+            "",
+            ELEMENT_ACTION_SHIELD_AND_REVERT_ON,
+            true,
+            0L));
+    // App Info Shields (Note: Protected Apps / Guardian Mode already locks CoreDPC & Guardians)
+    presets.add(
+        new CustomElementRule(
+            "preset_force_stop_btn",
+            "[App Info (All Apps)] Block 'Force stop' action",
+            "com.android.settings",
+            "",
+            "force stop",
+            "",
+            "",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_uninstall_btn",
+            "[App Info (All Apps)] Block 'Uninstall' action",
+            "com.android.settings",
+            "",
+            "uninstall",
+            "",
+            "app info",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_clear_data_btn",
+            "[App Info (All Apps)] Block 'Clear data' action",
+            "com.android.settings",
+            "",
+            "clear data",
+            "",
+            "",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_clear_storage_btn",
+            "[App Info (All Apps)] Block 'Clear storage' action",
+            "com.android.settings",
+            "",
+            "clear storage",
+            "",
+            "",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    // Browser & Social Discipline
+    presets.add(
+        new CustomElementRule(
+            "preset_edge_inprivate_tab",
+            "[Edge] Block 'New InPrivate tab' menu item",
+            "com.microsoft.emmx",
+            "",
+            "new inprivate tab",
+            "",
+            "",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_delete_account_global",
+            "[All Apps] Block 'Delete account' action",
+            "*",
+            "",
+            "delete account",
+            "",
+            "account",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    presets.add(
+        new CustomElementRule(
+            "preset_deactivate_account_global",
+            "[All Apps] Block 'Deactivate account' action",
+            "*",
+            "",
+            "deactivate account",
+            "",
+            "account",
+            ELEMENT_ACTION_EJECT_ON_MATCH,
+            true,
+            0L));
+    return presets;
+  }
+
+  public static void setLastCapturedElementJson(Context context, String json) {
+    getPrefs(context)
+        .edit()
+        .putString(KEY_LAST_CAPTURED_ELEMENT_JSON, json != null ? json.trim() : "")
+        .apply();
+  }
+
+  public static String getLastCapturedElementJson(Context context) {
+    return getPrefs(context).getString(KEY_LAST_CAPTURED_ELEMENT_JSON, "");
+  }
+
+  public static final int CHROMIUM_URL_BLOCKLIST_MAX = 1000;
+  public static final int COREDPC_URL_BLOCKLIST_SAFE_CAP = 950;
+
+  public static final class UrlBlocklistQuotaInfo {
+    public final int customCount;
+    public final int systemReservedCount;
+    public final int adultPackCount;
+    public final int totalUsed;
+    public final int maxLimit;
+    public final int customPrioritySlotsLeft;
+
+    public UrlBlocklistQuotaInfo(
+        int customCount,
+        int systemReservedCount,
+        int adultPackCount,
+        int totalUsed,
+        int maxLimit,
+        int customPrioritySlotsLeft) {
+      this.customCount = customCount;
+      this.systemReservedCount = systemReservedCount;
+      this.adultPackCount = adultPackCount;
+      this.totalUsed = totalUsed;
+      this.maxLimit = maxLimit;
+      this.customPrioritySlotsLeft = customPrioritySlotsLeft;
+    }
+  }
+
+  public static UrlBlocklistQuotaInfo getUrlBlocklistQuotaInfo(Context context) {
+    UrlBlocklistQuotaInfo[] out = new UrlBlocklistQuotaInfo[1];
+    buildEffectiveBlockedUrls(context, out);
+    return out[0];
+  }
+
+  private static List<String> buildEffectiveBlockedUrls(
+      Context context, UrlBlocklistQuotaInfo[] quotaOut) {
+    List<String> customList = getBrowserUrlBlocklist(context);
+    int customCount = customList.size();
+    List<String> blockedUrls = new ArrayList<>(customList);
+    if (isBrowserSafeSearchForced(context)) {
+      // Multi-engine SafeSearch enforcement: block SafeSearch-Off URL flags & preference pages
+      blockedUrls.add("google.com/safesearch*");
+      blockedUrls.add("www.google.com/safesearch*");
+      blockedUrls.add("google.com/preferences*");
+      blockedUrls.add("www.google.com/preferences*");
+      blockedUrls.add("google.com/*safe=off*");
+      blockedUrls.add("www.google.com/*safe=off*");
+      blockedUrls.add("google.com/*safe=images*");
+      blockedUrls.add("www.google.com/*safe=images*");
+      blockedUrls.add("duckduckgo.com/?*kp=-2*");
+      blockedUrls.add("duckduckgo.com/?*kp=-1*");
+      blockedUrls.add("duckduckgo.com/settings*");
+      blockedUrls.add("start.duckduckgo.com/?*kp=-2*");
+      blockedUrls.add("bing.com/*adlt=off*");
+      blockedUrls.add("bing.com/*adlt=demote*");
+      blockedUrls.add("www.bing.com/*adlt=off*");
+      blockedUrls.add("www.bing.com/account/general*");
+      blockedUrls.add("search.brave.com/*safesearch=off*");
+      blockedUrls.add("search.yahoo.com/preferences*");
+      blockedUrls.add("search.yahoo.com/*vm=p*");
+      blockedUrls.add("ecosia.org/*safesearch=0*");
+      blockedUrls.add("www.ecosia.org/*safesearch=0*");
+      blockedUrls.add("qwant.com/*&s=0*");
+      blockedUrls.add("qwant.com/*?s=0*");
+    }
+    if (isShortsAndReelsBlocked(context)) {
+      blockedUrls.add("youtube.com/shorts*");
+      blockedUrls.add("m.youtube.com/shorts*");
+      blockedUrls.add("instagram.com/reels*");
+      blockedUrls.add("facebook.com/reel*");
+    }
+    if (isTelegramAdultShieldEnabled(context)) {
+      blockedUrls.add("t.me/joinchat*");
+      blockedUrls.add("t.me/+*");
+      blockedUrls.add("telegram.me/joinchat*");
+    }
+    boolean adultPackOn = isBuiltinAdultPackEnabled(context);
+    int seUrlBudget = adultPackOn ? 480 : COREDPC_URL_BLOCKLIST_SAFE_CAP;
+    List<String> searchEngineBlocked = SearchEngineCatalog.getBlockedDomainsForPolicy(context);
+    for (String seDomain : searchEngineBlocked) {
+      if (blockedUrls.size() >= seUrlBudget) {
+        break;
+      }
+      blockedUrls.add(seDomain);
+    }
+    int systemReservedCount = Math.max(0, blockedUrls.size() - customCount);
+    if (adultPackOn) {
+      for (String d : getBuiltinAdultPackDomains(context)) {
+        if (blockedUrls.size() >= COREDPC_URL_BLOCKLIST_SAFE_CAP) {
+          break; // Stay within Chromium's 1,000-entry URLBlocklist limit
+        }
+        blockedUrls.add(d);
+      }
+    }
+    int adultPackUsed = Math.max(0, blockedUrls.size() - customCount - systemReservedCount);
+    if (quotaOut != null && quotaOut.length > 0) {
+      quotaOut[0] =
+          computeUrlBlocklistQuotaInfo(customCount, systemReservedCount, adultPackUsed);
+    }
+    return blockedUrls;
+  }
+
+  static UrlBlocklistQuotaInfo computeUrlBlocklistQuotaInfo(
+      int customCount, int systemReservedCount, int adultPackUsed) {
+    int totalUsed =
+        Math.min(CHROMIUM_URL_BLOCKLIST_MAX, customCount + systemReservedCount + adultPackUsed);
+    int customPrioritySlotsLeft =
+        Math.max(0, COREDPC_URL_BLOCKLIST_SAFE_CAP - customCount - systemReservedCount);
+    return new UrlBlocklistQuotaInfo(
+        customCount,
+        systemReservedCount,
+        adultPackUsed,
+        totalUsed,
+        CHROMIUM_URL_BLOCKLIST_MAX,
+        customPrioritySlotsLeft);
+  }
+
+  public static java.util.LinkedHashSet<String> getEffectiveForcedEdgeExtensions(Context context) {
+    java.util.LinkedHashSet<String> forcedExtensions = new java.util.LinkedHashSet<>();
+    if (isEdgePluckyEnforced(context)) {
+      forcedExtensions.add(
+          "mbiehjpcjnckjbpegnahbjgeddpmeigj;https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+    }
+    forcedExtensions.addAll(getCustomBrowserExtensions(context));
+    return forcedExtensions;
+  }
+
   public static void applyBrowserAndWebViewPolicies(Context context) {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return;
@@ -3665,54 +6186,18 @@ public class SelfControlManager {
     if (isBrowserHistoryLocked(context)) {
       browserRestrictions.putBoolean("AllowDeletingBrowserHistory", false);
     }
-    List<String> blockedUrls = new ArrayList<>(getBrowserUrlBlocklist(context));
-    if (isBrowserSafeSearchForced(context)) {
-      // Multi-engine SafeSearch enforcement: block SafeSearch-Off URL flags & preference pages
-      blockedUrls.add("google.com/safesearch*");
-      blockedUrls.add("www.google.com/safesearch*");
-      blockedUrls.add("google.com/preferences*");
-      blockedUrls.add("www.google.com/preferences*");
-      blockedUrls.add("duckduckgo.com/?*kp=-2*");
-      blockedUrls.add("duckduckgo.com/?*kp=-1*");
-      blockedUrls.add("duckduckgo.com/settings*");
-      blockedUrls.add("start.duckduckgo.com/?*kp=-2*");
-      blockedUrls.add("bing.com/*adlt=off*");
-      blockedUrls.add("bing.com/*adlt=demote*");
-      blockedUrls.add("www.bing.com/*adlt=off*");
-      blockedUrls.add("www.bing.com/account/general*");
-      blockedUrls.add("search.brave.com/*safesearch=off*");
-      blockedUrls.add("search.yahoo.com/preferences*");
-      blockedUrls.add("search.yahoo.com/*vm=p*");
-      blockedUrls.add("ecosia.org/*safesearch=0*");
-      blockedUrls.add("www.ecosia.org/*safesearch=0*");
-      blockedUrls.add("qwant.com/*&s=0*");
-    }
-    if (isShortsAndReelsBlocked(context)) {
-      blockedUrls.add("youtube.com/shorts*");
-      blockedUrls.add("m.youtube.com/shorts*");
-      blockedUrls.add("instagram.com/reels*");
-      blockedUrls.add("facebook.com/reel*");
-    }
-    if (isTelegramAdultShieldEnabled(context)) {
-      blockedUrls.add("t.me/joinchat*");
-      blockedUrls.add("t.me/+*");
-      blockedUrls.add("telegram.me/joinchat*");
-    }
-    List<String> searchEngineBlocked = SearchEngineCatalog.getBlockedDomainsForPolicy(context);
-    for (String seDomain : searchEngineBlocked) {
-      if (blockedUrls.size() >= 950) {
-        break;
-      }
-      blockedUrls.add(seDomain);
-    }
-    if (isBuiltinAdultPackEnabled(context)) {
-      for (String d : getBuiltinAdultPackDomains(context)) {
-        if (blockedUrls.size() >= 950) {
-          break; // Stay within Chromium's 1,000-entry URLBlocklist limit
-        }
-        blockedUrls.add(d);
+    if (SearchEngineCatalog.getSearchEngineMode(context)
+        == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
+      SearchEngineCatalog.MajorEngine primaryEngine =
+          SearchEngineCatalog.getPrimaryAllowedEngine(context);
+      if (primaryEngine != null && !TextUtils.isEmpty(primaryEngine.safeSearchUrlTemplate)) {
+        browserRestrictions.putBoolean("DefaultSearchProviderEnabled", true);
+        browserRestrictions.putString("DefaultSearchProviderName", primaryEngine.displayName);
+        browserRestrictions.putString(
+            "DefaultSearchProviderSearchURL", primaryEngine.safeSearchUrlTemplate);
       }
     }
+    List<String> blockedUrls = buildEffectiveBlockedUrls(context, null);
     String[] blockedArray = blockedUrls.toArray(new String[0]);
     if (!blockedUrls.isEmpty()) {
       browserRestrictions.putStringArray("URLBlocklist", blockedArray);
@@ -3731,20 +6216,37 @@ public class SelfControlManager {
     }
     // Prevent ERR_QUIC_PROTOCOL_ERROR on emulators and restrictive firewalls by falling back to standard TLS
     browserRestrictions.putBoolean("QuicAllowed", false);
+    // Ensure Chromium browsers (Chrome, MS Edge) expose the full unfiltered DOM accessibility tree
+    browserRestrictions.putBoolean("AccessibilityPerformanceFilteringAllowed", false);
+
+    boolean hasBrowserHardening =
+        isBrowserIncognitoDisabled(context)
+            || isBrowserSafeSearchForced(context)
+            || isBrowserHistoryLocked(context)
+            || !blockedUrls.isEmpty()
+            || isEdgePluckyEnforced(context)
+            || !getCustomBrowserExtensions(context).isEmpty();
+    if (hasBrowserHardening) {
+      // 2 = DeveloperToolsDisallowed (blocks remote DevTools inspection & DOM/extension tampering)
+      browserRestrictions.putInt("DeveloperToolsAvailability", 2);
+    }
 
     for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
       try {
         Bundle pkgRestrictions = new Bundle(browserRestrictions);
         if ("com.microsoft.emmx".equals(pkg)) {
-          java.util.LinkedHashSet<String> forcedExtensions = new java.util.LinkedHashSet<>();
-          if (isEdgePluckyEnforced(context)) {
-            forcedExtensions.add(
-                "mbiehjpcjnckjbpegnahbjgeddpmeigj;https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+          if (isBrowserIncognitoDisabled(context)) {
+            pkgRestrictions.putInt("InPrivateModeAvailability", 1);
           }
-          forcedExtensions.addAll(getCustomBrowserExtensions(context));
+          java.util.LinkedHashSet<String> forcedExtensions =
+              getEffectiveForcedEdgeExtensions(context);
           if (!forcedExtensions.isEmpty()) {
             pkgRestrictions.putStringArray(
                 "ExtensionInstallForcelist", forcedExtensions.toArray(new String[0]));
+            String extSettingsJson = buildEdgeExtensionSettingsJson(forcedExtensions);
+            if (!TextUtils.isEmpty(extSettingsJson)) {
+              pkgRestrictions.putString("ExtensionSettings", extSettingsJson);
+            }
           }
         }
         dpm.setApplicationRestrictions(admin, pkg, pkgRestrictions);
@@ -3798,11 +6300,49 @@ public class SelfControlManager {
     }
   }
 
+  static String buildEdgeExtensionSettingsJson(java.util.Collection<String> forcedExtensions) {
+    if (forcedExtensions == null || forcedExtensions.isEmpty()) {
+      return "";
+    }
+    try {
+      JSONObject root = new JSONObject();
+      for (String entry : forcedExtensions) {
+        if (entry == null) {
+          continue;
+        }
+        String trimmed = entry.trim();
+        if (trimmed.isEmpty()) {
+          continue;
+        }
+        String[] parts = trimmed.split(";", 2);
+        String extId = parts[0].trim();
+        if (extId.isEmpty()) {
+          continue;
+        }
+        JSONObject cfg = new JSONObject();
+        cfg.put("installation_mode", "force_installed");
+        if (parts.length > 1 && !parts[1].trim().isEmpty()) {
+          cfg.put("update_url", parts[1].trim());
+        }
+        root.put(extId, cfg);
+      }
+      return root.length() > 0 ? root.toString() : "";
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
   public static List<String> getInstalledBrowsers(Context context) {
     PackageManager pm = context.getPackageManager();
-    Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"));
-    probe.addCategory(Intent.CATEGORY_BROWSABLE);
-    List<ResolveInfo> handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    Intent probe = new Intent(Intent.ACTION_MAIN);
+    probe.addCategory(Intent.CATEGORY_APP_BROWSER);
+    int flags =
+        Util.SDK_INT >= VERSION_CODES.N
+            ? (PackageManager.MATCH_ALL | PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            : PackageManager.MATCH_ALL;
+    List<ResolveInfo> handlers = pm.queryIntentActivities(probe, flags);
     Set<String> pkgs = new LinkedHashSet<>();
     for (ResolveInfo res : handlers) {
       if (res.activityInfo != null && !TextUtils.isEmpty(res.activityInfo.packageName)) {
@@ -3811,18 +6351,18 @@ public class SelfControlManager {
             && !"com.android.htmlviewer".equals(pkg)
             && !"com.google.android.HtmlViewer".equals(pkg)
             && !"com.android.captiveportallogin".equals(pkg)
-            && !"com.google.android.captiveportallogin".equals(pkg)) {
+            && !"com.google.android.captiveportallogin".equals(pkg)
+            && isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
           pkgs.add(pkg);
         }
       }
     }
     for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
-      try {
-        if (!"com.google.android.webview".equals(pkg) && !"com.android.webview".equals(pkg)) {
-          pm.getPackageInfo(pkg, 0);
-          pkgs.add(pkg);
-        }
-      } catch (PackageManager.NameNotFoundException ignored) {}
+      if (!"com.google.android.webview".equals(pkg)
+          && !"com.android.webview".equals(pkg)
+          && isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
+        pkgs.add(pkg);
+      }
     }
     return new ArrayList<>(pkgs);
   }
@@ -3872,9 +6412,68 @@ public class SelfControlManager {
     return getPrefs(context).getBoolean(KEY_EXCLUSIVE_BROWSER_MODE, false);
   }
 
+  static void applyExclusiveBrowserModePrefs(SharedPreferences prefs, boolean enabled) {
+    SharedPreferences.Editor ed = prefs.edit().putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, enabled);
+    if (enabled) {
+      // Exclusive Browser Mode always requires Lock Default Browser so secondary browsers stay hidden.
+      ed.putBoolean(KEY_LOCK_DEFAULT_BROWSER, true);
+    }
+    ed.apply();
+  }
+
+  /**
+   * Ensures Exclusive Browser Mode stays converged across upgrades/installs so secondary browsers
+   * (e.g. Chrome or newly installed browsers) do not stay unhidden when exclusive mode is ON.
+   */
+  private static void reconcileExclusiveBrowserMode(Context context) {
+    if (context == null || !isExclusiveBrowserModeEnabled(context)) {
+      return;
+    }
+    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return;
+    }
+    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+    if (dpm == null) {
+      return;
+    }
+    if (!getPrefs(context).getBoolean(KEY_LOCK_DEFAULT_BROWSER, false)) {
+      getPrefs(context).edit().putBoolean(KEY_LOCK_DEFAULT_BROWSER, true).apply();
+    }
+    PackageManager pm = context.getPackageManager();
+    String chosenPkg = getLockedDefaultBrowserPackage(context);
+    Set<String> suspendedFallback =
+        getPrefs(context).getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet());
+    Set<String> candidates = new HashSet<>(Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES));
+    candidates.addAll(getInstalledUnmanagedBrowsers(context));
+    for (String pkg : candidates) {
+      if (TextUtils.isEmpty(pkg)
+          || pkg.equals(chosenPkg)
+          || "com.google.android.webview".equals(pkg)
+          || "com.android.webview".equals(pkg)
+          || isExemptSystemPackage(context, pkg)
+          || suspendedFallback.contains(pkg)) {
+        continue;
+      }
+      if (!isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
+        continue;
+      }
+      try {
+        if (!dpm.isApplicationHidden(admin, pkg)) {
+          updatePersistentDefaultApps(context);
+          return;
+        }
+      } catch (SecurityException | IllegalArgumentException ignored) {
+      }
+    }
+  }
+
   public static void setExclusiveBrowserModeDirect(Context context, boolean enabled) {
-    getPrefs(context).edit().putBoolean(KEY_EXCLUSIVE_BROWSER_MODE, enabled).apply();
+    applyExclusiveBrowserModePrefs(getPrefs(context), enabled);
     removePendingChange(context, ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE);
+    if (enabled) {
+      removePendingChange(context, ACTION_TYPE_SET_BROWSER_POLICY + ":" + KEY_LOCK_DEFAULT_BROWSER);
+    }
     updatePersistentDefaultApps(context);
   }
 
@@ -3937,83 +6536,142 @@ public class SelfControlManager {
       }
     }
 
-    // 3. Handle Exclusive Browser Mode Unsuspend if lock is off or exclusive mode is off
+    // 3. Handle Exclusive Browser Mode: first unhide/unsuspend designated browser so intent queries find it
+    if ((enableLock || exclusiveBrowser) && !TextUtils.isEmpty(targetBrowserPkg)) {
+      try {
+        setApplicationHiddenIdempotent(dpm, admin, targetBrowserPkg, false);
+      } catch (Exception ignored) {}
+    }
+
+    Set<String> hiddenByExclusive =
+        new HashSet<>(
+            getPrefs(context)
+                .getStringSet(KEY_EXCLUSIVE_HIDDEN_BROWSERS, Collections.emptySet()));
     Set<String> suspendedByExclusive =
-        new HashSet<>(getPrefs(context).getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()));
-    if (!enableLock || !exclusiveBrowser) {
-      if (!suspendedByExclusive.isEmpty()) {
-        for (String pkg : suspendedByExclusive) {
+        new HashSet<>(
+            getPrefs(context)
+                .getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()));
+    if (!exclusiveBrowser) {
+      if (!hiddenByExclusive.isEmpty()) {
+        for (String hPkg : hiddenByExclusive) {
           try {
-            dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
+            setApplicationHiddenIdempotent(dpm, admin, hPkg, false);
           } catch (Exception e) {
-            Log.w(TAG, "Failed unsuspending exclusive browser: " + pkg, e);
+            Log.w(TAG, "Failed unhiding secondary browser: " + hPkg, e);
           }
         }
+        getPrefs(context)
+            .edit()
+            .putStringSet(KEY_EXCLUSIVE_HIDDEN_BROWSERS, Collections.emptySet())
+            .apply();
+        hiddenByExclusive.clear();
+      }
+      if (!suspendedByExclusive.isEmpty()) {
         getPrefs(context).edit().putStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet()).apply();
+        unsuspendPackagesIfUnheld(context, suspendedByExclusive);
+        suspendedByExclusive.clear();
       }
     }
 
-    if (!enableLock) {
-      return true;
-    }
-
-    // 4. Register Persistent Preferred Browser
-    Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"));
-    probe.addCategory(Intent.CATEGORY_BROWSABLE);
-    if (!TextUtils.isEmpty(targetBrowserPkg)) {
-      probe.setPackage(targetBrowserPkg);
-    }
-    List<ResolveInfo> handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
-    if (handlers.isEmpty()) {
-      handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
-    }
-    ComponentName chosenBrowser = null;
-    if (!handlers.isEmpty() && handlers.get(0).activityInfo != null) {
-      chosenBrowser = new ComponentName(handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
-    } else {
-      probe.setPackage(null);
-      handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+    if (enableLock || exclusiveBrowser) {
+      // 4. Register Persistent Preferred Browser
+      Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.example.com"));
+      probe.addCategory(Intent.CATEGORY_BROWSABLE);
+      if (!TextUtils.isEmpty(targetBrowserPkg)) {
+        probe.setPackage(targetBrowserPkg);
+      }
+      List<ResolveInfo> handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+      if (handlers.isEmpty()) {
+        handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_ALL);
+      }
+      ComponentName chosenBrowser = null;
       if (!handlers.isEmpty() && handlers.get(0).activityInfo != null) {
         chosenBrowser = new ComponentName(handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
-      }
-    }
-
-    if (chosenBrowser != null) {
-      IntentFilter webFilter = new IntentFilter(Intent.ACTION_VIEW);
-      webFilter.addCategory(Intent.CATEGORY_DEFAULT);
-      webFilter.addCategory(Intent.CATEGORY_BROWSABLE);
-      webFilter.addDataScheme("http");
-      webFilter.addDataScheme("https");
-      dpm.addPersistentPreferredActivity(admin, webFilter, chosenBrowser);
-      Log.i(TAG, "Locked persistent default browser to: " + chosenBrowser.flattenToShortString());
-    }
-
-    // 5. Exclusive Browser Mode: Suspend all other browsers
-    if (exclusiveBrowser && chosenBrowser != null) {
-      String chosenPkg = chosenBrowser.getPackageName();
-      Set<String> toSuspend = new HashSet<>();
-      for (String bPkg : BROWSER_AND_WEBVIEW_PACKAGES) {
-        if (!bPkg.equals(chosenPkg) && !"com.google.android.webview".equals(bPkg) && !"com.android.webview".equals(bPkg) && !isExemptSystemPackage(context, bPkg)) {
-          toSuspend.add(bPkg);
+      } else {
+        probe.setPackage(null);
+        handlers = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
+        if (!handlers.isEmpty() && handlers.get(0).activityInfo != null) {
+          chosenBrowser = new ComponentName(handlers.get(0).activityInfo.packageName, handlers.get(0).activityInfo.name);
         }
       }
-      toSuspend.addAll(getInstalledUnmanagedBrowsers(context));
-      toSuspend.remove(chosenPkg);
 
-      Set<String> newlySuspended = new HashSet<>(suspendedByExclusive);
-      for (String pkg : toSuspend) {
-        try {
-          pm.getPackageInfo(pkg, 0);
-          if (!dpm.isPackageSuspended(admin, pkg)) {
-            dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
-            newlySuspended.add(pkg);
+      if (chosenBrowser != null) {
+        IntentFilter webFilter = new IntentFilter(Intent.ACTION_VIEW);
+        webFilter.addCategory(Intent.CATEGORY_DEFAULT);
+        webFilter.addCategory(Intent.CATEGORY_BROWSABLE);
+        webFilter.addDataScheme("http");
+        webFilter.addDataScheme("https");
+        dpm.addPersistentPreferredActivity(admin, webFilter, chosenBrowser);
+        Log.i(TAG, "Locked persistent default browser to: " + chosenBrowser.flattenToShortString());
+      }
+
+      // 5. Exclusive Browser Mode: HIDE all secondary browsers (eliminates Chrome/Google redirects & pickers);
+      // fall back to suspend only if setApplicationHidden fails on a protected WebView provider.
+      if (exclusiveBrowser) {
+        String chosenPkg =
+            chosenBrowser != null ? chosenBrowser.getPackageName() : targetBrowserPkg;
+        Set<String> toDisable = new HashSet<>();
+        for (String bPkg : BROWSER_AND_WEBVIEW_PACKAGES) {
+          if (!bPkg.equals(chosenPkg)
+              && !"com.google.android.webview".equals(bPkg)
+              && !"com.android.webview".equals(bPkg)
+              && !isExemptSystemPackage(context, bPkg)) {
+            toDisable.add(bPkg);
           }
-        } catch (PackageManager.NameNotFoundException ignored) {
-        } catch (Exception e) {
-          Log.w(TAG, "Failed suspending secondary browser: " + pkg, e);
         }
+        toDisable.addAll(getInstalledUnmanagedBrowsers(context));
+        if (!TextUtils.isEmpty(chosenPkg)) {
+          toDisable.remove(chosenPkg);
+        }
+
+        Set<String> nextHidden = new HashSet<>();
+        Set<String> nextSuspended = new HashSet<>();
+        for (String pkg : toDisable) {
+          try {
+            if (!isPackageInstalledEvenIfHidden(context, pm, dpm, admin, pkg)) {
+              continue;
+            }
+            boolean hid = false;
+            try {
+              hid = setApplicationHiddenIdempotent(dpm, admin, pkg, true);
+            } catch (Exception e) {
+              Log.w(TAG, "setApplicationHidden failed for " + pkg + "; falling back to suspend", e);
+            }
+            if (hid) {
+              nextHidden.add(pkg);
+            } else {
+              if (!dpm.isPackageSuspended(admin, pkg)) {
+                dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+              }
+              nextSuspended.add(pkg);
+            }
+          } catch (Exception e) {
+            Log.w(TAG, "Failed hiding/suspending secondary browser: " + pkg, e);
+          }
+        }
+
+        for (String prevHidden : hiddenByExclusive) {
+          if (!nextHidden.contains(prevHidden)) {
+            try {
+              setApplicationHiddenIdempotent(dpm, admin, prevHidden, false);
+            } catch (Exception e) {
+              Log.w(TAG, "Failed unhiding secondary browser: " + prevHidden, e);
+            }
+          }
+        }
+        List<String> toRelease = new ArrayList<>();
+        for (String prev : new HashSet<>(suspendedByExclusive)) {
+          if (!nextSuspended.contains(prev)) {
+            toRelease.add(prev);
+          }
+        }
+        getPrefs(context)
+            .edit()
+            .putStringSet(KEY_EXCLUSIVE_HIDDEN_BROWSERS, nextHidden)
+            .putStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, nextSuspended)
+            .apply();
+        unsuspendPackagesIfUnheld(context, toRelease);
       }
-      getPrefs(context).edit().putStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, newlySuspended).apply();
     }
 
     // 6. Lock Home Launcher
@@ -4541,31 +7199,258 @@ public class SelfControlManager {
     }
   }
 
+  public static int getAuthorityMode(Context context) {
+    if (Util.isDeviceOwner(context)) {
+      return AUTHORITY_DEVICE_OWNER;
+    }
+    if (Util.isProfileOwner(context)) {
+      return Util.isManagedProfile(context) ? AUTHORITY_WORK_PROFILE_PO : AUTHORITY_PERSONAL_PO;
+    }
+    try {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      if (dpm != null && dpm.isAdminActive(admin)) {
+        return AUTHORITY_ADMIN_ONLY;
+      }
+    } catch (Exception ignored) {
+    }
+    return AUTHORITY_NONE;
+  }
+
+  public static boolean isDeviceOwnerOnlyRestriction(String restrictionKey) {
+    if (restrictionKey == null || restrictionKey.isEmpty()) {
+      return false;
+    }
+    return UserManager.DISALLOW_SAFE_BOOT.equals(restrictionKey)
+        || UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)
+        || UserManager.DISALLOW_CONFIG_DATE_TIME.equals(restrictionKey)
+        || UserManager.DISALLOW_ADD_USER.equals(restrictionKey)
+        || UserManager.DISALLOW_USER_SWITCH.equals(restrictionKey)
+        || "no_add_managed_profile".equals(restrictionKey)
+        || "no_add_private_profile".equals(restrictionKey)
+        || UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY.equals(restrictionKey)
+        || UserManager.DISALLOW_CONFIG_PRIVATE_DNS.equals(restrictionKey)
+        || UserManager.DISALLOW_NETWORK_RESET.equals(restrictionKey)
+        || UserManager.DISALLOW_CONFIG_TETHERING.equals(restrictionKey);
+  }
+
+  public static boolean isAccessibilitySafeModeGuardEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_A11Y_SAFE_MODE_GUARD, false);
+  }
+
+  public static void setAccessibilitySafeModeGuardDirect(Context context, boolean enable) {
+    getPrefs(context).edit().putBoolean(KEY_A11Y_SAFE_MODE_GUARD, enable).apply();
+    removePendingChange(context, ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD);
+  }
+
+  public static boolean isAccessibilityFactoryResetGuardEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_A11Y_FACTORY_RESET_GUARD, false);
+  }
+
+  public static void setAccessibilityFactoryResetGuardDirect(Context context, boolean enable) {
+    getPrefs(context).edit().putBoolean(KEY_A11Y_FACTORY_RESET_GUARD, enable).apply();
+    removePendingChange(context, ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD);
+  }
+
+  private static final Set<String> COMMON_FALSE_POSITIVE_WEB_STEMS =
+      new HashSet<>(
+          Arrays.asList(
+              "google",
+              "search",
+              "images",
+              "image",
+              "video",
+              "videos",
+              "email",
+              "music",
+              "books",
+              "store",
+              "games",
+              "cloud",
+              "share",
+              "drive",
+              "local",
+              "login",
+              "about",
+              "android",
+              "apple",
+              "phone",
+              "mobile",
+              "online",
+              "support",
+              "account",
+              "accounts",
+              "index"));
+
+  /**
+   * Determines whether a domain's host stem (e.g. {@code "pornhub"} from {@code "pornhub.com"})
+   * should also be indexed as a bare on-screen keyword. Requires length >= 5 and excludes generic
+   * everyday web terms so short/common words like {@code "hub"}, {@code "box"}, {@code "fox"}, or
+   * {@code "videos"} stay domain-exact ({@code site.com}) rather than false-triggering in normal UI.
+   */
+  public static boolean shouldIndexUrlStemAsKeyword(String stem) {
+    if (stem == null || stem.isEmpty()) {
+      return false;
+    }
+    String normalized = stem.trim().toLowerCase(Locale.ROOT);
+    return normalized.length() >= 5 && !COMMON_FALSE_POSITIVE_WEB_STEMS.contains(normalized);
+  }
+
+  public static Map<String, String> getEfrpAccountLabels(Context context) {
+    Map<String, String> map = new java.util.LinkedHashMap<>();
+    String raw = getPrefs(context).getString(KEY_EFRP_ACCOUNT_LABELS, "{}");
+    try {
+      JSONObject obj = new JSONObject(raw);
+      Iterator<String> keys = obj.keys();
+      while (keys.hasNext()) {
+        String id = keys.next();
+        String label = obj.optString(id, "");
+        if (!TextUtils.isEmpty(id) && !TextUtils.isEmpty(label)) {
+          map.put(id, label);
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return map;
+  }
+
+  public static String getEfrpAccountLabel(Context context, String accountId) {
+    if (TextUtils.isEmpty(accountId)) {
+      return "";
+    }
+    String label = getEfrpAccountLabels(context).get(accountId);
+    return label != null ? label : "";
+  }
+
+  public static void setEfrpAccountLabel(Context context, String accountId, String emailLabel) {
+    if (TextUtils.isEmpty(accountId)) {
+      return;
+    }
+    Map<String, String> map = getEfrpAccountLabels(context);
+    if (TextUtils.isEmpty(emailLabel)) {
+      map.remove(accountId);
+    } else {
+      map.put(accountId, emailLabel.trim());
+    }
+    JSONObject obj = new JSONObject();
+    try {
+      for (Map.Entry<String, String> e : map.entrySet()) {
+        obj.put(e.getKey(), e.getValue());
+      }
+    } catch (Exception ignored) {
+    }
+    getPrefs(context).edit().putString(KEY_EFRP_ACCOUNT_LABELS, obj.toString()).apply();
+  }
+
+  public static boolean isEfrpRecoveryKitExported(Context context) {
+    return getPrefs(context).getBoolean(KEY_EFRP_RECOVERY_KIT_EXPORTED, false);
+  }
+
+  public static void setEfrpRecoveryKitExported(Context context, boolean exported) {
+    getPrefs(context).edit().putBoolean(KEY_EFRP_RECOVERY_KIT_EXPORTED, exported).apply();
+  }
+
+  public static List<String> getSignedInGoogleEmails(Context context) {
+    List<String> emails = new ArrayList<>();
+    try {
+      android.accounts.AccountManager am = android.accounts.AccountManager.get(context);
+      if (am != null) {
+        android.accounts.Account[] accounts = am.getAccountsByType("com.google");
+        if (accounts != null) {
+          for (android.accounts.Account acc : accounts) {
+            if (acc != null && !TextUtils.isEmpty(acc.name) && !emails.contains(acc.name)) {
+              emails.add(acc.name);
+            }
+          }
+        }
+      }
+    } catch (Exception e) {
+      Log.d(TAG, "Unable to list Google accounts: " + e.getMessage());
+    }
+    return emails;
+  }
+
+  private static void safeClearUserRestriction(
+      DevicePolicyManager dpm, ComponentName admin, String key) {
+    if (dpm == null || admin == null || TextUtils.isEmpty(key)) {
+      return;
+    }
+    try {
+      dpm.clearUserRestriction(admin, key);
+    } catch (Exception e) {
+      Log.d(TAG, "Skipping clearUserRestriction(" + key + "): " + e.getMessage());
+    }
+  }
+
   public static void executeEmergencyBreakGlassReset(Context context) {
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
-    // Clear all enterprise user restrictions
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_FACTORY_RESET);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_DATE_TIME);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_APPS_CONTROL);
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_VPN);
-    if (Util.SDK_INT >= VERSION_CODES.M) {
-      dpm.clearUserRestriction(admin, UserManager.DISALLOW_NETWORK_RESET);
+    // 1. Dynamically clear ALL user restrictions owned by this admin (PO/DO safe, never aborts on SecurityException)
+    if (dpm != null && Util.SDK_INT >= VERSION_CODES.N) {
+      try {
+        Bundle activeByAdmin = dpm.getUserRestrictions(admin);
+        if (activeByAdmin != null) {
+          for (String key : activeByAdmin.keySet()) {
+            safeClearUserRestriction(dpm, admin, key);
+          }
+        }
+      } catch (Exception e) {
+        Log.w(TAG, "Dynamic getUserRestrictions sweep skipped: " + e.getMessage());
+      }
     }
-    dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_TETHERING);
-    dpm.clearUserRestriction(admin, "no_change_wifi_state");
-    dpm.clearUserRestriction(admin, "no_config_wifi");
-    dpm.clearUserRestriction(admin, "no_wifi_direct");
-    dpm.clearUserRestriction(admin, "no_wifi_tethering");
 
-    // Reset Private DNS to Opportunistic
-    if (Util.SDK_INT >= VERSION_CODES.Q) {
+    String[] knownRestrictions = {
+      UserManager.DISALLOW_DEBUGGING_FEATURES,
+      UserManager.DISALLOW_FACTORY_RESET,
+      UserManager.DISALLOW_INSTALL_APPS,
+      UserManager.DISALLOW_SAFE_BOOT,
+      UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
+      UserManager.DISALLOW_CONFIG_DATE_TIME,
+      UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+      UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+      UserManager.DISALLOW_APPS_CONTROL,
+      UserManager.DISALLOW_CONFIG_VPN,
+      UserManager.DISALLOW_NETWORK_RESET,
+      UserManager.DISALLOW_CONFIG_TETHERING,
+      UserManager.DISALLOW_CONFIG_DEFAULT_APPS,
+      UserManager.DISALLOW_ADD_USER,
+      UserManager.DISALLOW_USER_SWITCH,
+      "no_add_managed_profile",
+      "no_add_private_profile",
+      "no_change_wifi_state",
+      "no_config_wifi",
+      "no_wifi_direct",
+      "no_wifi_tethering"
+    };
+    for (String rKey : knownRestrictions) {
+      safeClearUserRestriction(dpm, admin, rKey);
+    }
+
+    // 2. Clear user-control-disabled & uninstall locks (essential BEFORE clearDeviceOwnerApp/clearProfileOwner)
+    if (dpm != null && Util.SDK_INT >= VERSION_CODES.R) {
+      try {
+        dpm.setUserControlDisabledPackages(admin, new ArrayList<>());
+      } catch (Exception e) {
+        Log.w(TAG, "Failed clearing userControlDisabledPackages", e);
+      }
+    }
+    if (dpm != null) {
+      try {
+        dpm.setUninstallBlocked(admin, context.getPackageName(), false);
+      } catch (Exception e) {
+        Log.w(TAG, "Failed clearing self uninstall block", e);
+      }
+      for (String companion : getExpandedProtectedCompanionPackages(context)) {
+        try {
+          dpm.setUninstallBlocked(admin, companion, false);
+        } catch (Exception ignored) {
+        }
+      }
+    }
+
+    // 3. Reset Private DNS to Opportunistic (DO-only on Android 10+)
+    if (dpm != null && Util.SDK_INT >= VERSION_CODES.Q && Util.isDeviceOwner(context)) {
       try {
         dpm.setGlobalPrivateDnsModeOpportunistic(admin);
       } catch (Exception e) {
@@ -4573,40 +7458,72 @@ public class SelfControlManager {
       }
     }
 
-    // Clear browser managed configurations
-    for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
-      try {
-        dpm.setApplicationRestrictions(admin, pkg, new Bundle());
-      } catch (Exception e) {
-        Log.w(TAG, "Failed clearing restrictions for " + pkg, e);
-      }
-    }
-
-    // Clear persistent preferred activities (browser lock)
-    try {
-      dpm.clearPackagePersistentPreferredActivities(admin, context.getPackageName());
-      for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
-        dpm.clearPackagePersistentPreferredActivities(admin, pkg);
-      }
-    } catch (Exception e) {
-      Log.w(TAG, "Failed clearing persistent preferred activities", e);
-    }
-
-    // Unsuspend any packages that were suspended by Smart Mode, Tamper Watchdog, or Panic Lock
-    if (Util.SDK_INT >= VERSION_CODES.N) {
-      PackageManager pm = context.getPackageManager();
-      for (ResolveInfo res : getLauncherApps(pm)) {
+    // 4. Clear browser, companion, and Google Play/Gemini managed configurations
+    Set<String> pkgsToClearAppRestrictions = new HashSet<>(java.util.Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES));
+    pkgsToClearAppRestrictions.addAll(getExpandedProtectedCompanionPackages(context));
+    pkgsToClearAppRestrictions.add("com.google.android.gms");
+    pkgsToClearAppRestrictions.add("com.google.android.googlequicksearchbox");
+    pkgsToClearAppRestrictions.add("com.google.android.apps.bard");
+    if (dpm != null) {
+      for (String pkg : pkgsToClearAppRestrictions) {
         try {
-          if (dpm.isPackageSuspended(admin, res.activityInfo.packageName)) {
-            dpm.setPackagesSuspended(admin, new String[] {res.activityInfo.packageName}, false);
-          }
+          dpm.setApplicationRestrictions(admin, pkg, new Bundle());
         } catch (Exception e) {
-          Log.w(TAG, "Failed unsuspending " + res.activityInfo.packageName, e);
+          Log.d(TAG, "Failed clearing restrictions for " + pkg + ": " + e.getMessage());
         }
       }
     }
 
-    setInstallModeDirect(context, INSTALL_MODE_OFF);
+    // 5. Clear persistent preferred activities (browser & launcher lock)
+    if (dpm != null) {
+      try {
+        dpm.clearPackagePersistentPreferredActivities(admin, context.getPackageName());
+        for (String pkg : BROWSER_AND_WEBVIEW_PACKAGES) {
+          dpm.clearPackagePersistentPreferredActivities(admin, pkg);
+        }
+      } catch (Exception e) {
+        Log.w(TAG, "Failed clearing persistent preferred activities", e);
+      }
+    }
+
+    // 6. Unsuspend ALL suspended packages & release any leftover uninstall blocks across installed apps
+    PackageManager pm = context.getPackageManager();
+    if (dpm != null && pm != null) {
+      try {
+        List<ApplicationInfo> allApps = pm.getInstalledApplications(0);
+        for (ApplicationInfo ai : allApps) {
+          String pkg = ai.packageName;
+          if (Util.SDK_INT >= VERSION_CODES.N) {
+            try {
+              if (dpm.isPackageSuspended(admin, pkg)) {
+                dpm.setPackagesSuspended(admin, new String[] {pkg}, false);
+              }
+            } catch (Exception ignored) {
+            }
+          }
+          try {
+            if (dpm.isUninstallBlocked(admin, pkg)) {
+              dpm.setUninstallBlocked(admin, pkg, false);
+            }
+          } catch (Exception ignored) {
+          }
+        }
+      } catch (Exception e) {
+        Log.w(TAG, "Failed sweeping installed applications during reset", e);
+      }
+    }
+
+    try {
+      setInstallModeDirect(context, INSTALL_MODE_OFF);
+    } catch (Exception ignored) {
+    }
+    if (dpm != null && Util.SDK_INT >= VERSION_CODES.R && Util.isDeviceOwner(context)) {
+      try {
+        dpm.setFactoryResetProtectionPolicy(admin, null);
+      } catch (Exception e) {
+        Log.d(TAG, "Skipping clear FactoryResetProtectionPolicy: " + e.getMessage());
+      }
+    }
     clearKioskSession(context);
     removePendingChange(context, ACTION_TYPE_EMERGENCY_RESET);
 
@@ -4615,26 +7532,53 @@ public class SelfControlManager {
     Log.w(TAG, "Break-Glass Emergency Reset executed: all policies revoked and cleaned.");
   }
 
-  public static void applyUserRestrictionWithAutoTime(
+  public static boolean applyUserRestrictionSafe(
       Context context, String restrictionKey, boolean enable) {
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-    if (enable) {
-      dpm.addUserRestriction(admin, restrictionKey);
-      if (UserManager.DISALLOW_CONFIG_DATE_TIME.equals(restrictionKey) && Util.isDeviceOwner(context)) {
-        try {
-          if (Util.SDK_INT >= VERSION_CODES.R) {
-            dpm.setAutoTimeEnabled(admin, true);
-          } else {
-            dpm.setAutoTimeRequired(admin, true);
-          }
-        } catch (SecurityException e) {
-          Log.w(TAG, "Failed setting auto time policy for DISALLOW_CONFIG_DATE_TIME", e);
-        }
-      }
-    } else {
-      dpm.clearUserRestriction(admin, restrictionKey);
+    if (dpm == null) {
+      return false;
     }
+    try {
+      if (enable) {
+        dpm.addUserRestriction(admin, restrictionKey);
+        if (UserManager.DISALLOW_CONFIG_DATE_TIME.equals(restrictionKey)
+            && Util.isDeviceOwner(context)) {
+          try {
+            if (Util.SDK_INT >= VERSION_CODES.R) {
+              dpm.setAutoTimeEnabled(admin, true);
+            } else {
+              dpm.setAutoTimeRequired(admin, true);
+            }
+          } catch (SecurityException e) {
+            Log.w(TAG, "Failed setting auto time policy for DISALLOW_CONFIG_DATE_TIME", e);
+          }
+        }
+      } else {
+        dpm.clearUserRestriction(admin, restrictionKey);
+      }
+      if (UserManager.DISALLOW_SAFE_BOOT.equals(restrictionKey)) {
+        setAccessibilitySafeModeGuardDirect(context, enable);
+      } else if (UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)) {
+        setAccessibilityFactoryResetGuardDirect(context, enable);
+      }
+      return true;
+    } catch (SecurityException e) {
+      Log.w(
+          TAG,
+          "Restriction "
+              + restrictionKey
+              + " ("
+              + enable
+              + ") requires higher privilege (DO vs PO): "
+              + e.getMessage());
+      return false;
+    }
+  }
+
+  public static void applyUserRestrictionWithAutoTime(
+      Context context, String restrictionKey, boolean enable) {
+    applyUserRestrictionSafe(context, restrictionKey, enable);
   }
 
   public static List<ResolveInfo> getLauncherApps(PackageManager pm) {
@@ -4681,11 +7625,8 @@ public class SelfControlManager {
       return;
     }
     int delayMin = getDelayMinutes(context);
-    if (delayMin == 0) {
-      Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-      if (intent == null) {
-        intent = new Intent(context, PolicyManagementActivity.class);
-      }
+    if (delayMin == 0 && hasAnyActiveSelfControlPolicies(context)) {
+      Intent intent = new Intent(context, PolicyManagementActivity.class);
       intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
       PendingIntent pi =
           PendingIntent.getActivity(
@@ -4697,9 +7638,9 @@ public class SelfControlManager {
                       ? PendingIntent.FLAG_IMMUTABLE
                       : 0));
 
-      String title = "⚠️ Cooldown Delay is 0m (Unprotected)";
+      String title = "⏱️ Instant Edit Mode (0m Cooldown)";
       String body =
-          "Your device protection has no cooldown delay. All policies can be disabled immediately without waiting. Tap to set an effective cooldown delay.";
+          "Protections are active, and settings can currently be changed immediately with 0m delay. Tap to add a comfort cooldown if desired.";
 
       Notification notification =
           NotificationUtil.getNotificationBuilder(context)
@@ -4707,8 +7648,9 @@ public class SelfControlManager {
               .setContentTitle(title)
               .setContentText(body)
               .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-              .setPriority(NotificationCompat.PRIORITY_HIGH)
-              .setOngoing(true)
+              .setPriority(NotificationCompat.PRIORITY_LOW)
+              .setOngoing(false)
+              .setAutoCancel(true)
               .setOnlyAlertOnce(true)
               .setContentIntent(pi)
               .build();
@@ -4941,11 +7883,19 @@ public class SelfControlManager {
 
   // --- Pending Changes Queue (with automatic Apply Window expiration) ---
 
+  public static boolean isAutoApplyPendingChangesEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_AUTO_APPLY_PENDING_CHANGES, false);
+  }
+
+  public static void setAutoApplyPendingChangesDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_AUTO_APPLY_PENDING_CHANGES, enabled).apply();
+  }
+
   public static List<PendingChange> getPendingChanges(Context context) {
     SharedPreferences prefs = getPrefs(context);
     String raw = prefs.getString(KEY_PENDING_CHANGES_JSON, "{}");
     List<PendingChange> result = new ArrayList<>();
-    List<String> expiredIds = new ArrayList<>();
+    List<PendingChange> autoApplyReady = new ArrayList<>();
     long now = System.currentTimeMillis();
 
     try {
@@ -4956,21 +7906,22 @@ public class SelfControlManager {
         JSONObject item = root.optJSONObject(key);
         if (item != null) {
           PendingChange change = PendingChange.fromJson(item);
-          if (change.isExpired(now)) {
-            expiredIds.add(key);
+          if (change.autoApplyWhenReady && change.isReady(now)) {
+            autoApplyReady.add(change);
           } else {
             result.add(change);
           }
         }
       }
-      if (!expiredIds.isEmpty()) {
-        for (String expiredId : expiredIds) {
-          root.remove(expiredId);
-        }
-        prefs.edit().putString(KEY_PENDING_CHANGES_JSON, root.toString()).apply();
-      }
     } catch (JSONException e) {
       Log.e(TAG, "Failed to parse pending changes JSON", e);
+    }
+    if (!autoApplyReady.isEmpty()) {
+      for (PendingChange readyChange : autoApplyReady) {
+        if (!applyPendingChange(context, readyChange, false)) {
+          result.add(readyChange);
+        }
+      }
     }
     Collections.sort(result);
     return result;
@@ -5021,8 +7972,10 @@ public class SelfControlManager {
       long customDelayMillis) {
     long now = System.currentTimeMillis();
     long readyAt = now + customDelayMillis;
+    boolean autoApply = isAutoApplyPendingChangesEnabled(context);
     PendingChange change =
-        new PendingChange(id, actionType, targetKey, targetValue, displayTitle, now, readyAt);
+        new PendingChange(
+            id, actionType, targetKey, targetValue, displayTitle, now, readyAt, autoApply);
 
     SharedPreferences prefs = getPrefs(context);
     String raw = prefs.getString(KEY_PENDING_CHANGES_JSON, "{}");
@@ -5034,6 +7987,22 @@ public class SelfControlManager {
       Log.e(TAG, "Failed to save pending change", e);
     }
     return change;
+  }
+
+  public static void setPendingChangeAutoApply(Context context, String id, boolean autoApply) {
+    SharedPreferences prefs = getPrefs(context);
+    String raw = prefs.getString(KEY_PENDING_CHANGES_JSON, "{}");
+    try {
+      JSONObject root = new JSONObject(raw);
+      JSONObject item = root.optJSONObject(id);
+      if (item != null) {
+        item.put("autoApplyWhenReady", autoApply);
+        root.put(id, item);
+        prefs.edit().putString(KEY_PENDING_CHANGES_JSON, root.toString()).apply();
+      }
+    } catch (JSONException e) {
+      Log.e(TAG, "Failed to update pending change autoApply flag", e);
+    }
   }
 
   public static void removePendingChange(Context context, String id) {
@@ -5090,26 +8059,21 @@ public class SelfControlManager {
 
       case ACTION_TYPE_UNSUSPEND_APP:
         if (Util.SDK_INT >= VERSION_CODES.N) {
-          String[] failed =
-              dpm.setPackagesSuspended(admin, new String[] {change.targetKey}, false);
-          if (failed != null && failed.length == 0) {
-            markPackageApproved(context, change.targetKey);
-            int leaseMinutes = getUnlockLeaseMinutes(context);
-            if (!TextUtils.isEmpty(change.targetValue)) {
-              try {
-                leaseMinutes = Integer.parseInt(change.targetValue);
-              } catch (NumberFormatException e) {
-                Log.w(TAG, "Invalid unlock lease targetValue: " + change.targetValue, e);
-              }
+          int leaseMinutes = getUnlockLeaseMinutes(context);
+          if (!TextUtils.isEmpty(change.targetValue)) {
+            try {
+              leaseMinutes = Integer.parseInt(change.targetValue);
+            } catch (NumberFormatException e) {
+              Log.w(TAG, "Invalid unlock lease targetValue: " + change.targetValue, e);
             }
-            recordAppLease(context, change.targetKey, leaseMinutes);
-            success = true;
           }
+          String outcome = tryExplicitUnsuspendPackage(context, change.targetKey, leaseMinutes);
+          success = (outcome != null);
         }
         break;
 
       case ACTION_TYPE_UNHIDE_APP:
-        if (dpm.setApplicationHidden(admin, change.targetKey, false)) {
+        if (setApplicationHiddenIdempotent(dpm, admin, change.targetKey, false)) {
           markPackageApproved(context, change.targetKey);
           success = true;
         }
@@ -5222,6 +8186,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS:
+        setUrlBlocklistAsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_PRIVATE_DNS:
         if (Util.SDK_INT >= VERSION_CODES.Q) {
           success = setLockedPrivateDnsHostDirect(context, change.targetValue);
@@ -5277,6 +8246,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES:
+        setCustomElementRulesDirect(context, change.targetValue);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_TELEGRAM_SHIELD:
         setTelegramAdultShieldEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
@@ -5320,13 +8294,107 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
+        setBuiltinPackDomainsAsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
         setLockAccessibilityInSettingsDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
         break;
 
+      case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
+        setLockAccessibilityInstalledAppsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION:
+        setProtectedGuardBoxActionDirect(context, change.targetValue);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_LOCKOUT_OVERLAY:
+        setLockoutOverlayEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS:
+        try {
+          setBlockPageBaseDelaySecondsDirect(
+              context, Integer.parseInt(change.targetValue.trim()));
+          success = true;
+        } catch (NumberFormatException ignored) {
+        }
+        break;
+
+      case ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK:
+        setBrowserScrollSyncLockDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY:
+        setSafeAppsDomainOnlyEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_SCRUB_EDITABLE_TEXT:
+        setScrubEditableTextEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_SMART_APP_SHIELD:
+        setSmartAppShieldEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_APP_SHIELD_MODE:
+        try {
+          setAppShieldModeDirect(context, Integer.parseInt(change.targetValue));
+          success = true;
+        } catch (NumberFormatException ignored) {
+        }
+        break;
+
+      case ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER:
+        try {
+          setDefaultUncategorizedTierDirect(context, Integer.parseInt(change.targetValue));
+          success = true;
+        } catch (NumberFormatException ignored) {
+        }
+        break;
+
+      case ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES:
+        try {
+          JSONObject obj = new JSONObject(change.targetValue);
+          Set<String> fullScan = jsonArrayToSet(obj.optJSONArray("full_scan"));
+          Set<String> webOnly = jsonArrayToSet(obj.optJSONArray("web_only"));
+          setCustomTierPackagesDirect(context, fullScan, webOnly);
+          success = true;
+        } catch (Exception ignored) {
+        }
+        break;
+
+      case ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES:
+        Set<String> ugcSet = new HashSet<>();
+        if (!TextUtils.isEmpty(change.targetValue)) {
+          ugcSet.addAll(Arrays.asList(change.targetValue.split(",")));
+        }
+        setHighRiskUgcPackagesDirect(context, ugcSet);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
         setLockSpecialAccessSettingsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS:
+        Set<String> spSet = new HashSet<>();
+        if (!TextUtils.isEmpty(change.targetValue)) {
+          spSet.addAll(Arrays.asList(change.targetValue.split(",")));
+        }
+        setLockedSpecialPermissionsDirect(context, spSet);
         success = true;
         break;
 
@@ -5426,6 +8494,16 @@ public class SelfControlManager {
           }
         }
         SearchEngineCatalog.setAllowedMajorEngineIdsDirect(context, allowedEngines);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD:
+        setAccessibilitySafeModeGuardDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD:
+        setAccessibilityFactoryResetGuardDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
         break;
     }
@@ -5644,10 +8722,27 @@ public class SelfControlManager {
       root.put(KEY_KIOSK_ALLOWED_PACKAGES, new JSONArray(getKioskAllowedPackages(context)));
       root.put(KEY_PANIC_LOCK_PACKAGES, new JSONArray(getPanicLockPackages(context)));
       root.put(KEY_PROTECTED_COMPANION_APPS, new JSONArray(getProtectedCompanionApps(context)));
+      root.put(KEY_PROTECTED_GUARD_BOX_ACTION, getProtectedGuardBoxAction(context));
       root.put(KEY_BLOCK_SHORTS_REELS, isShortsAndReelsBlocked(context));
       root.put(KEY_BLOCKED_KEYWORDS, getBlockedKeywordsRaw(context));
       root.put(KEY_KEYWORD_EXEMPT_PACKAGES, new JSONArray(getKeywordExemptPackages(context)));
+      root.put(KEY_SAFE_APPS_DOMAIN_ONLY, isSafeAppsDomainOnlyEnabled(context));
+      root.put(KEY_SCRUB_EDITABLE_TEXT, isScrubEditableTextEnabled(context));
+      root.put(KEY_LOCKOUT_OVERLAY_ENABLED, isLockoutOverlayEnabled(context));
+      root.put(KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, getBlockPageBaseDelaySeconds(context));
+      root.put(KEY_BROWSER_SCROLL_SYNC_LOCK, isBrowserScrollSyncLockEnabled(context));
+      root.put(KEY_SMART_APP_SHIELD_ENABLED, isSmartAppShieldEnabled(context));
+      root.put(KEY_APP_SHIELD_MODE, getAppShieldMode(context));
+      root.put(KEY_DEFAULT_UNCATEGORIZED_TIER, getDefaultUncategorizedTier(context));
+      root.put(
+          KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES,
+          new JSONArray(getCustomTierFullScanPackages(context)));
+      root.put(
+          KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES,
+          new JSONArray(getCustomTierWebOnlyPackages(context)));
+      root.put(KEY_HIGH_RISK_UGC_PACKAGES, new JSONArray(getHighRiskUgcPackages(context)));
       root.put(KEY_BLOCKED_SETTINGS_SECTIONS, getBlockedSettingsSectionsRaw(context));
+      root.put(KEY_CUSTOM_ELEMENT_RULES_JSON, getCustomElementRulesRaw(context));
       root.put(KEY_TELEGRAM_ADULT_SHIELD, isTelegramAdultShieldEnabled(context));
       root.put(KEY_TELEGRAM_BLOCK_GLOBAL_SEARCH, isTelegramGlobalSearchBlocked(context));
       root.put(KEY_TELEGRAM_WHITELIST, getTelegramWhitelistRaw(context));
@@ -5659,16 +8754,37 @@ public class SelfControlManager {
       root.put(KEY_PACK_SUB_ANON_VIEWERS, isPackSubAnonViewersEnabled(context));
       root.put(KEY_BUILTIN_PACK_EXCEPTIONS, getBuiltinPackExceptionsRaw(context));
       root.put(
+          KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS,
+          isBuiltinPackDomainsAsKeywordsEnabled(context));
+      root.put(KEY_URL_BLOCKLIST_AS_KEYWORDS, isUrlBlocklistAsKeywordsEnabled(context));
+      root.put(
           KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
           isLockAccessibilityInSettingsEnabled(context));
       root.put(
+          KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS,
+          isLockAccessibilityInstalledAppsEnabled(context));
+      root.put(
+          KEY_A11Y_SAFE_MODE_GUARD,
+          isAccessibilitySafeModeGuardEnabled(context));
+      root.put(
+          KEY_A11Y_FACTORY_RESET_GUARD,
+          isAccessibilityFactoryResetGuardEnabled(context));
+      root.put(
           KEY_LOCK_SPECIAL_ACCESS_SETTINGS,
           isLockSpecialAccessSettingsEnabled(context));
+      root.put(
+          KEY_LOCKED_SPECIAL_PERMISSIONS,
+          new org.json.JSONArray(getLockedSpecialPermissions(context)));
+      root.put(
+          KEY_AUTO_APPLY_PENDING_CHANGES,
+          isAutoApplyPendingChangesEnabled(context));
       root.put(
           KEY_GUARDIAN_APP_OPTIONS_JSON,
           prefs.getString(KEY_GUARDIAN_APP_OPTIONS_JSON, "{}"));
       root.put(KEY_SCREEN_BLOCK_TOAST_MODE, getScreenBlockToastMode(context));
       root.put(KEY_CUSTOM_TOAST_MESSAGE, getCustomToastMessage(context));
+      root.put(KEY_EFRP_ACCOUNT_LABELS, prefs.getString(KEY_EFRP_ACCOUNT_LABELS, "{}"));
+      root.put(KEY_EFRP_RECOVERY_KIT_EXPORTED, isEfrpRecoveryKitExported(context));
       root.put(
           GitHubUpdateManager.KEY_GITHUB_REPO_SLUG,
           GitHubUpdateManager.getRepoSlug(context));
@@ -5720,6 +8836,12 @@ public class SelfControlManager {
       safeRestrictions.put(
           UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
           restrictions.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false));
+      if (Util.SDK_INT >= 29) {
+        safeRestrictions.put(
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+            restrictions.getBoolean(
+                UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, false));
+      }
       safeRestrictions.put(
           UserManager.DISALLOW_CONFIG_VPN,
           restrictions.getBoolean(UserManager.DISALLOW_CONFIG_VPN, false));
@@ -5734,6 +8856,29 @@ public class SelfControlManager {
       safeRestrictions.put(
           UserManager.DISALLOW_CONFIG_TETHERING,
           restrictions.getBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
+      safeRestrictions.put(
+          UserManager.DISALLOW_ADD_USER,
+          restrictions.getBoolean(UserManager.DISALLOW_ADD_USER, false));
+      if (Util.SDK_INT >= 28) {
+        safeRestrictions.put(
+            UserManager.DISALLOW_USER_SWITCH,
+            restrictions.getBoolean(UserManager.DISALLOW_USER_SWITCH, false));
+      }
+      if (Util.SDK_INT >= VERSION_CODES.O) {
+        safeRestrictions.put(
+            "no_add_managed_profile",
+            restrictions.getBoolean("no_add_managed_profile", false));
+      }
+      if (Util.SDK_INT >= 34) {
+        safeRestrictions.put(
+            UserManager.DISALLOW_CONFIG_DEFAULT_APPS,
+            restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DEFAULT_APPS, false));
+      }
+      if (Util.SDK_INT >= 35) {
+        safeRestrictions.put(
+            "no_add_private_profile",
+            restrictions.getBoolean("no_add_private_profile", false));
+      }
       root.put("safe_restrictions", safeRestrictions);
 
       return root.toString(2);
@@ -5889,8 +9034,53 @@ public class SelfControlManager {
             KEY_KEYWORD_EXEMPT_PACKAGES,
             jsonArrayToSet(root.optJSONArray(KEY_KEYWORD_EXEMPT_PACKAGES)));
       }
+      editor.putBoolean(
+          KEY_SAFE_APPS_DOMAIN_ONLY, root.optBoolean(KEY_SAFE_APPS_DOMAIN_ONLY, true));
+      editor.putBoolean(
+          KEY_SCRUB_EDITABLE_TEXT, root.optBoolean(KEY_SCRUB_EDITABLE_TEXT, true));
+      editor.putBoolean(
+          KEY_LOCKOUT_OVERLAY_ENABLED, root.optBoolean(KEY_LOCKOUT_OVERLAY_ENABLED, true));
+      if (root.has(KEY_BLOCK_PAGE_BASE_DELAY_SECONDS)) {
+        editor.putInt(
+            KEY_BLOCK_PAGE_BASE_DELAY_SECONDS,
+            clampBlockPageBaseDelaySeconds(
+                root.optInt(
+                    KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, DEFAULT_BLOCK_PAGE_BASE_DELAY_SECONDS)));
+      }
+      editor.putBoolean(
+          KEY_BROWSER_SCROLL_SYNC_LOCK, root.optBoolean(KEY_BROWSER_SCROLL_SYNC_LOCK, true));
+      editor.putBoolean(
+          KEY_SMART_APP_SHIELD_ENABLED, root.optBoolean(KEY_SMART_APP_SHIELD_ENABLED, true));
+      if (root.has(KEY_APP_SHIELD_MODE)) {
+        editor.putInt(KEY_APP_SHIELD_MODE, root.optInt(KEY_APP_SHIELD_MODE, APP_SHIELD_MODE_SMART));
+      }
+      if (root.has(KEY_DEFAULT_UNCATEGORIZED_TIER)) {
+        editor.putInt(
+            KEY_DEFAULT_UNCATEGORIZED_TIER,
+            root.optInt(KEY_DEFAULT_UNCATEGORIZED_TIER, APP_TIER_WEB_ONLY));
+      }
+      if (root.has(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES)) {
+        editor.putStringSet(
+            KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES,
+            jsonArrayToSet(root.optJSONArray(KEY_CUSTOM_TIER_FULL_SCAN_PACKAGES)));
+      }
+      if (root.has(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES)) {
+        editor.putStringSet(
+            KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES,
+            jsonArrayToSet(root.optJSONArray(KEY_CUSTOM_TIER_WEB_ONLY_PACKAGES)));
+      }
+      if (root.has(KEY_HIGH_RISK_UGC_PACKAGES)) {
+        editor.putStringSet(
+            KEY_HIGH_RISK_UGC_PACKAGES,
+            jsonArrayToSet(root.optJSONArray(KEY_HIGH_RISK_UGC_PACKAGES)));
+      }
       editor.putString(
           KEY_BLOCKED_SETTINGS_SECTIONS, root.optString(KEY_BLOCKED_SETTINGS_SECTIONS, ""));
+      if (root.has(KEY_CUSTOM_ELEMENT_RULES_JSON)) {
+        editor.putString(
+            KEY_CUSTOM_ELEMENT_RULES_JSON,
+            root.optString(KEY_CUSTOM_ELEMENT_RULES_JSON, "[]"));
+      }
       editor.putBoolean(
           KEY_TELEGRAM_ADULT_SHIELD, root.optBoolean(KEY_TELEGRAM_ADULT_SHIELD, false));
       editor.putBoolean(
@@ -5924,15 +9114,64 @@ public class SelfControlManager {
         editor.putString(
             KEY_BUILTIN_PACK_EXCEPTIONS, root.optString(KEY_BUILTIN_PACK_EXCEPTIONS, ""));
       }
+      if (root.has(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS)) {
+        editor.putBoolean(
+            KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS,
+            root.optBoolean(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS, true));
+      }
+      if (root.has(KEY_URL_BLOCKLIST_AS_KEYWORDS)) {
+        editor.putBoolean(
+            KEY_URL_BLOCKLIST_AS_KEYWORDS,
+            root.optBoolean(KEY_URL_BLOCKLIST_AS_KEYWORDS, false));
+      }
       if (root.has(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS)) {
         editor.putBoolean(
             KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
             root.optBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, true));
       }
+      if (root.has(KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS)) {
+        editor.putBoolean(
+            KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS,
+            root.optBoolean(KEY_LOCK_ACCESSIBILITY_INSTALLED_APPS, false));
+        editor.putBoolean(KEY_MIGRATED_A11Y_INSTALLED_V2, true);
+      }
+      if (root.has(KEY_PROTECTED_GUARD_BOX_ACTION)) {
+        editor.putString(
+            KEY_PROTECTED_GUARD_BOX_ACTION,
+            root.optString(KEY_PROTECTED_GUARD_BOX_ACTION, ELEMENT_ACTION_EJECT_ON_MATCH));
+      }
+      if (root.has(KEY_A11Y_SAFE_MODE_GUARD)) {
+        editor.putBoolean(
+            KEY_A11Y_SAFE_MODE_GUARD,
+            root.optBoolean(KEY_A11Y_SAFE_MODE_GUARD, false));
+      }
+      if (root.has(KEY_A11Y_FACTORY_RESET_GUARD)) {
+        editor.putBoolean(
+            KEY_A11Y_FACTORY_RESET_GUARD,
+            root.optBoolean(KEY_A11Y_FACTORY_RESET_GUARD, false));
+      }
       if (root.has(KEY_LOCK_SPECIAL_ACCESS_SETTINGS)) {
         editor.putBoolean(
             KEY_LOCK_SPECIAL_ACCESS_SETTINGS,
             root.optBoolean(KEY_LOCK_SPECIAL_ACCESS_SETTINGS, false));
+      }
+      if (root.has(KEY_LOCKED_SPECIAL_PERMISSIONS)) {
+        org.json.JSONArray arr = root.optJSONArray(KEY_LOCKED_SPECIAL_PERMISSIONS);
+        Set<String> spSet = new HashSet<>();
+        if (arr != null) {
+          for (int i = 0; i < arr.length(); i++) {
+            String s = arr.optString(i, "").trim();
+            if (!s.isEmpty()) {
+              spSet.add(s);
+            }
+          }
+        }
+        editor.putStringSet(KEY_LOCKED_SPECIAL_PERMISSIONS, spSet);
+      }
+      if (root.has(KEY_AUTO_APPLY_PENDING_CHANGES)) {
+        editor.putBoolean(
+            KEY_AUTO_APPLY_PENDING_CHANGES,
+            root.optBoolean(KEY_AUTO_APPLY_PENDING_CHANGES, false));
       }
       if (root.has(KEY_GUARDIAN_APP_OPTIONS_JSON)) {
         editor.putString(
@@ -5948,6 +9187,13 @@ public class SelfControlManager {
         editor.putString(
             KEY_CUSTOM_TOAST_MESSAGE,
             root.optString(KEY_CUSTOM_TOAST_MESSAGE, "Restricted by Device Policy"));
+      }
+      if (root.has(KEY_EFRP_ACCOUNT_LABELS)) {
+        editor.putString(KEY_EFRP_ACCOUNT_LABELS, root.optString(KEY_EFRP_ACCOUNT_LABELS, "{}"));
+      }
+      if (root.has(KEY_EFRP_RECOVERY_KIT_EXPORTED)) {
+        editor.putBoolean(
+            KEY_EFRP_RECOVERY_KIT_EXPORTED, root.optBoolean(KEY_EFRP_RECOVERY_KIT_EXPORTED, false));
       }
       if (root.has(GitHubUpdateManager.KEY_GITHUB_REPO_SLUG)) {
         editor.putString(
@@ -5996,6 +9242,7 @@ public class SelfControlManager {
           for (String pkg : toSuspend) {
             if (!isExemptSystemPackage(context, pkg)) {
               dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+              setPackageManuallySuspended(context, pkg, true);
               removePackageFromApproved(context, pkg);
             }
           }
@@ -6005,7 +9252,7 @@ public class SelfControlManager {
           Set<String> toHide = jsonArrayToSet(root.optJSONArray("hidden_packages"));
           for (String pkg : toHide) {
             if (!isExemptSystemPackage(context, pkg)) {
-              dpm.setApplicationHidden(admin, pkg, true);
+              setApplicationHiddenIdempotent(dpm, admin, pkg, true);
               removePackageFromApproved(context, pkg);
             }
           }
@@ -6047,10 +9294,47 @@ public class SelfControlManager {
                 UserManager.DISALLOW_CONFIG_TETHERING,
                 safeRes.optBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
           }
+          if (safeRes.has(UserManager.DISALLOW_ADD_USER)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_ADD_USER,
+                safeRes.optBoolean(UserManager.DISALLOW_ADD_USER, false));
+          }
+          if (Util.SDK_INT >= 29 && safeRes.has(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+                safeRes.optBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY, false));
+          }
+          if (Util.SDK_INT >= 28 && safeRes.has(UserManager.DISALLOW_USER_SWITCH)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_USER_SWITCH,
+                safeRes.optBoolean(UserManager.DISALLOW_USER_SWITCH, false));
+          }
+          if (Util.SDK_INT >= VERSION_CODES.O && safeRes.has("no_add_managed_profile")) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                "no_add_managed_profile",
+                safeRes.optBoolean("no_add_managed_profile", false));
+          }
+          if (Util.SDK_INT >= 34 && safeRes.has(UserManager.DISALLOW_CONFIG_DEFAULT_APPS)) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                UserManager.DISALLOW_CONFIG_DEFAULT_APPS,
+                safeRes.optBoolean(UserManager.DISALLOW_CONFIG_DEFAULT_APPS, false));
+          }
+          if (Util.SDK_INT >= 35 && safeRes.has("no_add_private_profile")) {
+            applyUserRestrictionWithAutoTime(
+                context,
+                "no_add_private_profile",
+                safeRes.optBoolean("no_add_private_profile", false));
+          }
         }
 
         reconcileScheduledWindow(context);
         reconcileUnmanagedBrowsers(context);
+        reconcileExclusiveBrowserMode(context);
         reconcileDailyQuotas(context);
       }
 

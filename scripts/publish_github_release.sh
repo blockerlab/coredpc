@@ -11,12 +11,12 @@ NOTES="${3:-Automated production build of TestDPC with hardened Self-Control pol
 
 if [ -z "$TAG" ]; then
   echo "=========================================================="
-  echo "TestDPC GitHub Release Publisher"
+  echo "CoreDPC GitLab Release Publisher"
   echo "=========================================================="
   echo "Usage: $0 <tag_name> [release_title] [release_notes]"
   echo ""
   echo "Example:"
-  echo "  $0 v9.0.17 \"Release v9.0.17\" \"Search Engine access control and GitHub silent auto-updater\""
+  echo "  $0 v9.0.18 \"Release v9.0.18\" \"UI Element Blocker improvements & GitLab auto-updater\""
   echo "=========================================================="
   exit 1
 fi
@@ -39,34 +39,38 @@ else
 fi
 
 echo "==> 3. Pushing tag to remote (if remote is configured)..."
-REMOTE_URL="$(git remote get-url origin 2>/dev/null || echo "")"
+TARGET_REMOTE="origin"
+if git remote get-url gitlab >/dev/null 2>&1; then
+  TARGET_REMOTE="gitlab"
+fi
+REMOTE_URL="$(git remote get-url "$TARGET_REMOTE" 2>/dev/null || echo "")"
 if [ -n "$REMOTE_URL" ]; then
-  echo "Pushing tag $TAG to origin ($REMOTE_URL)..."
-  git push origin "$TAG" || echo "Warning: Could not push tag to origin. Check your git push permissions."
+  echo "Pushing tag $TAG to $TARGET_REMOTE ($REMOTE_URL)..."
+  git push "$TARGET_REMOTE" "$TAG" || echo "Warning: Could not push tag to $TARGET_REMOTE. Check your git push permissions."
 fi
 
-echo "==> 4. Checking for GitHub CLI (gh)..."
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  echo "GitHub CLI detected and authenticated. Creating release on GitHub..."
-  gh release create "$TAG" "$OUTPUT_APK" --title "$TITLE" --notes "$NOTES"
-  echo "SUCCESS: Release $TAG published to GitHub with TestDPC-Policy-Release.apk attached!"
+echo "==> 4. Checking for GitLab CLI (glab)..."
+if command -v glab >/dev/null 2>&1 && glab auth status >/dev/null 2>&1; then
+  echo "GitLab CLI detected and authenticated. Creating release on GitLab..."
+  glab release create "$TAG" "$OUTPUT_APK" --name "$TITLE" --notes "$NOTES"
+  echo "SUCCESS: Release $TAG published to GitLab with TestDPC-Policy-Release.apk attached!"
 else
   echo ""
   echo "=========================================================="
-  echo "APK BUILD READY FOR GITHUB RELEASE"
+  echo "APK BUILD READY FOR GITLAB RELEASE"
   echo "=========================================================="
   echo "APK File: $OUTPUT_APK"
   echo "Tag:      $TAG"
   echo ""
-  echo "To publish this release to your GitHub repository:"
+  echo "To publish this release to your GitLab repository:"
   echo "1. Push your commits and tag:"
-  echo "   git push origin $TAG"
+  echo "   git push $TARGET_REMOTE $TAG"
   echo ""
-  echo "2. Create a Release on GitHub:"
-  echo "   - Open your repository on GitHub -> Releases -> 'Draft a new release'"
+  echo "2. Create a Release on GitLab:"
+  echo "   - Open https://gitlab.com/blockerguy/coredpc/-/releases -> 'New release'"
   echo "   - Choose tag: $TAG"
   echo "   - Title: $TITLE"
-  echo "   - Drag & drop $OUTPUT_APK into the release assets"
-  echo "   - Click 'Publish release'"
+  echo "   - Drag & drop $OUTPUT_APK into the Release notes or attach it via Release assets"
+  echo "   - Click 'Create release'"
   echo "=========================================================="
 fi

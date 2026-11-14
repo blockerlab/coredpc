@@ -8,3 +8,9 @@ bazel-testlogs
 libs/android.jar
 *.apk
 *.idsig
+keystore/
+*.keystore
+*.jks
+*.pk8
+*.pem
+.coredpc-signing.env

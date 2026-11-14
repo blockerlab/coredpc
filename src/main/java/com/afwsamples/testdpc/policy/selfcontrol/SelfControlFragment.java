@@ -20,6 +20,8 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.admin.DevicePolicyManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -48,6 +50,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -72,6 +75,7 @@ import com.afwsamples.testdpc.common.AppInfoArrayAdapter;
 import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
 import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.CustomElementRule;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.PendingChange;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -81,6 +85,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -123,9 +129,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mBrowserBlocklistPreference;
   private InfoPreference mBuiltinContentFilterPreference;
   private InfoPreference mLockDefaultAppsPreference;
-  private InfoPreference mBrowserExtensionsPreference;
   private InfoSwitchPreference mSmartWebViewPreference;
-  private InfoPreference mBlockInAppBrowsersPreference;
 
   // Network, DNS & VPN Security
   private InfoPreference mPrivateDnsPreference;
@@ -139,16 +143,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoSwitchPreference mDisallowAppsControlPreference;
   private InfoSwitchPreference mDisallowNetworkResetPreference;
   private InfoSwitchPreference mDisallowConfigTetheringPreference;
+  private InfoSwitchPreference mDisallowConfigDefaultAppsPreference;
+  private InfoSwitchPreference mDisallowAddUserPreference;
+  private InfoSwitchPreference mDisallowUserSwitchPreference;
+  private InfoSwitchPreference mDisallowAddManagedProfilePreference;
+  private InfoSwitchPreference mDisallowAddPrivateProfilePreference;
 
   private InfoPreference mProtectionPresetPreference;
   private InfoPreference mAccessibilityGuardPreference;
   private InfoSwitchPreference mLockAccessibilityPreference;
+  private InfoPreference mAppShieldPreference;
   private InfoPreference mKeywordExemptAppsPreference;
   private InfoPreference mProtectedCompanionsPreference;
-  private InfoPreference mBlockedEventsLogPreference;
   private InfoPreference mBlockUnmanagedBrowsersPreference;
   private InfoPreference mBlockedKeywordsPreference;
   private InfoPreference mBlockedSettingsSectionsPreference;
+  private InfoPreference mCustomElementBlockerPreference;
+
+  private final ExecutorService mBgExecutor = Executors.newSingleThreadExecutor();
+  private volatile int mCachedSuspendedCount = -1;
+  private volatile int mCachedHiddenCount = -1;
+  private volatile boolean mAppCountsLoading = false;
+  private boolean mDeepLinkHandled = false;
 
   private final Handler mUiHandler = new Handler(Looper.getMainLooper());
   private final Runnable mTickRunnable =
@@ -164,6 +180,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   public static class InfoPreference extends Preference {
     private final Runnable mInfoClickAction;
+    private boolean mUseCardHighlight = false;
+    private int mFillLight;
+    private int mBorderLight;
+    private int mTitleLight;
+    private int mFillDark;
+    private int mBorderDark;
+    private int mTitleDark;
+    private Integer mDefaultTitleColor;
+    private Integer mDefaultSummaryColor;
 
     InfoPreference(Context context, boolean isDangerAlert, Runnable infoClickAction) {
       super(context);
@@ -176,9 +201,84 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
 
+    void setHighlightColors(
+        int fillLight,
+        int borderLight,
+        int titleLight,
+        int fillDark,
+        int borderDark,
+        int titleDark) {
+      mUseCardHighlight = true;
+      mFillLight = fillLight;
+      mBorderLight = borderLight;
+      mTitleLight = titleLight;
+      mFillDark = fillDark;
+      mBorderDark = borderDark;
+      mTitleDark = titleDark;
+      notifyChanged();
+    }
+
+    void clearHighlightColors() {
+      if (mUseCardHighlight) {
+        mUseCardHighlight = false;
+        notifyChanged();
+      }
+    }
+
     @Override
     public void onBindViewHolder(PreferenceViewHolder holder) {
       super.onBindViewHolder(holder);
+      Context ctx = holder.itemView.getContext();
+      android.widget.TextView titleView = (android.widget.TextView) holder.findViewById(android.R.id.title);
+      android.widget.TextView summaryView =
+          (android.widget.TextView) holder.findViewById(android.R.id.summary);
+      android.widget.ImageView iconView = (android.widget.ImageView) holder.findViewById(android.R.id.icon);
+      if (titleView != null && mDefaultTitleColor == null) {
+        mDefaultTitleColor = titleView.getCurrentTextColor();
+      }
+      if (summaryView != null && mDefaultSummaryColor == null) {
+        mDefaultSummaryColor = summaryView.getCurrentTextColor();
+      }
+      if (mUseCardHighlight) {
+        boolean dark = SelfControlDialogUi.isDarkTheme(ctx);
+        if (!dark && mDefaultTitleColor != null) {
+          double titleLum =
+              0.299 * android.graphics.Color.red(mDefaultTitleColor)
+                  + 0.587 * android.graphics.Color.green(mDefaultTitleColor)
+                  + 0.114 * android.graphics.Color.blue(mDefaultTitleColor);
+          if (titleLum > 150.0) {
+            dark = true;
+          }
+        }
+        float d = ctx.getResources().getDisplayMetrics().density;
+        android.graphics.drawable.GradientDrawable bg =
+            new android.graphics.drawable.GradientDrawable();
+        bg.setColor(dark ? mFillDark : mFillLight);
+        bg.setCornerRadius(12f * d);
+        bg.setStroke((int) Math.max(1f, 1.5f * d), dark ? mBorderDark : mBorderLight);
+        holder.itemView.setBackground(bg);
+        int titleColor = dark ? mTitleDark : mTitleLight;
+        if (titleView != null) {
+          titleView.setTextColor(titleColor);
+        }
+        if (summaryView != null) {
+          summaryView.setTextColor(dark ? 0xFFE2E8F0 : 0xFF334155);
+        }
+        if (iconView != null) {
+          iconView.setColorFilter(titleColor);
+        }
+      } else {
+        holder.itemView.setBackground(null);
+        if (titleView != null && mDefaultTitleColor != null) {
+          titleView.setTextColor(mDefaultTitleColor);
+        }
+        if (summaryView != null && mDefaultSummaryColor != null) {
+          summaryView.setTextColor(mDefaultSummaryColor);
+        }
+        if (iconView != null) {
+          iconView.clearColorFilter();
+        }
+      }
       View widgetInfo = holder.findViewById(R.id.widget_info_icon);
       if (widgetInfo != null && mInfoClickAction != null) {
         widgetInfo.setOnClickListener(v -> mInfoClickAction.run());
@@ -283,9 +383,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
 
-    // 1. Cooldown Delay Shield (Master Governor)
+    // =========================================================================
+    // PILLAR 1: ⏱️ GOVERNOR & TIMERS
+    // =========================================================================
     mDelayCategory = new PreferenceCategory(prefContext);
-    mDelayCategory.setTitle("⏱️ Cooldown Delay Shield");
+    mDelayCategory.setTitle("⏱️ Cooldown Delay & Presets");
     screen.addPreference(mDelayCategory);
 
     mCooldownDelayPreference =
@@ -304,16 +406,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     mDelayCategory.addPreference(mCooldownDelayPreference);
 
-    // 2. Pending Changes Category & Quick Setup
-    mPendingCategory = new PreferenceCategory(prefContext);
-    mPendingCategory.setKey("pending_category");
-    mPendingCategory.setTitle(R.string.self_control_pending_category);
-    screen.addPreference(mPendingCategory);
-
-    PreferenceCategory quickSetupCategory = new PreferenceCategory(prefContext);
-    quickSetupCategory.setTitle("⚡ Quick Setup");
-    screen.addPreference(quickSetupCategory);
-
     mProtectionPresetPreference =
         new InfoPreference(
             prefContext,
@@ -321,7 +413,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             () ->
                 showInfoDialog(
                     R.string.self_control_preset_title, R.string.self_control_preset_info));
-    mProtectionPresetPreference.setTitle(R.string.self_control_preset_title);
+    mProtectionPresetPreference.setTitle("⚡ Protection Profiles & Quick Setup");
     mProtectionPresetPreference.setKey("protection_preset");
     mProtectionPresetPreference.setSummary(R.string.self_control_preset_summary);
     mProtectionPresetPreference.setOnPreferenceClickListener(
@@ -329,12 +421,192 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showModifiablePresetDialog();
           return true;
         });
-    quickSetupCategory.addPreference(mProtectionPresetPreference);
+    mDelayCategory.addPreference(mProtectionPresetPreference);
 
-    // 3. DNS & Search Engine Filtering
-    PreferenceCategory dnsSearchCategory = new PreferenceCategory(prefContext);
-    dnsSearchCategory.setTitle("🌐 DNS & Search Engine Filtering");
-    screen.addPreference(dnsSearchCategory);
+    // Active Pending Changes Category (Dynamically populated)
+    mPendingCategory = new PreferenceCategory(prefContext);
+    mPendingCategory.setKey("pending_category");
+    mPendingCategory.setTitle(R.string.self_control_pending_category);
+    screen.addPreference(mPendingCategory);
+
+    // =========================================================================
+    // PILLAR 2: 🛡️ APP SHIELD & CONTENT FILTERING
+    // =========================================================================
+    PreferenceCategory contentCategory = new PreferenceCategory(prefContext);
+    contentCategory.setTitle("🛡️ App Shield & Content Filtering");
+    screen.addPreference(contentCategory);
+
+    mAppShieldPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "App Content & In-App Browser Shield",
+                    "Controls two things cleanly:\n\n"
+                        + "1. Screen Scanning per App:\n"
+                        + "• Full Scan: Social media & browsers get full screen keyword/domain scanning.\n"
+                        + "• Mini-Browsers Only (Default): Everyday apps (Notes, Email, Banking) stay completely untouched unless they open an embedded browser.\n"
+                        + "• Trusted / Exempt: Ignored completely.\n\n"
+                        + "2. In-App Mini-Browsers:\n"
+                        + "Filter links silently inside mini-browsers (Recommended), block mini-browsers in specific distracting apps, or force-close all mini-browsers."));
+    mAppShieldPreference.setTitle("📱 App Content & In-App Browser Shield");
+    mAppShieldPreference.setKey("app_shield_hub");
+    mAppShieldPreference.setOnPreferenceClickListener(
+        pref -> {
+          showAppProtectionTiersHubDialog();
+          return true;
+        });
+    contentCategory.addPreference(mAppShieldPreference);
+
+    mBuiltinContentFilterPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_builtin_pack_title,
+                    R.string.self_control_builtin_pack_info));
+    mBuiltinContentFilterPreference.setTitle("🛡️ Built-in Adult & Proxy Pack (22,300+ Rules)");
+    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
+    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBuiltinContentFilterHubDialog();
+          return true;
+        });
+    contentCategory.addPreference(mBuiltinContentFilterPreference);
+
+    mBlockedKeywordsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
+    mBlockedKeywordsPreference.setTitle("🚫 Custom Blocked Websites & On-Screen Keywords");
+    mBlockedKeywordsPreference.setKey("blocked_keywords");
+    mBlockedKeywordsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showCustomWebsitesAndKeywordsHubDialog();
+          return true;
+        });
+    contentCategory.addPreference(mBlockedKeywordsPreference);
+
+    mKeywordExemptAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_keyword_exempt_apps_title,
+                    R.string.self_control_keyword_exempt_apps_info));
+    mKeywordExemptAppsPreference.setTitle("✅ Whitelist & Trusted Apps");
+    mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
+    mKeywordExemptAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showWhitelistAndExceptionsHubDialog();
+          return true;
+        });
+    contentCategory.addPreference(mKeywordExemptAppsPreference);
+
+    // =========================================================================
+    // PILLAR 3: 🔐 SYSTEM SECURITY & ANTI-TAMPER PROTECTION
+    // =========================================================================
+    PreferenceCategory antiTamperCategory = new PreferenceCategory(prefContext);
+    antiTamperCategory.setTitle("🔐 System Security & Anti-Tamper Protection");
+    screen.addPreference(antiTamperCategory);
+
+    mAccessibilityGuardPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_accessibility_status_title,
+                    R.string.self_control_accessibility_status_info));
+    mAccessibilityGuardPreference.setTitle("🛡️ Accessibility Guard & Screen Lockout");
+    mAccessibilityGuardPreference.setKey("accessibility_guard");
+    mAccessibilityGuardPreference.setOnPreferenceClickListener(
+        pref -> {
+          showAccessibilityGuardHubDialog();
+          return true;
+        });
+    antiTamperCategory.addPreference(mAccessibilityGuardPreference);
+
+    mLockDefaultAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_lock_browser_title,
+                    R.string.self_control_lock_browser_info));
+    mLockDefaultAppsPreference.setTitle("🔒 Default Browser, Launcher & App Locks");
+    mLockDefaultAppsPreference.setKey("lock_default_apps");
+    mLockDefaultAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showLockDefaultAppsDialog();
+          return true;
+        });
+    antiTamperCategory.addPreference(mLockDefaultAppsPreference);
+
+    mProtectedCompanionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_companion_guardian_title,
+                    R.string.self_control_companion_guardian_info));
+    mProtectedCompanionsPreference.setTitle("🛡️ Protected Apps (Guardian Mode)");
+    mProtectedCompanionsPreference.setKey("protected_companions");
+    mProtectedCompanionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showProtectedCompanionsPicker();
+          return true;
+        });
+    antiTamperCategory.addPreference(mProtectedCompanionsPreference);
+
+    mBlockedSettingsSectionsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "Settings Screen Blocker (Accessibility Guard)",
+                    "Uses Accessibility to block specific Settings pages when opened—especially OEM/sub-screens that Android DPC has no OS lock for (Dual Apps, Special Access, Battery Optimization, Wi-Fi Proxy, Device Admin).\n\nNote: For kernel-enforced OS locks that work even without Accessibility (like Safe Boot, Network Reset, Hotspot, Multi-User), use OS-Level Device Locks below."));
+    mBlockedSettingsSectionsPreference.setTitle("🪟 Settings Screen Blocker (Accessibility Guard)");
+    mBlockedSettingsSectionsPreference.setKey("blocked_settings_sections");
+    mBlockedSettingsSectionsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showBlockedSettingsSectionsDialog();
+          return true;
+        });
+    antiTamperCategory.addPreference(mBlockedSettingsSectionsPreference);
+
+    mCustomElementBlockerPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_custom_elements_title,
+                    R.string.self_control_custom_elements_info));
+    mCustomElementBlockerPreference.setTitle("🔒 Custom Button & Switch Blocker (Any App)");
+    mCustomElementBlockerPreference.setKey("custom_element_blocker");
+    mCustomElementBlockerPreference.setOnPreferenceClickListener(
+        pref -> {
+          showCustomElementBlockerHubDialog();
+          return true;
+        });
+    antiTamperCategory.addPreference(mCustomElementBlockerPreference);
+
+    // =========================================================================
+    // PILLAR 4: 🌐 NETWORK & WEB POLICIES
+    // =========================================================================
+    PreferenceCategory networkCategory = new PreferenceCategory(prefContext);
+    networkCategory.setTitle("🌐 Network & Web Policies");
+    screen.addPreference(networkCategory);
 
     mPrivateDnsPreference =
         new InfoPreference(
@@ -350,19 +622,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showUnifiedDnsDialog();
           return true;
         });
-    dnsSearchCategory.addPreference(mPrivateDnsPreference);
+    networkCategory.addPreference(mPrivateDnsPreference);
 
     if (SelfControlManager.isXiaomiDevice()) {
       Preference xiaomiPref = new Preference(prefContext);
       xiaomiPref.setKey("xiaomi_hardening_guide");
       xiaomiPref.setTitle("⚡ Xiaomi / HyperOS Compatibility Guide");
-      xiaomiPref.setSummary("Tap for essential instructions to ensure Device Owner & Private DNS persistence on MIUI/HyperOS");
+      xiaomiPref.setSummary(
+          "Tap for essential instructions to ensure Device Owner & Private DNS persistence on MIUI/HyperOS");
       xiaomiPref.setOnPreferenceClickListener(
           pref -> {
             showXiaomiOptimizationDialog();
             return true;
           });
-      dnsSearchCategory.addPreference(xiaomiPref);
+      networkCategory.addPreference(xiaomiPref);
     }
 
     mSearchEnginePolicyPreference =
@@ -380,7 +653,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showSearchEnginePolicyDialog();
           return true;
         });
-    dnsSearchCategory.addPreference(mSearchEnginePolicyPreference);
+    networkCategory.addPreference(mSearchEnginePolicyPreference);
 
     mBrowserSafeSearchPreference =
         createBrowserSwitch(
@@ -389,7 +662,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_browser_safesearch_title,
             R.string.self_control_browser_safesearch_summary,
             R.string.self_control_browser_safesearch_info);
-    dnsSearchCategory.addPreference(mBrowserSafeSearchPreference);
+    networkCategory.addPreference(mBrowserSafeSearchPreference);
 
     mYouTubeRestrictedPreference =
         new InfoPreference(
@@ -406,101 +679,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showYouTubeRestrictedModeDialog();
           return true;
         });
-    dnsSearchCategory.addPreference(mYouTubeRestrictedPreference);
-
-    // 4. Keyword, Domain & Content Scanner (Accessibility Guard)
-    PreferenceCategory a11yCategory = new PreferenceCategory(prefContext);
-    a11yCategory.setTitle("🔍 Keyword, Domain & Content Scanner");
-    screen.addPreference(a11yCategory);
-
-    mAccessibilityGuardPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_accessibility_status_title,
-                    R.string.self_control_accessibility_status_info));
-    mAccessibilityGuardPreference.setTitle("🛡️ Accessibility Guard & Anti-Tamper Lock");
-    mAccessibilityGuardPreference.setKey("accessibility_guard");
-    mAccessibilityGuardPreference.setOnPreferenceClickListener(
-        pref -> {
-          showAccessibilityGuardHubDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mAccessibilityGuardPreference);
-
-    mBuiltinContentFilterPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_builtin_pack_title,
-                    R.string.self_control_builtin_pack_info));
-    mBuiltinContentFilterPreference.setTitle("🛡️ Built-in Keyword & Domain Filter (22,300+ Rules)");
-    mBuiltinContentFilterPreference.setKey("builtin_content_filter");
-    mBuiltinContentFilterPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBuiltinContentFilterHubDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBuiltinContentFilterPreference);
-
-    mBlockedKeywordsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_keywords_title, R.string.self_control_keywords_info));
-    mBlockedKeywordsPreference.setTitle("🚫 Custom Blocked Websites & On-Screen Keywords");
-    mBlockedKeywordsPreference.setKey("blocked_keywords");
-    mBlockedKeywordsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showCustomWebsitesAndKeywordsHubDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mBlockedKeywordsPreference);
-
-    mKeywordExemptAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_keyword_exempt_apps_title,
-                    R.string.self_control_keyword_exempt_apps_info));
-    mKeywordExemptAppsPreference.setTitle("✅ Whitelist & Safe App Exemptions");
-    mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
-    mKeywordExemptAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showWhitelistAndSafeAppsHubDialog();
-          return true;
-        });
-    a11yCategory.addPreference(mKeywordExemptAppsPreference);
-
-    // 5. Browser & WebView Hardening
-    PreferenceCategory browserCategory = new PreferenceCategory(prefContext);
-    browserCategory.setTitle("🧭 Browser & WebView Hardening");
-    screen.addPreference(browserCategory);
-
-    mLockDefaultAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_lock_browser_title,
-                    R.string.self_control_lock_browser_info));
-    mLockDefaultAppsPreference.setTitle("🔒 Default Browser, Launcher & App Locks");
-    mLockDefaultAppsPreference.setKey("lock_default_apps");
-    mLockDefaultAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showLockDefaultAppsDialog();
-          return true;
-        });
-    browserCategory.addPreference(mLockDefaultAppsPreference);
+    networkCategory.addPreference(mYouTubeRestrictedPreference);
 
     mBrowserIncognitoPreference =
         createBrowserSwitch(
@@ -509,7 +688,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_browser_incognito_title,
             R.string.self_control_browser_incognito_summary,
             R.string.self_control_browser_incognito_info);
-    browserCategory.addPreference(mBrowserIncognitoPreference);
+    networkCategory.addPreference(mBrowserIncognitoPreference);
 
     mBrowserHistoryPreference =
         createBrowserSwitch(
@@ -518,119 +697,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_browser_history_title,
             R.string.self_control_browser_history_summary,
             R.string.self_control_browser_history_info);
-    browserCategory.addPreference(mBrowserHistoryPreference);
-
-    mBrowserExtensionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_browser_extensions_title,
-                    R.string.self_control_browser_extensions_info));
-    mBrowserExtensionsPreference.setTitle(R.string.self_control_browser_extensions_title);
-    mBrowserExtensionsPreference.setKey("browser_extensions");
-    mBrowserExtensionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBrowserExtensionsDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBrowserExtensionsPreference);
-
-    mBlockInAppBrowsersPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_smart_webview_title,
-                    R.string.self_control_smart_webview_info));
-    mBlockInAppBrowsersPreference.setTitle("🛡️ In-App Mini-Browser (WebView) Protection");
-    mBlockInAppBrowsersPreference.setKey("block_in_app_browsers");
-    mBlockInAppBrowsersPreference.setOnPreferenceClickListener(
-        pref -> {
-          showInAppWebViewShieldDialog();
-          return true;
-        });
-    browserCategory.addPreference(mBlockInAppBrowsersPreference);
-
-    // 6. Application Controls & Protected Apps
-    PreferenceCategory appCategory = new PreferenceCategory(prefContext);
-    appCategory.setTitle("📱 Application Controls & Protected Apps");
-    screen.addPreference(appCategory);
-
-    mInstallModePreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_install_mode_title,
-                    R.string.self_control_install_mode_info));
-    mInstallModePreference.setTitle(R.string.self_control_install_mode_title);
-    mInstallModePreference.setKey("install_mode");
-    mInstallModePreference.setOnPreferenceClickListener(
-        pref -> {
-          showInstallModeDialog();
-          return true;
-        });
-    appCategory.addPreference(mInstallModePreference);
-
-    mManageSuspendedAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_manage_suspended_title,
-                    R.string.self_control_manage_suspended_info));
-    mManageSuspendedAppsPreference.setTitle(R.string.self_control_manage_suspended_title);
-    mManageSuspendedAppsPreference.setKey("manage_suspended_apps");
-    mManageSuspendedAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showManageSuspendedAppsDialog();
-          return true;
-        });
-    appCategory.addPreference(mManageSuspendedAppsPreference);
-
-    mManageHiddenAppsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_manage_hidden_title,
-                    R.string.self_control_manage_hidden_info));
-    mManageHiddenAppsPreference.setTitle(R.string.self_control_manage_hidden_title);
-    mManageHiddenAppsPreference.setKey("manage_hidden_apps");
-    mManageHiddenAppsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showManageHiddenAppsDialog();
-          return true;
-        });
-    appCategory.addPreference(mManageHiddenAppsPreference);
-
-    mProtectedCompanionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_companion_guardian_title,
-                    R.string.self_control_companion_guardian_info));
-    mProtectedCompanionsPreference.setTitle("🛡️ Protected Apps (Guardian Mode)");
-    mProtectedCompanionsPreference.setKey("protected_companions");
-    mProtectedCompanionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showProtectedCompanionsPicker();
-          return true;
-        });
-    appCategory.addPreference(mProtectedCompanionsPreference);
-
-    // 7. System & Network Anti-Tamper Armor
-    PreferenceCategory armorCategory = new PreferenceCategory(prefContext);
-    armorCategory.setTitle("🔒 System & Network Anti-Tamper Armor");
-    screen.addPreference(armorCategory);
+    networkCategory.addPreference(mBrowserHistoryPreference);
 
     mVpnSecurityPreference =
         new InfoPreference(
@@ -647,7 +714,72 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           showVpnGuardDialog();
           return true;
         });
-    armorCategory.addPreference(mVpnSecurityPreference);
+    networkCategory.addPreference(mVpnSecurityPreference);
+
+    // =========================================================================
+    // PILLAR 5: 📦 APP LIFECYCLE & INSTALLATION
+    // =========================================================================
+    PreferenceCategory appLifecycleCategory = new PreferenceCategory(prefContext);
+    appLifecycleCategory.setTitle("📦 App Lifecycle & Installation");
+    screen.addPreference(appLifecycleCategory);
+
+    mInstallModePreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_install_mode_title,
+                    R.string.self_control_install_mode_info));
+    mInstallModePreference.setTitle(R.string.self_control_install_mode_title);
+    mInstallModePreference.setKey("install_mode");
+    mInstallModePreference.setOnPreferenceClickListener(
+        pref -> {
+          showInstallModeDialog();
+          return true;
+        });
+    appLifecycleCategory.addPreference(mInstallModePreference);
+
+    mManageSuspendedAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_manage_suspended_title,
+                    R.string.self_control_manage_suspended_info));
+    mManageSuspendedAppsPreference.setTitle(R.string.self_control_manage_suspended_title);
+    mManageSuspendedAppsPreference.setKey("manage_suspended_apps");
+    mManageSuspendedAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showManageSuspendedAppsDialog();
+          return true;
+        });
+    appLifecycleCategory.addPreference(mManageSuspendedAppsPreference);
+
+    mManageHiddenAppsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_manage_hidden_title,
+                    R.string.self_control_manage_hidden_info));
+    mManageHiddenAppsPreference.setTitle(R.string.self_control_manage_hidden_title);
+    mManageHiddenAppsPreference.setKey("manage_hidden_apps");
+    mManageHiddenAppsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showManageHiddenAppsDialog();
+          return true;
+        });
+    appLifecycleCategory.addPreference(mManageHiddenAppsPreference);
+
+    // =========================================================================
+    // PILLAR 6: ⚙️ OS-LEVEL DEVICE LOCKS (ANDROID DPC — HARDEST TO BYPASS)
+    // =========================================================================
+    PreferenceCategory hardeningCategory = new PreferenceCategory(prefContext);
+    hardeningCategory.setTitle("⚙️ OS-Level Device Locks (Android DPC — System Enforced)");
+    screen.addPreference(hardeningCategory);
 
     mDisallowSetTimePreference =
         createRestrictionSwitch(
@@ -657,7 +789,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_set_time_summary,
             R.string.self_control_disallow_set_time_info,
             false);
-    armorCategory.addPreference(mDisallowSetTimePreference);
+    hardeningCategory.addPreference(mDisallowSetTimePreference);
 
     mDisallowAppsControlPreference =
         new InfoSwitchPreference(
@@ -676,7 +808,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               (Boolean) newValue);
           return false;
         });
-    armorCategory.addPreference(mDisallowAppsControlPreference);
+    hardeningCategory.addPreference(mDisallowAppsControlPreference);
 
     mDisallowSafeBootPreference =
         createRestrictionSwitch(
@@ -686,7 +818,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_safe_boot_summary,
             R.string.self_control_disallow_safe_boot_info,
             false);
-    armorCategory.addPreference(mDisallowSafeBootPreference);
+    hardeningCategory.addPreference(mDisallowSafeBootPreference);
 
     mDisallowUnknownSourcesPreference =
         createRestrictionSwitch(
@@ -696,24 +828,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_unknown_sources_summary,
             R.string.self_control_disallow_unknown_sources_info,
             false);
-    armorCategory.addPreference(mDisallowUnknownSourcesPreference);
-
-    mBlockedSettingsSectionsPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_settings_sections_title,
-                    R.string.self_control_settings_sections_info));
-    mBlockedSettingsSectionsPreference.setTitle(R.string.self_control_settings_sections_title);
-    mBlockedSettingsSectionsPreference.setKey("blocked_settings_sections");
-    mBlockedSettingsSectionsPreference.setOnPreferenceClickListener(
-        pref -> {
-          showBlockedSettingsSectionsDialog();
-          return true;
-        });
-    armorCategory.addPreference(mBlockedSettingsSectionsPreference);
+    hardeningCategory.addPreference(mDisallowUnknownSourcesPreference);
 
     if (Util.SDK_INT >= VERSION_CODES.M) {
       mDisallowNetworkResetPreference =
@@ -724,7 +839,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               R.string.self_control_disallow_network_reset_summary,
               R.string.self_control_disallow_network_reset_info,
               false);
-      armorCategory.addPreference(mDisallowNetworkResetPreference);
+      hardeningCategory.addPreference(mDisallowNetworkResetPreference);
     }
 
     mDisallowConfigTetheringPreference =
@@ -735,7 +850,101 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_tethering_summary,
             R.string.self_control_disallow_tethering_info,
             false);
-    armorCategory.addPreference(mDisallowConfigTetheringPreference);
+    hardeningCategory.addPreference(mDisallowConfigTetheringPreference);
+
+    if (Util.SDK_INT >= 34) {
+      mDisallowConfigDefaultAppsPreference =
+          new InfoSwitchPreference(
+              prefContext,
+              false,
+              () ->
+                  showInfoDialog(
+                      "Lock Default Apps in Android Settings (OS DPC)",
+                      "Uses Android 14+ OS restriction (DISALLOW_CONFIG_DEFAULT_APPS) so Settings → Default Apps cannot switch away from your protected browser/launcher even if Accessibility is paused."));
+      mDisallowConfigDefaultAppsPreference.setKey(UserManager.DISALLOW_CONFIG_DEFAULT_APPS);
+      mDisallowConfigDefaultAppsPreference.setTitle("Lock Default Apps in Settings (OS Lock)");
+      mDisallowConfigDefaultAppsPreference.setSummary(
+          "OS-level lock preventing changing Default Browser, Home, or SMS in Android Settings");
+      mDisallowConfigDefaultAppsPreference.setOnPreferenceChangeListener(
+          (p, newValue) -> {
+            handleUserRestrictionToggle(
+                UserManager.DISALLOW_CONFIG_DEFAULT_APPS,
+                "Lock Default Apps (OS Lock)",
+                (Boolean) newValue);
+            return false;
+          });
+      hardeningCategory.addPreference(mDisallowConfigDefaultAppsPreference);
+    }
+
+    mDisallowAddUserPreference =
+        createRestrictionSwitch(
+            prefContext,
+            UserManager.DISALLOW_ADD_USER,
+            R.string.self_control_disallow_add_user_title,
+            R.string.self_control_disallow_add_user_summary,
+            R.string.self_control_disallow_add_user_info,
+            false);
+    hardeningCategory.addPreference(mDisallowAddUserPreference);
+
+    if (Util.SDK_INT >= 28) {
+      mDisallowUserSwitchPreference =
+          new InfoSwitchPreference(
+              prefContext,
+              false,
+              () ->
+                  showInfoDialog(
+                      "Block Switching Users / Guest Account (OS DPC)",
+                      "Prevents switching into an existing Guest or secondary user account to bypass CoreDPC filters (Device Owner)."));
+      mDisallowUserSwitchPreference.setKey(UserManager.DISALLOW_USER_SWITCH);
+      mDisallowUserSwitchPreference.setTitle("Block Switching to Guest / Other Users");
+      mDisallowUserSwitchPreference.setSummary(
+          "OS Lock (Device Owner) — Stops switching to Guest or secondary profiles");
+      mDisallowUserSwitchPreference.setOnPreferenceChangeListener(
+          (p, newValue) -> {
+            handleUserRestrictionToggle(
+                UserManager.DISALLOW_USER_SWITCH,
+                "Block User Switching",
+                (Boolean) newValue);
+            return false;
+          });
+      hardeningCategory.addPreference(mDisallowUserSwitchPreference);
+    }
+
+    if (Util.SDK_INT >= VERSION_CODES.O) {
+      mDisallowAddManagedProfilePreference =
+          createRestrictionSwitch(
+              prefContext,
+              "no_add_managed_profile",
+              R.string.self_control_disallow_add_managed_profile_title,
+              R.string.self_control_disallow_add_managed_profile_summary,
+              R.string.self_control_disallow_add_managed_profile_info,
+              false);
+      hardeningCategory.addPreference(mDisallowAddManagedProfilePreference);
+    }
+
+    if (Util.SDK_INT >= 35) {
+      mDisallowAddPrivateProfilePreference =
+          new InfoSwitchPreference(
+              prefContext,
+              false,
+              () ->
+                  showInfoDialog(
+                      "Block Android 15 Private Space (OS DPC)",
+                      "Uses DISALLOW_ADD_PRIVATE_PROFILE to prevent creating a hidden Android 15 Private Space container with unfiltered browsers/apps (Device Owner)."));
+      mDisallowAddPrivateProfilePreference.setKey("no_add_private_profile");
+      mDisallowAddPrivateProfilePreference.setTitle("Block Creating Private Space (Android 15+)");
+      mDisallowAddPrivateProfilePreference.setSummary(
+          "OS Lock (Device Owner) — Closes the hidden Private Space bypass on Android 15+");
+      mDisallowAddPrivateProfilePreference.setOnPreferenceChangeListener(
+          (p, newValue) -> {
+            handleUserRestrictionToggle(
+                "no_add_private_profile",
+                "Block Private Space",
+                (Boolean) newValue);
+            return false;
+          });
+      hardeningCategory.addPreference(mDisallowAddPrivateProfilePreference);
+    }
   }
 
   private InfoSwitchPreference createBrowserSwitch(
@@ -793,6 +1002,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
+  private void showInfoDialog(CharSequence title, CharSequence message) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle(title)
+        .setMessage(message)
+        .setPositiveButton(R.string.self_control_info_dialog_close, null)
+        .show();
+  }
+
   private void showWriteSecureSettingsDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -809,7 +1030,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       sb.append("• Protection Status:\n");
       sb.append(
           "  1. Silent Auto-Re-Enable: If Samsung Device Care, Xiaomi MIUI, or any task killer"
-              + " stops the Accessibility Guard in the background, TestDPC restores it in < 5ms.\n");
+              + " stops the Accessibility Guard in the background, CoreDPC restores it in < 5ms.\n");
       sb.append(
           "  2. Multi-Window UI Lock: Blocks accessing the Accessibility settings screen in"
               + " Settings.\n\n");
@@ -818,11 +1039,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       sb.append("• Status: ⚠️ Not Granted (UI Lock & Fail-Safe App-Suspend active)\n\n");
       sb.append("• Why grant this?\n");
       sb.append(
-          "  Allows TestDPC to silently restore the Accessibility Guard in < 5ms if an OEM battery cleaner (Samsung/Xiaomi) stops it in the background.\n\n");
+          "  Allows CoreDPC to silently restore the Accessibility Guard in < 5ms if an OEM battery cleaner (Samsung/Xiaomi) stops it in the background.\n\n");
       sb.append("• 1-Line Command (Run via Computer ADB or On-Device Wireless Debugging):\n");
       sb.append("  ").append(adbCommand).append("\n\n");
       sb.append("• Tamper-Proof Fail-Safe:\n");
-      sb.append("  Even without this permission, if Accessibility is ever stopped, TestDPC immediately suspends all browsers until it is re-enabled!");
+      sb.append("  Even without this permission, if Accessibility is ever stopped, CoreDPC immediately suspends all browsers until it is re-enabled!");
     }
 
     AlertDialog.Builder b =
@@ -876,6 +1097,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     SelfControlManager.reconcileSmartInstallPackages(getActivity());
     SelfControlManager.checkAndNotifyZeroDelay(getActivity());
     refreshAllUi();
+    handleDeepLinkIfNeeded();
     mUiHandler.removeCallbacks(mTickRunnable);
     mUiHandler.post(mTickRunnable);
   }
@@ -900,13 +1122,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (mCooldownDelayPreference != null) {
       int delayMin = SelfControlManager.getDelayMinutes(context);
       if (delayMin == 0) {
+        boolean hasPolicies = SelfControlManager.hasAnyActiveSelfControlPolicies(context);
         if (mDelayCategory != null) {
-          mDelayCategory.setTitle("⚠️ CRITICAL SECURITY WARNING");
+          mDelayCategory.setTitle(
+              hasPolicies ? "⏱️ Instant Edit Mode" : "⏱️ Cooldown Delay & Profiles");
         }
-        mCooldownDelayPreference.setTitle("🚨 NO COOLDOWN DELAY (0m Active)");
+        mCooldownDelayPreference.setTitle(
+            hasPolicies
+                ? "⏱️ Cooldown Delay: 0m (Instant Edit)"
+                : "⏱️ Cooldown Delay: 0m (Setup Mode)");
         mCooldownDelayPreference.setSummary(
-            "UNPROTECTED: Protection policies can be disabled immediately with zero friction! Tap here to configure a cooldown delay (e.g. 1 hour, 24 hours).");
-        mCooldownDelayPreference.setIcon(android.R.drawable.ic_dialog_alert);
+            hasPolicies
+                ? "Protections are active, and changes apply immediately with 0m wait. Tap to add a comfort cooldown (e.g., 15m, 1h, 24h)."
+                : "Configure your shields freely first, then tap here to choose a cooldown delay when you're ready.");
+        mCooldownDelayPreference.setIcon(
+            hasPolicies
+                ? android.R.drawable.ic_dialog_info
+                : android.R.drawable.ic_lock_idle_lock);
+        mCooldownDelayPreference.setHighlightColors(
+            0xFFFFF7ED, 0xFFF59E0B, 0xFFB45309,
+            0xFF2B1C06, 0xFFD97706, 0xFFFCD34D);
       } else {
         if (mDelayCategory != null) {
           mDelayCategory.setTitle("🛡️ Self-Control Protection Status");
@@ -920,36 +1155,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + floorText
                 + ". Tap to adjust.");
         mCooldownDelayPreference.setIcon(android.R.drawable.ic_lock_lock);
+        mCooldownDelayPreference.setHighlightColors(
+            0xFFECFDF5, 0xFF10B981, 0xFF047857,
+            0xFF062920, 0xFF059669, 0xFF6EE7B7);
       }
     }
 
     int installMode = SelfControlManager.getInstallMode(context);
     mInstallModePreference.setSummary(getInstallModeSummary(installMode));
 
-    int suspendedCount = 0;
-    int hiddenCount = 0;
-    try {
-      List<ApplicationInfo> apps =
-          mPm.getInstalledApplications(PackageManager.GET_UNINSTALLED_PACKAGES);
-      for (ApplicationInfo info : apps) {
-        if (isPackageSuspendedSafe(info.packageName)) {
-          suspendedCount++;
-        }
-        if (mDpm.isApplicationHidden(mAdminComponent, info.packageName)) {
-          hiddenCount++;
-        }
-      }
-    } catch (Exception e) {
-      Log.w(TAG, "Failed querying package suspended/hidden counts", e);
-    }
     if (mManageSuspendedAppsPreference != null) {
       mManageSuspendedAppsPreference.setSummary(
-          getString(R.string.self_control_manage_suspended_summary, suspendedCount));
+          mCachedSuspendedCount >= 0
+              ? getString(R.string.self_control_manage_suspended_summary, mCachedSuspendedCount)
+              : "Calculating suspended apps… (Tap to manage)");
     }
     if (mManageHiddenAppsPreference != null) {
       mManageHiddenAppsPreference.setSummary(
-          getString(R.string.self_control_manage_hidden_summary, hiddenCount));
+          mCachedHiddenCount >= 0
+              ? getString(R.string.self_control_manage_hidden_summary, mCachedHiddenCount)
+              : "Calculating hidden apps… (Tap to manage)");
     }
+    refreshAppLifecycleCountsAsync(context);
 
     // Browser & WebView
     mBrowserIncognitoPreference.setChecked(SelfControlManager.isBrowserIncognitoDisabled(context));
@@ -1002,23 +1229,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Off — 22,300+ adult keywords, performer names, proxies & domains. Tap to configure.");
       }
     }
-    if (mBlockInAppBrowsersPreference != null) {
-      boolean smartInject = SelfControlManager.isSmartWebViewEnforcementEnabled(context);
-      boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(context);
-      Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(context);
-      String injectStr =
-          smartInject ? "Filter In-App Browsers: ✅ ON" : "Filter In-App Browsers: Off";
-      String strictStr;
-      if (!blockInApp) {
-        strictStr = "Close Mini-Browsers: Off";
-      } else if (targeted.isEmpty()) {
-        strictStr = "Close Mini-Browsers: All Apps";
-      } else {
-        strictStr = "Close Mini-Browsers: " + targeted.size() + " App(s)";
-      }
-      mBlockInAppBrowsersPreference.setSummary(
-          injectStr + " | " + strictStr + " (Tap to configure)");
-    }
     if (mLockDefaultAppsPreference != null) {
       boolean locked = SelfControlManager.isLockDefaultBrowserEnabled(context);
       boolean unmanagedBlocked = SelfControlManager.isBlockUnmanagedBrowsersEnabled(context);
@@ -1049,15 +1259,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           blockedUrls.isEmpty()
               ? getString(R.string.self_control_browser_blocklist_empty)
               : TextUtils.join(", ", blockedUrls));
-    }
-    if (mBrowserExtensionsPreference != null) {
-      List<String> customExts = SelfControlManager.getCustomBrowserExtensions(context);
-      boolean plucky = SelfControlManager.isEdgePluckyEnforced(context);
-      int count = customExts.size() + (plucky ? 1 : 0);
-      mBrowserExtensionsPreference.setSummary(
-          count == 0
-              ? "None configured (Tap to select uBlock, Plucky, Blocksi, AdGuard, BlockSite)"
-              : (count + " extension(s) enforced in Edge (Tap to edit)"));
     }
 
     // Private DNS
@@ -1113,13 +1314,38 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mBlockedKeywordsPreference != null) {
       List<String> kws = SelfControlManager.getBlockedKeywords(context);
-      List<String> urls = SelfControlManager.getBrowserUrlBlocklist(context);
+      SelfControlManager.UrlBlocklistQuotaInfo quota =
+          SelfControlManager.getUrlBlocklistQuotaInfo(context);
       String urlStr =
-          urls.isEmpty() ? "Websites: 0 blocked" : ("Websites: " + urls.size() + " blocked");
+          quota.customCount == 0
+              ? "Websites: 0"
+              : ("Websites: " + quota.customCount);
       String kwStr =
-          kws.isEmpty() ? "Keywords: 0 blocked" : ("Keywords: " + kws.size() + " blocked");
+          kws.isEmpty() ? "Keywords: 0" : ("Keywords: " + kws.size());
       mBlockedKeywordsPreference.setSummary(
-          urlStr + " • " + kwStr + " (Tap to add or edit)");
+          urlStr
+              + " • "
+              + kwStr
+              + " • "
+              + quota.customPrioritySlotsLeft
+              + " Chromium URL slots left");
+    }
+    if (mAppShieldPreference != null) {
+      int mode = SelfControlManager.getAppShieldMode(context);
+      String modeName =
+          mode == SelfControlManager.APP_SHIELD_MODE_STRICT
+              ? "Strict (Scan Every App)"
+              : "Smart Balanced (Recommended)";
+      boolean smartWeb = SelfControlManager.isSmartWebViewEnforcementEnabled(context);
+      boolean blockAllWeb = SelfControlManager.isBlockInAppBrowsersEnabled(context);
+      Set<String> targetedWeb = SelfControlManager.getBlockedInAppWebViewPackages(context);
+      String wvStatus =
+          blockAllWeb
+              ? "Mini-Browsers: Force-Closed Everywhere"
+              : (!targetedWeb.isEmpty()
+                  ? "Mini-Browsers: Closed in " + targetedWeb.size() + " app(s)"
+                  : (smartWeb ? "Mini-Browsers: Scanned & Filtered" : "Mini-Browsers: Off"));
+      mAppShieldPreference.setSummary(modeName + " • " + wvStatus);
     }
     if (mKeywordExemptAppsPreference != null) {
       Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(context);
@@ -1146,24 +1372,33 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + " app(s) protected in Guardian Mode — Tap to configure per-app protections or add apps");
       }
     }
-    if (mBlockedEventsLogPreference != null) {
-      List<SelfControlManager.BlockedEvent> logs =
-          SelfControlManager.getBlockedEventsLog(context);
-      int toastMode = SelfControlManager.getScreenBlockToastMode(context);
-      String modeStr = "Standard";
-      if (toastMode == SelfControlManager.TOAST_MODE_CUSTOM) modeStr = "Custom";
-      else if (toastMode == SelfControlManager.TOAST_MODE_DIAGNOSTIC) modeStr = "Diagnostic Masked";
-      else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) modeStr = "Discreet";
-      else if (toastMode == SelfControlManager.TOAST_MODE_SILENT) modeStr = "Silent";
-      mBlockedEventsLogPreference.setSummary(
-          "Feedback: " + modeStr + " | " + logs.size() + " events logged. Tap to view or configure.");
-    }
     if (mBlockedSettingsSectionsPreference != null) {
       List<String> secs = SelfControlManager.getBlockedSettingsSections(context);
       mBlockedSettingsSectionsPreference.setSummary(
           secs.isEmpty()
               ? getString(R.string.self_control_settings_sections_empty)
               : "Locked in Settings: " + TextUtils.join(", ", secs));
+    }
+    if (mCustomElementBlockerPreference != null) {
+      List<CustomElementRule> rules = SelfControlManager.getCustomElementRules(context);
+      long nowMs = System.currentTimeMillis();
+      int activeCount = 0;
+      for (CustomElementRule r : rules) {
+        if (r.isEffectiveNow(nowMs)) {
+          activeCount++;
+        }
+      }
+      boolean hasCapture = !TextUtils.isEmpty(SelfControlManager.getLastCapturedElementJson(context));
+      if (hasCapture) {
+        mCustomElementBlockerPreference.setSummary(
+            "📌 Captured target ready to review • " + activeCount + " rule(s) active");
+      } else if (activeCount == 0) {
+        mCustomElementBlockerPreference.setSummary(
+            "No custom UI targets locked — Capture taps, import XML/JSON, or use presets");
+      } else {
+        mCustomElementBlockerPreference.setSummary(
+            activeCount + " protected UI target(s) active across apps & Settings");
+      }
     }
 
     // Restrictions
@@ -1186,7 +1421,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mDisallowSetTimePreference.setChecked(
         restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DATE_TIME, false));
     mDisallowSafeBootPreference.setChecked(
-        restrictions.getBoolean(UserManager.DISALLOW_SAFE_BOOT, false));
+        restrictions.getBoolean(UserManager.DISALLOW_SAFE_BOOT, false)
+            || SelfControlManager.isAccessibilitySafeModeGuardEnabled(context));
     mDisallowUnknownSourcesPreference.setChecked(
         restrictions.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false));
     if (mDisallowAppsControlPreference != null) {
@@ -1200,6 +1436,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (mDisallowConfigTetheringPreference != null) {
       mDisallowConfigTetheringPreference.setChecked(
           restrictions.getBoolean(UserManager.DISALLOW_CONFIG_TETHERING, false));
+    }
+    if (mDisallowConfigDefaultAppsPreference != null) {
+      mDisallowConfigDefaultAppsPreference.setChecked(
+          restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DEFAULT_APPS, false));
+    }
+    if (mDisallowAddUserPreference != null) {
+      mDisallowAddUserPreference.setChecked(
+          restrictions.getBoolean(UserManager.DISALLOW_ADD_USER, false));
+    }
+    if (mDisallowUserSwitchPreference != null) {
+      mDisallowUserSwitchPreference.setChecked(
+          restrictions.getBoolean(UserManager.DISALLOW_USER_SWITCH, false));
+    }
+    if (mDisallowAddManagedProfilePreference != null) {
+      mDisallowAddManagedProfilePreference.setChecked(
+          restrictions.getBoolean("no_add_managed_profile", false));
+    }
+    if (mDisallowAddPrivateProfilePreference != null) {
+      mDisallowAddPrivateProfilePreference.setChecked(
+          restrictions.getBoolean("no_add_private_profile", false));
     }
 
     SelfControlManager.triggerAutoBackupSync(context);
@@ -1297,8 +1553,68 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
-  private void showPendingChangeDialog(PendingChange change) {
-    Activity activity = getActivity();
+  static void updatePendingBannerPreference(Context context, Preference bannerPref) {
+    if (context == null || bannerPref == null) {
+      return;
+    }
+    List<PendingChange> pending = SelfControlManager.getPendingChanges(context);
+    if (pending.isEmpty()) {
+      bannerPref.setVisible(false);
+      return;
+    }
+    long now = System.currentTimeMillis();
+    PendingChange next = pending.get(0);
+    for (PendingChange c : pending) {
+      if (c.readyAtMillis < next.readyAtMillis) {
+        next = c;
+      }
+    }
+    String status =
+        next.isReady(now)
+            ? "Ready to apply now!"
+            : ("Ready in " + SelfControlManager.formatDuration(next.getRemainingMillis(now)));
+    bannerPref.setTitle("⏳ " + pending.size() + " Pending Policy Change(s)");
+    bannerPref.setSummary("Earliest: " + next.displayTitle + " (" + status + ") — Tap to manage");
+    bannerPref.setVisible(true);
+  }
+
+  static void showPendingChangesListDialog(Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<PendingChange> pending = SelfControlManager.getPendingChanges(activity);
+    if (pending.isEmpty()) {
+      Toast.makeText(activity, R.string.self_control_no_pending_title, Toast.LENGTH_SHORT).show();
+      if (onChanged != null) onChanged.run();
+      return;
+    }
+    long now = System.currentTimeMillis();
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    for (PendingChange c : pending) {
+      String state =
+          c.isReady(now)
+              ? "✅ READY TO APPLY"
+              : ("⏳ Wait " + SelfControlManager.formatDuration(c.getRemainingMillis(now)));
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              c.displayTitle,
+              state + " — Tap to manage or cancel",
+              false,
+              () -> showPendingChangeActionDialog(activity, c, onChanged)));
+    }
+    SelfControlDialogUi.showSearchableActionListDialog(
+        activity,
+        activity.getString(R.string.self_control_pending_category),
+        "Queued relaxations wait out their cooldown delay before activating. Tap any item to inspect or cancel:",
+        false,
+        items,
+        activity.getString(android.R.string.cancel),
+        null,
+        null);
+  }
+
+  static void showPendingChangeActionDialog(
+      Activity activity, PendingChange change, Runnable onChanged) {
     if (activity == null || activity.isFinishing()) {
       return;
     }
@@ -1330,7 +1646,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             if (SelfControlManager.applyPendingChange(activity, change, false)) {
               Toast.makeText(
                       activity,
-                      getString(R.string.self_control_applied_toast, change.displayTitle),
+                      activity.getString(R.string.self_control_applied_toast, change.displayTitle),
                       Toast.LENGTH_SHORT)
                   .show();
             } else {
@@ -1338,7 +1654,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       activity, R.string.self_control_apply_failed_toast, Toast.LENGTH_SHORT)
                   .show();
             }
-            refreshAllUi();
+            if (onChanged != null) onChanged.run();
           });
     } else {
       String remaining = SelfControlManager.formatDuration(change.getRemainingMillis(now));
@@ -1354,11 +1670,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + (leaseMin > 0 ? (leaseMin + " minutes") : "Permanent / Unlimited");
       }
       builder.setMessage(
-          getString(R.string.self_control_dialog_waiting_message, remaining) + leaseInfo);
+          activity.getString(R.string.self_control_dialog_waiting_message, remaining) + leaseInfo);
       if (SelfControlManager.hasPartnerPasscode(activity)) {
         builder.setPositiveButton(
             R.string.self_control_passcode_override_button,
-            (dialog, which) -> promptPartnerPasscodeToApply(change));
+            (dialog, which) -> promptPartnerPasscodeDialog(activity, change, onChanged));
       }
     }
 
@@ -1370,14 +1686,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               Toast.makeText(
                       activity, R.string.self_control_request_cancelled_toast, Toast.LENGTH_SHORT)
                   .show();
-              refreshAllUi();
+              if (onChanged != null) onChanged.run();
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
   }
 
-  private void promptPartnerPasscodeToApply(PendingChange change) {
-    Activity activity = getActivity();
+  private static void promptPartnerPasscodeDialog(
+      Activity activity, PendingChange change, Runnable onChanged) {
     final EditText input = new EditText(activity);
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
     input.setHint("Enter Partner Passcode");
@@ -1393,17 +1709,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 if (SelfControlManager.applyPendingChange(activity, change, true)) {
                   Toast.makeText(
                           activity,
-                          getString(R.string.self_control_applied_toast, change.displayTitle),
+                          activity.getString(
+                              R.string.self_control_applied_toast, change.displayTitle),
                           Toast.LENGTH_SHORT)
                       .show();
                 }
-                refreshAllUi();
+                if (onChanged != null) onChanged.run();
               } else {
                 Toast.makeText(activity, "Invalid Partner Passcode", Toast.LENGTH_SHORT).show();
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private void showPendingChangeDialog(PendingChange change) {
+    showPendingChangeActionDialog(getActivity(), change, this::refreshAllUi);
   }
 
   private void confirmAndQueuePendingChange(
@@ -1464,24 +1785,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    String[] modes = {
+    String[] titles = {
       getString(R.string.self_control_install_mode_off),
       getString(R.string.self_control_install_mode_smart),
       getString(R.string.self_control_install_mode_hard)
     };
+    String[] subtitles = {
+      "Allows all app installations from Play Store and other stores.",
+      "Requires explicit admin approval for newly installed apps — existing apps keep working.",
+      "Blocks all new Play Store installs and sideloads completely."
+    };
     int currentMode = SelfControlManager.getInstallMode(activity);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_install_mode_title)
-        .setSingleChoiceItems(
-            modes,
-            currentMode,
-            (dialog, which) -> {
-              dialog.dismiss();
-              requestSetInstallMode(which);
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        getString(R.string.self_control_install_mode_title),
+        "Control how new apps can be installed onto this device:",
+        titles,
+        subtitles,
+        currentMode,
+        null,
+        null,
+        this::requestSetInstallMode);
   }
 
   private void requestSetInstallMode(int newMode) {
@@ -1496,7 +1821,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     boolean isTightening = newMode > currentMode;
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMinutes = SelfControlManager.getDelayMinutes(context);
+    int delayMinutes =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE, "");
 
     if ((isTightening && instantAllowed) || delayMinutes == 0) {
       SelfControlManager.setInstallModeDirect(context, newMode);
@@ -1506,20 +1833,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   R.string.self_control_install_mode_updated_toast, getInstallModeSummary(newMode)),
               Toast.LENGTH_SHORT)
           .show();
+      refreshAllUi();
     } else {
       String title =
           getString(
               R.string.self_control_pending_install_mode_title, getInstallModeSummary(newMode));
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE,
+      confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE,
           "",
           String.valueOf(newMode),
           title);
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
-    refreshAllUi();
   }
 
 
@@ -1555,33 +1879,33 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     int currentMode = SearchEngineCatalog.getSearchEngineMode(activity);
-    String[] modes =
-        new String[] {
-          "🌐 Unrestricted (All search engines accessible)",
-          "🛡️ Block Alternative Engines (Blocks 720+ obscure/proxy search engines; major engines allowed)",
-          "🔒 Strict Allowlist (Only selected search engines allowed; all others blocked)"
-        };
+    String[] titles = {
+      "🌐 Unrestricted",
+      "🛡️ Block Alternative Engines",
+      "🔒 Strict Allowlist (Recommended)"
+    };
+    String[] subtitles = {
+      "All web search engines remain accessible.",
+      "Blocks 720+ alternative & proxy search engines; major engines (Google, Bing, DDG, etc.) remain allowed with SafeSearch.",
+      "Locks search to ONLY the approved engines you choose below; blocks all other 720+ search engines in Chromium & WebViews."
+    };
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_search_engine_title)
-        .setSingleChoiceItems(
-            modes,
-            currentMode,
-            (dialog, which) -> {
-              dialog.dismiss();
-              if (which != currentMode) {
-                handleSearchEngineModeChange(which);
-              } else if (which == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
-                showAllowedSearchEnginesPicker();
-              }
-            })
-        .setNeutralButton(
-            "Select Allowed Engines",
-            (dialog, which) -> {
-              showAllowedSearchEnginesPicker();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        getString(R.string.self_control_search_engine_title),
+        "Choose how strictly web search engines are controlled across browsers and mini-browsers:",
+        titles,
+        subtitles,
+        currentMode,
+        "Select Allowed Engines…",
+        this::showAllowedSearchEnginesPicker,
+        which -> {
+          if (which != currentMode) {
+            handleSearchEngineModeChange(which);
+          } else if (which == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
+            showAllowedSearchEnginesPicker();
+          }
+        });
   }
 
   private void handleSearchEngineModeChange(int newMode) {
@@ -1624,36 +1948,32 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     SearchEngineCatalog.MajorEngine[] engines = SearchEngineCatalog.MAJOR_ENGINES;
-    String[] names = new String[engines.length];
-    boolean[] checked = new boolean[engines.length];
     Set<String> currentlyAllowed = SearchEngineCatalog.getAllowedMajorEngineIds(activity);
-
-    for (int i = 0; i < engines.length; i++) {
-      names[i] = engines[i].displayName + " (" + engines[i].domains[0] + ")";
-      checked[i] = currentlyAllowed.contains(engines[i].id);
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (SearchEngineCatalog.MajorEngine engine : engines) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              engine.displayName, engine.domains[0], currentlyAllowed.contains(engine.id)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Approved Search Engines")
-        .setMultiChoiceItems(
-            names,
-            checked,
-            (dialog, which, isChecked) -> {
-              checked[which] = isChecked;
-            })
-        .setPositiveButton(
-            "Save",
-            (dialog, which) -> {
-              Set<String> newAllowed = new HashSet<>();
-              for (int i = 0; i < engines.length; i++) {
-                if (checked[i]) {
-                  newAllowed.add(engines[i].id);
-                }
-              }
-              handleAllowedSearchEnginesChange(newAllowed);
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "Approved Search Engines",
+        "Check which major search engines remain allowed when Strict Allowlist is active:",
+        false,
+        entries,
+        "Save",
+        null,
+        null,
+        checkedStates -> {
+          Set<String> newAllowed = new HashSet<>();
+          for (int i = 0; i < engines.length; i++) {
+            if (checkedStates[i]) {
+              newAllowed.add(engines[i].id);
+            }
+          }
+          handleAllowedSearchEnginesChange(newAllowed);
+        });
   }
 
   private void handleAllowedSearchEnginesChange(Set<String> newAllowed) {
@@ -1709,56 +2029,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String subtitle,
       boolean initialChecked,
       android.widget.CompoundButton.OnCheckedChangeListener listener) {
-    float density = activity.getResources().getDisplayMetrics().density;
-    LinearLayout row = new LinearLayout(activity);
-    row.setOrientation(LinearLayout.HORIZONTAL);
-    row.setGravity(Gravity.CENTER_VERTICAL);
-    int padH = (int) (14 * density);
-    int padV = (int) (10 * density);
-    row.setPadding(padH, padV, padH, padV);
-    row.setBackgroundColor(0xFFF5F8FA);
-    LinearLayout.LayoutParams rowParams =
-        new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    rowParams.bottomMargin = (int) (8 * density);
-    row.setLayoutParams(rowParams);
-
-    LinearLayout textCol = new LinearLayout(activity);
-    textCol.setOrientation(LinearLayout.VERTICAL);
-    LinearLayout.LayoutParams textColParams =
-        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-    textColParams.rightMargin = (int) (10 * density);
-    textCol.setLayoutParams(textColParams);
-
-    TextView titleView = new TextView(activity);
-    titleView.setText(title);
-    titleView.setTextSize(15f);
-    titleView.setTextColor(0xFF1A237E);
-    titleView.setTypeface(null, android.graphics.Typeface.BOLD);
-    textCol.addView(titleView);
-
-    if (!TextUtils.isEmpty(subtitle)) {
-      TextView subView = new TextView(activity);
-      subView.setText(subtitle);
-      subView.setTextSize(12.5f);
-      subView.setTextColor(0xFF455A64);
-      textCol.addView(subView);
-    }
-
-    final android.widget.Switch sw = new android.widget.Switch(activity);
-    sw.setChecked(initialChecked);
-    sw.setTextOn("ON");
-    sw.setTextOff("OFF");
-    sw.setShowText(false);
-    if (listener != null) {
-      sw.setOnCheckedChangeListener(listener);
-    }
-    row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
-
-    row.addView(textCol);
-    row.addView(sw);
-    row.setTag(sw);
-    return row;
+    return SelfControlDialogUi.createSwitchCard(
+        activity,
+        title,
+        subtitle,
+        initialChecked,
+        (sw, isChecked) -> {
+          if (listener != null) {
+            listener.onCheckedChanged(sw, isChecked);
+          }
+        });
   }
 
   private void showAppsControlVsGuardianInfoDialog() {
@@ -1785,55 +2065,43 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    float density = activity.getResources().getDisplayMetrics().density;
-    int pad = (int) (16 * density);
-
-    ScrollView scroll = new ScrollView(activity);
-    LinearLayout container = new LinearLayout(activity);
-    container.setOrientation(LinearLayout.VERTICAL);
-    container.setPadding(pad, pad / 2, pad, 0);
-    scroll.addView(container);
-
-    TextView infoText = new TextView(activity);
-    infoText.setText(
-        "Enter domains or URL paths to block (one per line or comma-separated):\n"
-            + "• Root domains: example.com (blocks subdomains too)\n"
-            + "• Specific paths: reddit.com/r/shorts\n"
-            + "• Audit Logging: Blocked visits are automatically recorded in CoreDPC's Blocked Events Audit Log.");
-    infoText.setTextSize(13f);
-    infoText.setTextColor(0xFF37474F);
-    container.addView(infoText);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "🌐 How Website Blocking Enforces Everywhere",
+            "• Chromium Engine Lock: Chrome, Edge, Samsung Internet & Brave block listed URLs at the network engine level.\n"
+                + "• Screen & Mini-Browser Shield: Accessibility Guard also blocks those full domains across embedded mini-browsers & non-Chromium browsers.\n"
+                + "• Toggle below to also match distinctive 5+ letter brand stems (e.g. 'reddit' from reddit.com, while ignoring short generic stems like 'box' or 'red')."));
 
     final boolean[] asKeywordsState = {
       SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity)
     };
-    LinearLayout kwSwitchRow =
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "Also Block Domain Names as On-Screen Keywords",
-            "When ON: adding 'reddit.com' also blocks the word 'reddit' on screen across apps.\nWhen OFF: only blocks when visited as a URL/domain in browsers & apps.",
+            "Also Block 5+ Letter Brand Stems on Screen",
+            "ON: Distinct 5+ letter stems (e.g. 'reddit', 'onlyfans') trigger everywhere on screen.\nOFF: Blocks URLs/domains & mini-browsers cleanly without keyword hits.",
             asKeywordsState[0],
-            (btn, isChecked) -> asKeywordsState[0] = isChecked);
-    LinearLayout.LayoutParams kwParams =
-        (LinearLayout.LayoutParams) kwSwitchRow.getLayoutParams();
-    kwParams.topMargin = (int) (10 * density);
-    container.addView(kwSwitchRow);
+            (btn, isChecked) -> asKeywordsState[0] = isChecked));
 
-    final EditText input = new EditText(activity);
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity,
+            "e.g. reddit.com/r/shorts, twitter.com, *.badsite.com",
+            SelfControlManager.getBrowserUrlBlocklistRaw(activity));
     input.setMinLines(4);
-    input.setHint("e.g. reddit.com/r/shorts, twitter.com, *.badsite.com");
-    input.setText(SelfControlManager.getBrowserUrlBlocklistRaw(activity));
-    container.addView(input);
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_browser_blocklist_title)
-        .setView(scroll)
+        .setView(sc.scrollView)
         .setPositiveButton(
             "Save & Apply",
             (dialog, which) -> {
               boolean prevKw = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity);
               if (asKeywordsState[0] != prevKw) {
-                SelfControlManager.setUrlBlocklistAsKeywordsDirect(activity, asKeywordsState[0]);
+                requestUpdateUrlBlocklistAsKeywords(asKeywordsState[0]);
               }
               requestUpdateUrlBlocklist(input.getText().toString());
             })
@@ -1909,7 +2177,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + "• Disable Incognito / InPrivate & Lock Browsing History\n"
                 + "• Google SafeSearch & Strict YouTube Restrictions\n"
                 + "• Chromium DNS-over-HTTPS (DoH)\n"
-                + "• Enterprise Extension Enforcement (Plucky Lite & custom extensions)\n\n"
+                + "• Enterprise Extension Enforcement (uBlock Origin & custom extensions)\n\n"
                 + "2. Google Chrome (com.android.chrome, Beta, Dev, Canary)\n"
                 + "• Full Enterprise URLBlocklist, SafeSearch, Incognito Lock, DoH\n"
                 + "• Note: Chrome for Android does not support browser extensions\n\n"
@@ -2107,10 +2375,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     divParams.bottomMargin = (int) (10 * density);
     root.addView(divider, divParams);
 
-    android.widget.Button portalBtn = new android.widget.Button(activity);
-    portalBtn.setText("✈️ Public Wi-Fi / Captive Portal Sign-in Assist…");
-    portalBtn.setAllCaps(false);
-    root.addView(portalBtn);
+    final AlertDialog[] dnsDlgRef = new AlertDialog[1];
+    root.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "✈️ Public Wi-Fi / Captive Portal Sign-in Assist…",
+            "Learn how DNS filters interact with hotel & airport sign-in portals.",
+            false,
+            () -> {
+              if (dnsDlgRef[0] != null) dnsDlgRef[0].dismiss();
+              showCaptivePortalAssistInfoDialog();
+            }));
 
     final AlertDialog dialog =
         new AlertDialog.Builder(activity)
@@ -2156,12 +2431,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 })
             .setNegativeButton(android.R.string.cancel, null)
             .create();
-
-    portalBtn.setOnClickListener(
-        v -> {
-          dialog.dismiss();
-          showCaptivePortalAssistInfoDialog();
-        });
+    dnsDlgRef[0] = dialog;
 
     dialog.show();
   }
@@ -2245,112 +2515,228 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     String[] curatedNames = {
-      "uBlock Origin (Ultra-Fast Content & Script Blocker)",
-      "Plucky Lite (Strict Content & Image Accountability)",
-      "Blocksi AI Web Filter (Real-Time AI Web & YouTube Filter)",
-      "AdGuard AdBlocker (Ad & Sensitive Content Filter)",
-      "BlockSite (Website & Keyword Blocker)"
+      "uBlock Origin (Recommended)",
+      "AdGuard AdBlocker",
+      "BlockSite",
+      "Blocksi AI Web Filter",
+      "Plucky Lite (Legacy)"
+    };
+    String[] curatedSubs = {
+      "Ultra-fast ad, script & cosmetic distraction blocker (Replaces Plucky as #1 choice)",
+      "Ad & sensitive content filter",
+      "Website & keyword blocker",
+      "Real-time AI web & YouTube filter",
+      "Strict image/multimedia accountability filter (Optional)"
     };
 
     String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(activity);
+    boolean ublockActive = currentRaw.contains(EXT_ID_UBLOCK);
+    boolean adguardActive = currentRaw.contains(EXT_ID_ADGUARD);
+    boolean blocksiteActive = currentRaw.contains(EXT_ID_BLOCKSITE);
+    boolean blocksiActive = currentRaw.contains(EXT_ID_BLOCKSI);
     boolean pluckyActive =
         SelfControlManager.isEdgePluckyEnforced(activity)
             || currentRaw.contains(EXT_ID_PLUCKY)
             || currentRaw.contains("mbiehjpcjnckjbpegnahbjgeddpmeigj");
-    boolean ublockActive = currentRaw.contains(EXT_ID_UBLOCK);
-    boolean blocksiActive = currentRaw.contains(EXT_ID_BLOCKSI);
-    boolean adguardActive = currentRaw.contains(EXT_ID_ADGUARD);
-    boolean blocksiteActive = currentRaw.contains(EXT_ID_BLOCKSITE);
 
-    boolean[] checked = {
+    boolean[] initialChecked = {
       ublockActive,
-      pluckyActive,
-      blocksiActive,
       adguardActive,
-      blocksiteActive
+      blocksiteActive,
+      blocksiActive,
+      pluckyActive
     };
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (int i = 0; i < curatedNames.length; i++) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              curatedNames[i], curatedSubs[i], initialChecked[i]));
+    }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_browser_extensions_title)
-        .setMultiChoiceItems(
-            curatedNames,
-            checked,
-            (dialog, which, isChecked) -> checked[which] = isChecked)
-        .setPositiveButton(
-            "Save & Apply",
-            (dialog, which) -> {
-              List<String> newExts = new ArrayList<>();
-              for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
-                if (!line.contains(EXT_ID_UBLOCK)
-                    && !line.contains(EXT_ID_PLUCKY)
-                    && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
-                    && !line.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")
-                    && !line.contains(EXT_ID_BLOCKSI)
-                    && !line.contains(EXT_ID_ADGUARD)
-                    && !line.contains(EXT_ID_BLOCKSITE)) {
-                  newExts.add(line);
-                }
-              }
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        getString(R.string.self_control_browser_extensions_title),
+        "Force-install curated accountability extensions into Microsoft Edge (uBlock Origin recommended first):",
+        false,
+        entries,
+        "Save & Apply",
+        "➕ Custom Extensions…",
+        this::showCustomExtensionsManagerDialog,
+        checked -> {
+          List<String> newExts = new ArrayList<>();
+          for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
+            if (!line.contains(EXT_ID_UBLOCK)
+                && !line.contains(EXT_ID_PLUCKY)
+                && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
+                && !line.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")
+                && !line.contains(EXT_ID_BLOCKSI)
+                && !line.contains(EXT_ID_ADGUARD)
+                && !line.contains(EXT_ID_BLOCKSITE)) {
+              newExts.add(line);
+            }
+          }
 
-              if (checked[0]) {
-                newExts.add(EXT_ID_UBLOCK + ";" + EXT_STORE_URL_EDGE);
-              }
-              if (checked[1]) {
-                newExts.add(EXT_ID_PLUCKY + ";" + EXT_STORE_URL_EDGE);
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getEdgePluckyKey(), true);
-              } else {
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getEdgePluckyKey(), false);
-              }
-              if (checked[2]) {
-                newExts.add(EXT_ID_BLOCKSI + ";" + EXT_STORE_URL_CHROME);
-              }
-              if (checked[3]) {
-                newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
-              }
-              if (checked[4]) {
-                newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_EDGE);
-              }
+          if (checked[0]) {
+            newExts.add(EXT_ID_UBLOCK + ";" + EXT_STORE_URL_EDGE);
+          }
+          if (checked[1]) {
+            newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
+          }
+          if (checked[2]) {
+            newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_EDGE);
+          }
+          if (checked[3]) {
+            newExts.add(EXT_ID_BLOCKSI + ";" + EXT_STORE_URL_CHROME);
+          }
+          boolean wasPlucky = SelfControlManager.isEdgePluckyEnforced(activity);
+          if (checked[4]) {
+            newExts.add(EXT_ID_PLUCKY + ";" + EXT_STORE_URL_EDGE);
+            if (!wasPlucky) {
+              SelfControlManager.setBrowserPolicyBooleanDirect(
+                  activity, SelfControlManager.getEdgePluckyKey(), true);
+            }
+          } else if (wasPlucky) {
+            handleBrowserPolicyToggle(
+                SelfControlManager.getEdgePluckyKey(),
+                "Force Plucky Lite Extension (Edge)",
+                false);
+          }
 
-              String newRaw = TextUtils.join("\n", newExts);
-              requestUpdateCustomExtensions(newRaw);
-            })
-        .setNeutralButton("Custom Raw List…", (dialog, which) -> showCustomExtensionsRawPrompt())
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+          String newRaw = TextUtils.join("\n", newExts);
+          requestUpdateCustomExtensions(newRaw);
+        });
   }
 
-  private void showCustomExtensionsRawPrompt() {
+  private void showCustomExtensionsManagerDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    final EditText input = new EditText(activity);
-    input.setMinLines(3);
-    input.setHint("<Extension_ID>;https://edge.microsoft.com/extensionwebstorebase/v1/crx");
-    input.setText(SelfControlManager.getCustomBrowserExtensionsRaw(activity));
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Custom Forced Extensions (Per-Row Manager)",
+            "Add each extension individually using its 32-character Store ID and Update URL so you never have to format multi-line text manually."));
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Custom Forced Edge Extensions")
-        .setMessage(
-            "Enter extension IDs to silently install into Microsoft Edge (one per line):\nFormat: <Extension_ID>;<Update_URL>")
-        .setView(input)
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> requestUpdateCustomExtensions(input.getText().toString()))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+    List<String> currentList = SelfControlManager.getCustomBrowserExtensions(activity);
+    if (currentList.isEmpty()) {
+      sc.body.addView(
+          SelfControlDialogUi.createWarnBanner(
+              activity,
+              "No Custom Extensions Added",
+              "Enter an Extension ID below and tap '+ Add Extension' to enforce it inside Microsoft Edge."));
+    } else {
+      for (String entry : currentList) {
+        String[] parts = entry.split(";", 2);
+        String extId = parts[0].trim();
+        String storeUrl = parts.length > 1 ? parts[1].trim() : EXT_STORE_URL_EDGE;
+        String storeName =
+            storeUrl.contains("clients2.google.com") ? "Chrome Web Store" : "Microsoft Edge Store";
+        sc.body.addView(
+            SelfControlDialogUi.createActionCard(
+                activity,
+                "🧩 " + extId,
+                "Source: " + storeName + " (" + storeUrl + ") — Tap to remove",
+                false,
+                () -> {
+                  List<String> updated = new ArrayList<>(currentList);
+                  updated.remove(entry);
+                  if (dlgRef[0] != null) dlgRef[0].dismiss();
+                  requestUpdateCustomExtensions(TextUtils.join("\n", updated));
+                  if (SelfControlManager.getDelayMinutes(activity) == 0) {
+                    showCustomExtensionsManagerDialog();
+                  }
+                }));
+      }
+    }
+
+    final EditText idInput =
+        SelfControlDialogUi.createStyledInput(
+            activity, "Extension ID (e.g. odfafepnkmbhccpbejgmiehpchacaeak)", "");
+    idInput.setSingleLine(true);
+    sc.body.addView(idInput);
+
+    final EditText urlInput =
+        SelfControlDialogUi.createStyledInput(activity, "Store Update URL", EXT_STORE_URL_EDGE);
+    urlInput.setSingleLine(true);
+    sc.body.addView(urlInput);
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "➕ Add Extension to Edge Force-List",
+            "Appends this Extension ID + Store URL immediately and pushes policy to Edge.",
+            false,
+            () -> {
+              String extId = idInput.getText().toString().trim();
+              String updateUrl = urlInput.getText().toString().trim();
+              if (extId.contains(";") && updateUrl.equals(EXT_STORE_URL_EDGE)) {
+                String[] sp = extId.split(";", 2);
+                extId = sp[0].trim();
+                updateUrl = sp[1].trim();
+              }
+              if (extId.isEmpty() || extId.contains(" ")) {
+                Toast.makeText(
+                        activity,
+                        "Enter a valid Extension ID without spaces",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                return;
+              }
+              if (updateUrl.isEmpty()) {
+                updateUrl = EXT_STORE_URL_EDGE;
+              }
+              String line = extId + ";" + updateUrl;
+              List<String> updated = new ArrayList<>(currentList);
+              if (!updated.contains(line)) {
+                updated.add(line);
+              }
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              requestUpdateCustomExtensions(TextUtils.join("\n", updated));
+              showCustomExtensionsManagerDialog();
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "Quick-Fill Store URL: Edge vs Chrome Store",
+            "Tap to toggle Update URL between Microsoft Edge Add-ons and Chrome Web Store.",
+            false,
+            () -> {
+              String cur = urlInput.getText().toString().trim();
+              boolean isChrome = cur.contains("clients2.google.com");
+              urlInput.setText(isChrome ? EXT_STORE_URL_EDGE : EXT_STORE_URL_CHROME);
+              Toast.makeText(
+                      activity,
+                      isChrome ? "Set to Microsoft Edge Store URL" : "Set to Chrome Web Store URL",
+                      Toast.LENGTH_SHORT)
+                  .show();
+            }));
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🧩 Custom Forced Edge Extensions")
+            .setView(sc.scrollView)
+            .setPositiveButton("Done", (d, w) -> showBrowserExtensionsDialog())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void requestUpdateCustomExtensions(String newRaw) {
     Context context = getActivity();
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    if (context == null) {
+      return;
+    }
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS, "");
     String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(context);
-    boolean isRemoving =
-        !TextUtils.isEmpty(currentRaw) && (newRaw == null || newRaw.length() < currentRaw.length());
+    boolean isLoosening = SelfControlManager.areExtensionListsLoosened(currentRaw, newRaw);
 
-    if (delayMin == 0 || !isRemoving) {
+    if (delayMin == 0 || !isLoosening) {
       SelfControlManager.setCustomBrowserExtensionsDirect(context, newRaw);
       Toast.makeText(context, "Edge extensions policy updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
@@ -3044,24 +3430,38 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String launcherLabel =
         launcherPkg != null ? SelfControlManager.getAppLabel(activity, launcherPkg) : "Current Home";
     boolean lockSettings = SelfControlManager.isLockDefaultAppsSettingsEnabled(activity);
+    boolean edgeCompanion = SelfControlManager.isEdgeCompanionProtected(activity);
 
     List<String> installedBrowsers = SelfControlManager.getInstalledBrowsers(activity);
+    boolean edgeInstalled = installedBrowsers.contains("com.microsoft.emmx");
 
-    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "One Browser Strategy (Hides Bypass Browsers)",
+            "Designate one filtered browser (Edge recommended for uBlock Origin) and hide all other browsers so links & Google app redirects cannot slip into Chrome or unmanaged browsers."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🌐 Designated Default Browser: " + browserLabel,
+            "Tap to select which browser handles links (" + currentBrowser + ").",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
             "Lock Default Browser & Handlers",
-            "Forces HTTP/HTTPS links to open in your designated browser and blocks clearing default handlers.",
-            isLocked,
-            newVal -> {
+            "Forces HTTP/HTTPS links into your designated browser and blocks clearing default handlers.",
+            isLocked || exclusiveMode,
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBrowserPolicyToggle(
                   SelfControlManager.getLockDefaultBrowserKey(),
@@ -3069,67 +3469,84 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   newVal);
             }));
 
-    android.widget.Button selectBrowserBtn = new android.widget.Button(activity);
-    selectBrowserBtn.setAllCaps(false);
-    selectBrowserBtn.setText("🌐 Designated Browser: " + browserLabel + " (Tap to Change)");
-    selectBrowserBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
-        });
-    root.addView(selectBrowserBtn);
-
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "Exclusive Browser Mode",
-            "Automatically suspends all other web browsers except your designated default browser.",
+            "Exclusive Browser Mode (Hide All Other Browsers)",
+            "Hides all other browsers (Chrome, Samsung Internet, Opera, etc.) from Launcher & Google app link redirects — only "
+                + browserLabel
+                + " remains usable.",
             exclusiveMode,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleExclusiveBrowserModeToggle(newVal);
             }));
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "Auto-Block Unmanaged & Proxy Browsers",
-            "Automatically suspends browsers that ignore Android enterprise URL/SafeSearch policies (e.g. Tor, Opera Mini, DuckDuckGo).",
+            "Auto-Hide Unmanaged & Proxy Browsers",
+            "Hides non-Chromium / proxy browsers that ignore Enterprise URLBlocklist & SafeSearch policies (e.g. Firefox, Tor, DuckDuckGo, Opera Mini).",
             unmanagedBlocked,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBlockUnmanagedBrowsersToggle(newVal);
             }));
 
-    android.widget.Button allowedBrowsersBtn = new android.widget.Button(activity);
-    allowedBrowsersBtn.setAllCaps(false);
-    allowedBrowsersBtn.setText(
-        "🛡️ Allowed Unmanaged Browser Exceptions (" + allowedEx.size() + " whitelisted)…");
-    allowedBrowsersBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showAllowedUnmanagedBrowsersDialog();
-        });
-    root.addView(allowedBrowsersBtn);
+    if (!exclusiveMode) {
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "🛡️ Allowed Unmanaged Browser Exceptions (" + allowedEx.size() + " whitelisted)",
+              "Exempt specific non-Chromium browsers from hiding (only applies when Exclusive Browser Mode is OFF).",
+              false,
+              () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showAllowedUnmanagedBrowsersDialog();
+              }));
+    }
 
-    root.addView(
-        createDialogSwitchRow(
+    int extCount = SelfControlManager.getEffectiveForcedEdgeExtensions(activity).size();
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🧩 Enforced Microsoft Edge Extensions (" + extCount + " active)",
+            "Force-install uBlock Origin & custom extensions inside Edge.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBrowserExtensionsDialog();
+            }));
+
+    if (edgeInstalled || "com.microsoft.emmx".equals(currentBrowser) || extCount > 0) {
+      sc.body.addView(
+          SelfControlDialogUi.createSwitchCard(
+              activity,
+              "🛡️ Protect Edge Clear Data & Uninstall (Guardian Mode)",
+              "Locks Clear Data / Storage / Uninstall on Microsoft Edge so enforced extension filters (uBlock Origin) cannot be wiped.",
+              edgeCompanion,
+              (sw, newVal) ->
+                  handleEdgeCompanionToggle(activity, dlgRef, newVal, null)));
+    }
+
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
             "Lock Home Launcher (" + launcherLabel + ")",
             "Prevents switching to alternative home launchers.",
             lockLauncher,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleLockLauncherToggle(newVal);
             }));
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
             "Lock 'Default Apps' Screen in Android Settings",
             "Blocks opening the Default Apps configuration page inside Android Settings.",
             lockSettings,
-            newVal -> {
+            (sw, newVal) -> {
               SelfControlManager.setLockDefaultAppsSettingsDirect(activity, newVal);
               Toast.makeText(
                       activity,
@@ -3141,12 +3558,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               refreshAllUi();
             }));
 
-    scroll.addView(root);
-
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("Default Browser, Launcher & App Locks")
-            .setView(scroll)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
@@ -3162,7 +3577,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       Toast.makeText(activity, "No web browsers detected", Toast.LENGTH_SHORT).show();
       return;
     }
-    String[] items = new String[installedBrowsers.size()];
+    String[] titles = new String[installedBrowsers.size()];
+    String[] subtitles = new String[installedBrowsers.size()];
     int selectedIndex = 0;
     for (int i = 0; i < installedBrowsers.size(); i++) {
       String pkg = installedBrowsers.get(i);
@@ -3170,41 +3586,43 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if ("com.microsoft.emmx".equals(pkg)) {
         label += " (Supports Extensions)";
       }
-      items[i] = label + "\n" + pkg;
+      titles[i] = label;
+      subtitles[i] = pkg;
       if (pkg.equals(currentPkg)) {
         selectedIndex = i;
       }
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Select Default Browser")
-        .setSingleChoiceItems(
-            items,
-            selectedIndex,
-            (dialog, which) -> {
-              dialog.dismiss();
-              String chosenPkg = installedBrowsers.get(which);
-              boolean isLocked = SelfControlManager.isLockDefaultBrowserEnabled(activity);
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
-              if (isLocked && delayMin > 0 && !chosenPkg.equals(currentPkg)) {
-                String chosenLabel = SelfControlManager.getAppLabel(activity, chosenPkg);
-                confirmAndQueuePendingChange(
-                    SelfControlManager.ACTION_TYPE_SET_DEFAULT_BROWSER_PKG,
-                    chosenPkg,
-                    chosenPkg,
-                    "Switch Default Browser to " + chosenLabel);
-              } else {
-                SelfControlManager.setLockedDefaultBrowserPackageDirect(activity, chosenPkg);
-                Toast.makeText(
-                        activity,
-                        "Default browser set to: " + SelfControlManager.getAppLabel(activity, chosenPkg),
-                        Toast.LENGTH_SHORT)
-                    .show();
-                refreshAllUi();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "Select Default Browser",
+        "Choose which browser handles web links when locked:",
+        titles,
+        subtitles,
+        selectedIndex,
+        null,
+        null,
+        which -> {
+          String chosenPkg = installedBrowsers.get(which);
+          boolean isLocked = SelfControlManager.isLockDefaultBrowserEnabled(activity);
+          int delayMin = SelfControlManager.getDelayMinutes(activity);
+          if (isLocked && delayMin > 0 && !chosenPkg.equals(currentPkg)) {
+            String chosenLabel = SelfControlManager.getAppLabel(activity, chosenPkg);
+            confirmAndQueuePendingChange(
+                SelfControlManager.ACTION_TYPE_SET_DEFAULT_BROWSER_PKG,
+                chosenPkg,
+                chosenPkg,
+                "Switch Default Browser to " + chosenLabel);
+          } else {
+            SelfControlManager.setLockedDefaultBrowserPackageDirect(activity, chosenPkg);
+            Toast.makeText(
+                    activity,
+                    "Default browser set to: " + SelfControlManager.getAppLabel(activity, chosenPkg),
+                    Toast.LENGTH_SHORT)
+                .show();
+            refreshAllUi();
+          }
+        });
   }
 
   private void handleExclusiveBrowserModeToggle(boolean enable) {
@@ -3212,21 +3630,51 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin = SelfControlManager.getDelayMinutes(activity);
-
-    if (enable && (instant || delayMin == 0)) {
-      SelfControlManager.setExclusiveBrowserModeDirect(activity, true);
-      Toast.makeText(activity, "Exclusive Browser Mode activated", Toast.LENGTH_SHORT).show();
-      refreshAllUi();
-    } else if (!enable && delayMin > 0) {
+    if (enable) {
+      String currentBrowser = SelfControlManager.getLockedDefaultBrowserPackage(activity);
+      String browserLabel = SelfControlManager.getAppLabel(activity, currentBrowser);
+      List<String> installedBrowsers = SelfControlManager.getInstalledBrowsers(activity);
+      SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+      sc.body.addView(
+          SelfControlDialogUi.createWarnBanner(
+              activity,
+              "Confirm Designated Browser First",
+              "Exclusive Browser Mode keeps ONLY ONE browser active and HIDES all other browsers (Chrome, Samsung Internet, Opera, etc.) so Google link redirects cannot slip through.\n\n"
+                  + "Currently selected browser: "
+                  + browserLabel
+                  + " ("
+                  + currentBrowser
+                  + ")"));
+      new AlertDialog.Builder(activity)
+          .setTitle("Enable Exclusive Browser Mode")
+          .setView(sc.scrollView)
+          .setPositiveButton(
+              "Activate (" + browserLabel + ")",
+              (d, w) -> {
+                SelfControlManager.setExclusiveBrowserModeDirect(activity, true);
+                Toast.makeText(
+                        activity,
+                        "Exclusive Browser Mode active — all other browsers hidden",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshAllUi();
+              })
+          .setNeutralButton(
+              "Choose Default Browser…",
+              (d, w) -> showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser))
+          .setNegativeButton(android.R.string.cancel, (d, w) -> refreshAllUi())
+          .show();
+    } else if (delayMin > 0) {
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE,
           "",
           "false",
           "Disable Exclusive Browser Mode");
     } else {
-      SelfControlManager.setExclusiveBrowserModeDirect(activity, enable);
+      SelfControlManager.setExclusiveBrowserModeDirect(activity, false);
+      Toast.makeText(activity, "Exclusive Browser Mode off — hidden browsers restored", Toast.LENGTH_SHORT)
+          .show();
       refreshAllUi();
     }
   }
@@ -3265,10 +3713,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String alwaysLabel =
         (currentPkg != null) ? SelfControlManager.getAppLabel(activity, currentPkg) : "Select App";
 
-    String[] options = {
+    String[] titles = {
       "Block All Third-Party VPNs (DISALLOW_CONFIG_VPN)",
       "Enforce Always-On VPN with Lockdown (" + alwaysLabel + ")",
       "Unlocked / Off (Allow standard VPN usage)"
+    };
+    String[] subtitles = {
+      "Prevents any third-party VPN app from bypassing DNS or web filtering.",
+      "Forces all traffic strictly through one approved Always-On VPN client.",
+      "Standard Android VPN behavior — does not restrict VPN slot."
     };
 
     int selectedIndex = 2;
@@ -3278,27 +3731,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       selectedIndex = 1;
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_vpn_guard_title)
-        .setSingleChoiceItems(
-            options,
-            selectedIndex,
-            (dialog, which) -> {
-              dialog.dismiss();
-              if (which == 0) {
-                SelfControlManager.requestSetVpnGuard(
-                    activity, SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL, null);
-                refreshAllUi();
-              } else if (which == 1) {
-                showPickAlwaysOnVpnAppDialog();
-              } else {
-                SelfControlManager.requestSetVpnGuard(
-                    activity, SelfControlManager.VPN_GUARD_MODE_OFF, null);
-                refreshAllUi();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        getString(R.string.self_control_vpn_guard_title),
+        "Protect against DNS-bypassing VPN apps or lock one trusted VPN Always-On:",
+        titles,
+        subtitles,
+        selectedIndex,
+        null,
+        null,
+        which -> {
+          if (which == 0) {
+            SelfControlManager.requestSetVpnGuard(
+                activity, SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL, null);
+            refreshAllUi();
+          } else if (which == 1) {
+            showPickAlwaysOnVpnAppDialog();
+          } else {
+            SelfControlManager.requestSetVpnGuard(
+                activity, SelfControlManager.VPN_GUARD_MODE_OFF, null);
+            refreshAllUi();
+          }
+        });
   }
 
   private void showPickAlwaysOnVpnAppDialog() {
@@ -3325,23 +3779,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     List<String> pkgList = new ArrayList<>(vpnPkgs);
-    String[] items = new String[pkgList.size()];
-    for (int i = 0; i < pkgList.size(); i++) {
-      String p = pkgList.get(i);
-      items[i] = SelfControlManager.getAppLabel(activity, p) + " (" + p + ")";
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    for (String p : pkgList) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              SelfControlManager.getAppLabel(activity, p),
+              p,
+              false,
+              () -> {
+                SelfControlManager.requestSetVpnGuard(
+                    activity, SelfControlManager.VPN_GUARD_MODE_ALWAYS_ON, p);
+                refreshAllUi();
+              }));
     }
-    new AlertDialog.Builder(activity)
-        .setTitle("Select VPN App to Lock Always-On")
-        .setItems(
-            items,
-            (dialog, which) -> {
-              String chosenPkg = pkgList.get(which);
-              SelfControlManager.requestSetVpnGuard(
-                  activity, SelfControlManager.VPN_GUARD_MODE_ALWAYS_ON, chosenPkg);
-              refreshAllUi();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSearchableActionListDialog(
+        activity,
+        "Select VPN App to Lock Always-On",
+        "Choose which VPN service gets exclusive Always-On lockdown:",
+        false,
+        items,
+        getString(android.R.string.cancel),
+        null,
+        null);
   }
 
   @TargetApi(VERSION_CODES.N)
@@ -3349,6 +3808,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context context = getActivity();
     String[] failed = mDpm.setPackagesSuspended(mAdminComponent, new String[] {packageName}, true);
     if (failed != null && failed.length == 0) {
+      SelfControlManager.setPackageManuallySuspended(context, packageName, true);
       SelfControlManager.removePackageFromApproved(context, packageName);
       SelfControlManager.removePendingChange(
           context, SelfControlManager.ACTION_TYPE_UNSUSPEND_APP + ":" + packageName);
@@ -3390,22 +3850,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Select Unsuspend Duration for " + label)
-        .setSingleChoiceItems(
-            leaseOptions,
-            defaultSelection,
-            (dialog, which) -> {
-              dialog.dismiss();
-              if (which == leaseOptions.length - 1) {
-                showCustomUnsuspendDurationDialog(packageName, label);
-              } else {
-                int chosenMinutes = leaseMinutes[which];
-                applyOrQueueUnsuspend(packageName, label, chosenMinutes);
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "Select Unsuspend Duration for " + label,
+        "Choose how long this app stays unlocked before auto re-suspending:",
+        leaseOptions,
+        null,
+        defaultSelection,
+        null,
+        null,
+        which -> {
+          if (which == leaseOptions.length - 1) {
+            showCustomUnsuspendDurationDialog(packageName, label);
+          } else {
+            int chosenMinutes = leaseMinutes[which];
+            applyOrQueueUnsuspend(packageName, label, chosenMinutes);
+          }
+        });
   }
 
   private void showCustomUnsuspendDurationDialog(String packageName, String label) {
@@ -3473,17 +3934,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     int delayMin = SelfControlManager.getDelayMinutes(context);
     if (delayMin == 0) {
       if (Util.SDK_INT >= VERSION_CODES.N) {
-        String[] failed =
-            mDpm.setPackagesSuspended(mAdminComponent, new String[] {packageName}, false);
-        if (failed != null && failed.length == 0) {
-          SelfControlManager.markPackageApproved(context, packageName);
-          SelfControlManager.recordAppLease(context, packageName, chosenMinutes);
+        String outcome =
+            SelfControlManager.tryExplicitUnsuspendPackage(context, packageName, chosenMinutes);
+        if ("".equals(outcome)) {
           String durationDesc =
               chosenMinutes > 0 ? (" for " + chosenMinutes + " minutes") : "";
           Toast.makeText(
                   context,
                   "Unsuspended " + label + durationDesc,
                   Toast.LENGTH_SHORT)
+              .show();
+        } else if (outcome != null) {
+          Toast.makeText(
+                  context,
+                  "Manual suspension cleared for "
+                      + label
+                      + ", still locked by: "
+                      + outcome,
+                  Toast.LENGTH_LONG)
               .show();
         } else {
           Toast.makeText(
@@ -3602,6 +4070,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void hidePackageImmediate(String packageName) {
     Context context = getActivity();
+    SelfControlManager.markSelfInitiatedPackageChange(packageName);
     if (mDpm.setApplicationHidden(mAdminComponent, packageName, true)) {
       SelfControlManager.removePackageFromApproved(context, packageName);
       SelfControlManager.removePendingChange(
@@ -3620,6 +4089,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context context = getActivity();
     String label = SelfControlManager.getAppLabel(context, packageName);
     if (SelfControlManager.getDelayMinutes(context) == 0) {
+      SelfControlManager.markSelfInitiatedPackageChange(packageName);
       if (mDpm.setApplicationHidden(mAdminComponent, packageName, false)) {
         SelfControlManager.markPackageApproved(context, packageName);
         Toast.makeText(
@@ -3649,16 +4119,43 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleUserRestrictionToggle(
       String restrictionKey, String restrictionTitle, boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    if (SelfControlManager.isDeviceOwnerOnlyRestriction(restrictionKey)
+        && !Util.isDeviceOwner(activity)) {
+      if (!enable && UserManager.DISALLOW_SAFE_BOOT.equals(restrictionKey)) {
+        handleAccessibilitySafeModeGuardToggle(false);
+        return;
+      }
+      if (!enable && UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)) {
+        handleAccessibilityFactoryResetGuardToggle(false);
+        return;
+      }
+      if (enable) {
+        refreshAllUi();
+        showDeviceOwnerRequiredRestrictionDialog(activity, restrictionKey, restrictionTitle);
+        return;
+      }
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMinutes =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restrictionKey);
+            activity, SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restrictionKey);
     String pendingId = SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION + ":" + restrictionKey;
 
     if ((enable && instantAllowed) || delayMinutes == 0) {
-      SelfControlManager.applyUserRestrictionWithAutoTime(context, restrictionKey, enable);
-      SelfControlManager.removePendingChange(context, pendingId);
+      boolean ok =
+          SelfControlManager.applyUserRestrictionSafe(activity, restrictionKey, enable);
+      SelfControlManager.removePendingChange(activity, pendingId);
+      if (!ok && enable) {
+        Toast.makeText(
+                activity,
+                "This OS lock could not be applied under your current authority mode.",
+                Toast.LENGTH_LONG)
+            .show();
+      }
       refreshAllUi();
     } else {
       String actionLabel =
@@ -3675,6 +4172,45 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     refreshAllUi();
   }
 
+  private void showDeviceOwnerRequiredRestrictionDialog(
+      Activity activity, String restrictionKey, String restrictionTitle) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean isSafeBoot = UserManager.DISALLOW_SAFE_BOOT.equals(restrictionKey);
+    boolean isFactoryReset = UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey);
+    StringBuilder msg = new StringBuilder();
+    msg.append("'")
+        .append(restrictionTitle)
+        .append("' is an OS-level Device Owner restriction. Because CoreDPC is currently running in Profile Owner / Standard mode, Android blocks apps from enforcing this kernel lock directly.\n\n");
+    if (isSafeBoot) {
+      msg.append(
+          "🛡️ Available Profile Owner Protection:\nYou can enable CoreDPC's Accessibility Safe Mode Reboot Guard to automatically intercept & dismiss the power-menu Safe Mode confirmation dialog, AND lock Reset/Power menus cleanly.");
+    } else if (isFactoryReset) {
+      msg.append(
+          "🔒 Available Profile Owner Protection:\nYou can enable CoreDPC's Accessibility Factory Reset Screen Guard to block Reset / Erase all data pages and dialogs inside Android Settings.");
+    } else {
+      msg.append(
+          "Options:\n• Use '🪟 Settings Screen Blocker' or '🎯 Custom Button & Switch Blocker' to block changing this screen via Accessibility Guard.\n• Or switch to Device Owner authority if your device supports ADB provisioning (Settings → Authority Health).");
+    }
+
+    AlertDialog.Builder builder =
+        new AlertDialog.Builder(activity)
+            .setTitle("Device Owner Required for OS Lock")
+            .setMessage(msg.toString())
+            .setNegativeButton(android.R.string.ok, null);
+    if (isSafeBoot) {
+      builder.setPositiveButton(
+          "Enable Accessibility Safe Mode Guard",
+          (d, w) -> handleAccessibilitySafeModeGuardToggle(true));
+    } else if (isFactoryReset) {
+      builder.setPositiveButton(
+          "Enable Accessibility Reset Guard",
+          (d, w) -> handleAccessibilityFactoryResetGuardToggle(true));
+    }
+    builder.show();
+  }
+
   // --- Modifiable One-Tap Protection Preset, Keywords & Settings Sections ---
 
   private void showModifiablePresetDialog() {
@@ -3682,6 +4218,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    final boolean isDo = Util.isDeviceOwner(activity);
     final boolean dnsActive =
         !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
     final boolean packActive = SelfControlManager.isBuiltinAdultPackEnabled(activity);
@@ -3695,6 +4232,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     final boolean vpnActive =
         SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL.equals(
             SelfControlManager.getVpnGuardMode(activity));
+    final Bundle restrictions = mUserManager.getUserRestrictions();
+    final boolean multiUserLocked =
+        restrictions != null
+            && (!isDo || restrictions.getBoolean(UserManager.DISALLOW_ADD_USER, false))
+            && (Util.SDK_INT < VERSION_CODES.O
+                || restrictions.getBoolean("no_add_managed_profile", false));
 
     boolean anyActive =
         dnsActive
@@ -3703,9 +4246,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             || incognitoActive
             || webViewActive
             || historyActive
-            || vpnActive;
+            || vpnActive
+            || multiUserLocked;
 
-    // If none are active yet, pre-check all 7 so a new user can enable all in 1 tap;
+    // If none are active yet, pre-check all layers so a new user can enable all in 1 tap;
     // otherwise reflect the real live state of each layer so the user can turn layers ON or OFF.
     final boolean[] desired = {
       anyActive ? dnsActive : true,
@@ -3714,7 +4258,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       anyActive ? incognitoActive : true,
       anyActive ? webViewActive : true,
       anyActive ? historyActive : true,
-      anyActive ? vpnActive : true
+      anyActive ? vpnActive : true,
+      anyActive ? multiUserLocked : true
     };
 
     android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
@@ -3740,7 +4285,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       "Disable Browser Incognito / Private Mode",
       "Filter In-App Mini-Browsers (Keep Mini-Browsers Working)",
       "Prevent Deleting Browser History",
-      "Block Third-Party VPN Bypass"
+      "Block Third-Party VPN Bypass",
+      "Lock Multi-User & Secondary Profiles"
     };
     String[] subtitles = {
       dnsActive ? "Currently Active" : "Currently Off",
@@ -3749,7 +4295,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       incognitoActive ? "Currently Active" : "Currently Off",
       webViewActive ? "Currently Active" : "Currently Off",
       historyActive ? "Currently Active" : "Currently Off",
-      vpnActive ? "Currently Active" : "Currently Off"
+      vpnActive ? "Currently Active" : "Currently Off",
+      multiUserLocked ? "Currently Active" : "Currently Off"
     };
 
     for (int i = 0; i < titles.length; i++) {
@@ -3773,13 +4320,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             (dialog, which) -> {
               // 0. DNS
               if (desired[0] && !dnsActive) {
-                if (Util.SDK_INT >= VERSION_CODES.Q) {
+                if (isDo && Util.SDK_INT >= VERSION_CODES.Q) {
                   requestSetPrivateDnsHost("family-filter-dns.cleanbrowsing.org");
                 }
                 requestSetBrowserDoh(
                     "secure", "https://doh.cleanbrowsing.org/doh/family-filter{?dns}");
               } else if (!desired[0] && dnsActive) {
-                if (Util.SDK_INT >= VERSION_CODES.Q) {
+                if (isDo && Util.SDK_INT >= VERSION_CODES.Q) {
                   requestSetPrivateDnsHost("");
                 }
                 requestSetBrowserDoh("", "");
@@ -3837,6 +4384,19 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 SelfControlManager.requestSetVpnGuard(
                     activity, SelfControlManager.VPN_GUARD_MODE_OFF, null);
               }
+              // 7. Multi-User & Secondary Profile Lock (Device Owner only)
+              if (isDo && desired[7] != multiUserLocked) {
+                handleUserRestrictionToggle(
+                    UserManager.DISALLOW_ADD_USER,
+                    getString(R.string.self_control_disallow_add_user_title),
+                    desired[7]);
+                if (Util.SDK_INT >= VERSION_CODES.O) {
+                  handleUserRestrictionToggle(
+                      "no_add_managed_profile",
+                      getString(R.string.self_control_disallow_add_managed_profile_title),
+                      desired[7]);
+                }
+              }
               Toast.makeText(
                       activity,
                       "Protection preset updated!",
@@ -3856,38 +4416,36 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean isEnabled = SelfControlManager.isBlockUnmanagedBrowsersEnabled(activity);
     Set<String> allowedEx = SelfControlManager.getAllowedUnmanagedBrowsers(activity);
 
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "Auto-Block Unmanaged & Proxy Browsers",
-            "Suspends browsers that do not respect Android enterprise URL/SafeSearch policies.",
+            "Auto-Hide Unmanaged & Proxy Browsers",
+            "Hides non-Chromium / proxy browsers that ignore Android enterprise URL/SafeSearch policies (falls back to suspend if hiding is restricted).",
             isEnabled,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBlockUnmanagedBrowsersToggle(newVal);
             }));
 
-    android.widget.Button exBtn = new android.widget.Button(activity);
-    exBtn.setAllCaps(false);
-    exBtn.setText("🌐 Allowed Browser Exceptions (" + allowedEx.size() + " whitelisted)…");
-    exBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showAllowedUnmanagedBrowsersDialog();
-        });
-    root.addView(exBtn);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🌐 Allowed Browser Exceptions (" + allowedEx.size() + " whitelisted)",
+            "Exempt specific unmanaged browsers from automatic hiding.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showAllowedUnmanagedBrowsersDialog();
+            }));
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle(R.string.self_control_block_unmanaged_browsers_title)
-            .setView(root)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", null)
             .create();
     dlgRef[0] = dlg;
@@ -3927,99 +4485,151 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       SelfControlManager.healStuckAccessibilityServices(activity, false, "HubDialog-ZombieDetected");
     }
     boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(activity);
+    boolean installedA11yLocked =
+        SelfControlManager.isLockAccessibilityInstalledAppsEnabled(activity);
     boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(activity);
 
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Accessibility Guard Hub",
+            "Powers website/keyword scanning, anti-tamper blocks, and Special App Access locks. Use the Custom UI & Element Blocker row on the Shields tab to lock specific switches per OEM."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    android.widget.Button serviceBtn = new android.widget.Button(activity);
-    serviceBtn.setAllCaps(false);
-    serviceBtn.setText(
-        (serviceActive ? "✅ " : (serviceConfigured ? "🔄 " : "⚠️ "))
-            + "Screen Accessibility Service: "
-            + (serviceActive
-                ? "ACTIVE (Tap to open Settings)"
-                : (serviceConfigured ? "RE-BINDING (Tap to toggle)" : "OFF (Tap to Enable)")));
-    serviceBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          if (!serviceActive
-              && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
-            Toast.makeText(
-                    activity,
-                    "Screen Accessibility Guard enabled automatically!",
-                    Toast.LENGTH_SHORT)
-                .show();
-            refreshAllUi();
-            return;
-          }
-          try {
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-          } catch (Exception e) {
-            Log.w(TAG, "Failed opening accessibility settings activity", e);
-          }
-        });
-    root.addView(serviceBtn);
-
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
             activity,
-            "Lock Accessibility Service in Android Settings",
-            "Prevents opening CoreDPC's Accessibility toggle page inside Android Settings to turn it off.",
+            (serviceActive ? "✅ " : (serviceConfigured ? "🔄 " : "⚠️ "))
+                + "Screen Accessibility Service",
+            serviceActive
+                ? "ACTIVE — Tap to inspect in Android Settings"
+                : (serviceConfigured
+                    ? "RE-BINDING — Tap to heal or toggle"
+                    : "OFF — Tap to enable automatically or open Settings"),
+            !serviceActive && !serviceConfigured,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              if (!serviceActive
+                  && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
+                Toast.makeText(
+                        activity,
+                        "Screen Accessibility Guard enabled automatically!",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshAllUi();
+                return;
+              }
+              try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+              } catch (Exception e) {
+                Log.w(TAG, "Failed opening accessibility settings activity", e);
+              }
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "Lock CoreDPC Accessibility Service in Settings",
+            "Blocks opening CoreDPC's own Accessibility row/toggle page inside Settings while leaving other apps' Installed Apps list usable.",
             locked,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleLockAccessibilityToggle(newVal);
             }));
 
-    boolean specialLocked = SelfControlManager.isLockSpecialAccessSettingsEnabled(activity);
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "Lock Special App Access Screens in Settings",
-            "Blocks opening Special App Access toggle lists (Usage Access, Appear on Top, Notification Access, Alarms, Modify System Settings, Device Admin). Grant needed permissions first before enabling.",
-            specialLocked,
-            newVal -> {
+            "Lock Entire 'Installed Apps' Accessibility Submenu (Optional)",
+            "OFF by default so you can still access Settings → Accessibility → Installed apps for other tools. CoreDPC's own entry stays locked either way.",
+            installedA11yLocked,
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
-              handleLockSpecialAccessToggle(newVal, this::showAccessibilityGuardHubDialog);
+              handleLockAccessibilityInstalledAppsToggle(newVal);
             }));
 
-    android.widget.Button specialInfoBtn = new android.widget.Button(activity);
-    specialInfoBtn.setAllCaps(false);
-    specialInfoBtn.setText("ℹ️ About Special App Access Lock (Usage Access, Overlay, etc.)");
-    specialInfoBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showSpecialAccessLockInfoDialog(this::showAccessibilityGuardHubDialog);
-        });
-    root.addView(specialInfoBtn);
+    appendSpecialAccessLockControls(
+        activity, sc.body, dlgRef, this::showAccessibilityGuardHubDialog);
 
-    android.widget.Button adbBtn = new android.widget.Button(activity);
-    adbBtn.setAllCaps(false);
-    adbBtn.setText(
-        (hasAutoReEnable ? "✅ " : "⚡ ")
-            + "Silent Auto-Re-Enable ("
-            + (hasAutoReEnable ? "WRITE_SECURE_SETTINGS Granted" : "Tap for 1-line ADB command")
-            + ")");
-    adbBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showWriteSecureSettingsDialog();
-        });
-    root.addView(adbBtn);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            (hasAutoReEnable ? "✅ " : "⚡ ") + "Silent Auto-Re-Enable (ADB)",
+            hasAutoReEnable
+                ? "WRITE_SECURE_SETTINGS Granted — heals automatically after task kills"
+                : "Tap for 1-line ADB setup command",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showWriteSecureSettingsDialog();
+            }));
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("Accessibility Guard & Anti-Tamper Lock")
-            .setView(root)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", null)
             .create();
     dlgRef[0] = dlg;
     dlg.show();
+  }
+
+  private void handleAccessibilitySafeModeGuardToggle(boolean enable) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setAccessibilitySafeModeGuardDirect(context, enable);
+      Toast.makeText(
+              context,
+              enable
+                  ? "Safe Mode Reboot Prompt Guard enabled"
+                  : "Safe Mode Reboot Prompt Guard disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD,
+          "",
+          Boolean.toString(enable),
+          (enable ? "Enable" : "Disable") + " Safe Mode Reboot Prompt Guard (Accessibility)");
+    }
+  }
+
+  private void handleAccessibilityFactoryResetGuardToggle(boolean enable) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setAccessibilityFactoryResetGuardDirect(context, enable);
+      Toast.makeText(
+              context,
+              enable
+                  ? "Factory Reset Screen Guard enabled"
+                  : "Factory Reset Screen Guard disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD,
+          "",
+          Boolean.toString(enable),
+          (enable ? "Enable" : "Disable") + " Factory Reset Screen Guard (Accessibility)");
+    }
   }
 
   private void showBlockedKeywordsDialog() {
@@ -4029,45 +4639,48 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     String existingRaw = SelfControlManager.getBlockedKeywordsRaw(activity);
     List<String> existingList = SelfControlManager.getBlockedKeywords(activity);
-    Set<String> exempt = SelfControlManager.getKeywordExemptPackages(activity);
     boolean isHugeList = existingList.size() > 300;
 
-    LinearLayout container = new LinearLayout(activity);
-    container.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
-    container.setPadding(pad, 0, pad, 0);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            isHugeList
+                ? ("Large Keyword Index Active (" + existingList.size() + " terms)")
+                : "On-Screen Keyword & Name Scanner",
+            isHugeList
+                ? "• Indexed in O(1) RAM.\n• Enter additional phrases below (one per line or comma-separated) to append."
+                : "• Blocks entered words, performer names, or phrases across high-risk apps, mini-browsers & searches.\n• Separate multiple entries by comma or newline (# or // lines are comments)."));
 
-    final EditText input = new EditText(activity);
-    input.setMinLines(3);
-    if (isHugeList) {
-      input.setHint(
-          "Enter additional keywords/names to append (current list has "
-              + existingList.size()
-              + " items)");
-    } else {
-      input.setHint("Comma or newline separated words / actor names");
-      input.setText(existingRaw);
-    }
-    container.addView(input);
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity,
+            isHugeList
+                ? ("Enter extra keywords to append (" + existingList.size() + " active)")
+                : "Comma or newline separated words / phrases",
+            isHugeList ? "" : existingRaw);
+    input.setMinLines(4);
+    sc.body.addView(input);
 
-    android.widget.Button importBtn = new android.widget.Button(activity);
-    importBtn.setText("📂 Append Keywords from .txt File…");
-    container.addView(importBtn);
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "📂 Append Keywords from .txt File",
+            "Select a plain text file from storage or Google Drive to append lines.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+              intent.addCategory(Intent.CATEGORY_OPENABLE);
+              intent.setType("text/*");
+              startActivityForResult(intent, REQUEST_CODE_IMPORT_KEYWORDS_FILE);
+            }));
 
-    final AlertDialog dlg =
+    AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle(R.string.self_control_keywords_title)
-            .setMessage(
-                isHugeList
-                    ? "Large list active ("
-                        + existingList.size()
-                        + " items — indexed in O(1) RAM).\n"
-                        + "• Format: One word or multi-word phrase per line\n"
-                        + "• Lines starting with # are comments."
-                    : "Enter words, names, or phrases to block on screen (indexed in O(1) RAM):\n"
-                        + "• Format: One phrase per line or comma-separated (case-insensitive)\n"
-                        + "• Comments starting with # or // are ignored.")
-            .setView(container)
+            .setView(sc.scrollView)
             .setPositiveButton(
                 isHugeList ? "Append" : getString(android.R.string.ok),
                 (dialog, which) -> {
@@ -4080,21 +4693,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     requestUpdateBlockedKeywords(typed);
                   }
                 })
-            .setNeutralButton(
-                "Exempt Apps (" + exempt.size() + ")…",
-                (dialog, which) -> showKeywordExemptAppsPicker())
             .setNegativeButton(android.R.string.cancel, null)
             .create();
-
-    importBtn.setOnClickListener(
-        v -> {
-          dlg.dismiss();
-          Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-          intent.addCategory(Intent.CATEGORY_OPENABLE);
-          intent.setType("text/*");
-          startActivityForResult(intent, REQUEST_CODE_IMPORT_KEYWORDS_FILE);
-        });
-
+    dlgRef[0] = dlg;
     dlg.show();
   }
 
@@ -4137,77 +4738,97 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     String[] commonSections = {
-      "Device admin apps",
-      "Accessibility",
       "Developer options",
       "Reset options",
-      "Factory reset",
+      "Device admin apps",
+      "Install unknown apps",
+      "Special app access",
       "Date & time",
       "Private DNS",
       "VPN",
       "Proxy",
       "IP settings",
+      "Access point names",
       "Tethering",
       "Hotspot",
       "Default apps",
       "Opening links",
-      "Usage access",
-      "Special app access",
-      "Install unknown apps",
       "Multiple users",
       "Dual apps",
-      "Battery optimization"
+      "Secure folder",
+      "Passwords & accounts",
+      "Lock screen & biometrics",
+      "Manage apps",
+      "Language & keyboard",
+      "Battery optimization",
+      "Data usage",
+      "Mobile network",
+      "Wi-Fi",
+      "Bluetooth"
     };
-    String[] displayLabels = {
-      "Device admin apps (Security > Device admin apps)",
-      "Accessibility (Settings > Accessibility)",
-      "Developer options (System > Developer options)",
-      "Reset options (System > Reset options)",
-      "Factory reset (Erase all data / Factory reset)",
-      "Date & time (System > Date & time)",
-      "Private DNS (Network > Private DNS)",
-      "VPN (Network > VPN)",
-      "Proxy (Wi-Fi sub-setting > Proxy)",
-      "IP settings (Wi-Fi sub-setting > IP settings)",
-      "Tethering (Network > Hotspot & tethering)",
-      "Hotspot (Wi-Fi hotspot sub-setting)",
-      "Default apps (Apps > Default apps)",
-      "Opening links (Apps > Default apps > Opening links)",
-      "Usage access (Special app access > Usage access)",
-      "Special app access (Apps > Special app access)",
-      "Install unknown apps (Special app access > Install unknown apps)",
-      "Multiple users (System > Multiple users)",
-      "Dual apps (Xiaomi/Samsung Dual Messenger / Clone Apps)",
-      "Battery optimization (App battery usage / Unrestricted)"
+    String[] subLabels = {
+      "System > Developer options (USB/Wireless debugging, OEM unlock)",
+      "System > Reset / General Management > Reset all/network/factory menus",
+      "Security > Device admin apps (prevents deactivating companion admins)",
+      "Special access & App info > Install unknown apps (blocks sideloading APKs)",
+      "Apps > Special app access hub (Notification/Usage/Display-over-apps list)",
+      "Settings > Date & time (or stronger OS Time Lock in Admin Settings)",
+      "Network > Private DNS (sub-dialog protection)",
+      "Network > VPN (or stronger VPN Guard above)",
+      "Wi-Fi > Advanced > Proxy",
+      "Wi-Fi > Advanced > IP settings",
+      "Mobile network > APNs (stops carrier proxy/DNS bypasses)",
+      "Network > Hotspot & tethering (or OS Lock in Admin Settings)",
+      "Wi-Fi hotspot sub-settings",
+      "Apps > Default apps (or OS Default Apps Lock above)",
+      "Apps > Default apps > Opening links",
+      "System > Multiple users / Guest user",
+      "Samsung Dual Messenger / Xiaomi Clone Apps / ColorOS App Cloner",
+      "Samsung Secure Folder / Xiaomi Second Space / Android Private Space",
+      "Accounts, Backup & Autofill (stops adding burner Google accounts)",
+      "Security > Screen lock, Fingerprint & Face unlock",
+      "Settings > All apps / App info (blocks opening ANY app's info page)",
+      "Keyboards & input (stops third-party keyboards with GIF search/mini-browsers)",
+      "App battery usage / Unrestricted battery screens",
+      "Network > Data usage & Data saver",
+      "Connections > Mobile networks & SIM manager",
+      "Strict lockdown: Connections > Wi-Fi & saved networks",
+      "Strict lockdown: Connections > Bluetooth & paired devices"
     };
     Set<String> currentLower = new HashSet<>(SelfControlManager.getBlockedSettingsSections(activity));
-    boolean[] checked = new boolean[commonSections.length];
+    Set<String> commonKeySet = new HashSet<>();
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
     for (int i = 0; i < commonSections.length; i++) {
-      checked[i] = currentLower.contains(commonSections[i].toLowerCase(Locale.ROOT));
+      String key = commonSections[i].toLowerCase(Locale.ROOT);
+      commonKeySet.add(key);
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              commonSections[i], subLabels[i], currentLower.contains(key)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_settings_sections_title)
-        .setMultiChoiceItems(
-            displayLabels,
-            checked,
-            (dialog, which, isChecked) -> {
-              String key = commonSections[which].toLowerCase(Locale.ROOT);
-              if (isChecked) {
-                currentLower.add(key);
-              } else {
-                currentLower.remove(key);
-              }
-            })
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) ->
-                requestUpdateBlockedSettingsSections(TextUtils.join(", ", currentLower)))
-        .setNeutralButton(
-            "📖 OEM & Custom Guide…",
-            (dialog, which) -> showSettingsSectionsOemGuideDialog())
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "🪟 Settings Screen Blocker",
+        "Blocks entire Android Settings pages — even when reached via Settings Search or deep links across Samsung/Xiaomi/Pixel aliases (unlike Element Picker, which locks specific buttons).\n(Accessibility, Special Access, & Factory Reset locks live in Accessibility Guard / Admin Settings.)",
+        false,
+        entries,
+        "Save Sections",
+        "📖 OEM & Custom Guide…",
+        this::showSettingsSectionsOemGuideDialog,
+        checkedStates -> {
+          Set<String> updated = new HashSet<>();
+          for (String existing : currentLower) {
+            if (!commonKeySet.contains(existing)) {
+              updated.add(existing);
+            }
+          }
+          for (int i = 0; i < commonSections.length; i++) {
+            if (checkedStates[i]) {
+              updated.add(commonSections[i].toLowerCase(Locale.ROOT));
+            }
+          }
+          requestUpdateBlockedSettingsSections(TextUtils.join(", ", updated));
+        });
   }
 
   private void showSettingsSectionsOemGuideDialog() {
@@ -4215,20 +4836,25 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Settings Screen Blocker vs Element Picker",
+            "• Settings Screen Blocker backs out of an entire page title across Settings Search, shortcuts, and OEM sub-menus.\n"
+                + "• Use Custom UI & Element Picker when you only want to lock ONE switch/button inside a page without blocking the whole Settings menu."));
+    sc.body.addView(
+        SelfControlDialogUi.createWarnBanner(
+            activity,
+            "📱 Built-in OEM Aliases Covered Automatically",
+            "• Pixel / AOSP: Developer options, Reset options, Private DNS, Private Space, Multiple users.\n"
+                + "• Samsung OneUI: General management → Reset, Secure Folder, Dual Messenger, Accounts and backup.\n"
+                + "• Xiaomi MIUI / HyperOS: Additional settings, Second space, Dual apps, Connection & sharing.\n"
+                + "• Security & Bypass Menus: Device admin apps, Install unknown apps, Special app access, APNs, Keyboards.\n\n"
+                + "Phone not in English? Add an exact custom screen title below."));
     new AlertDialog.Builder(activity)
-        .setTitle("Settings Section Blocker: OEM & Sub-Settings Guide")
-        .setMessage(
-            "How This Works:\n"
-                + "• CoreDPC's Accessibility Guard inspects the active screen inside the Android Settings app (and sub-dialogs) and immediately navigates back if a blocked section title is opened.\n\n"
-                + "Hardware Policy vs Screen Title Matching:\n"
-                + "• Wherever possible, ALWAYS enable the hardware Device Owner restrictions in 'System & Hardware Restrictions' above (e.g., Block Factory Reset, Block Safe Mode, Block Developer Options, Block Network Reset, Block Tethering). Hardware policies work at the Android OS kernel level across ALL OEMs and languages.\n"
-                + "• Use this section blocker for sub-settings that Android does not expose a hardware restriction for (such as 'Private DNS' on Android 9, 'Proxy', 'IP settings', 'Special app access', or 'Dual apps').\n\n"
-                + "OEM-Specific Names:\n"
-                + "• Google Pixel / Motorola / Stock AOSP: Standard names above match 100%.\n"
-                + "• Samsung OneUI: Uses 'General management' -> 'Reset', 'Dual Messenger', 'Device admin apps'.\n"
-                + "• Xiaomi MIUI / HyperOS: Uses 'Additional settings' -> 'Developer options', 'Dual apps', 'Second space', 'Connection & sharing'.\n"
-                + "• OnePlus / Oppo ColorOS / Realme: Uses 'App cloner', 'System settings', 'Users & accounts'.\n"
-                + "• Non-English Phone Language: Tap 'Custom Text…' below to add the exact title in your phone's display language.")
+        .setTitle("Settings Blocker: OEM & Custom Guide")
+        .setView(sc.scrollView)
         .setPositiveButton("Add Custom Section Title…", (d, w) -> showCustomBlockedSettingsSectionsPrompt())
         .setNeutralButton("Back to Checklist", (d, w) -> showBlockedSettingsSectionsDialog())
         .setNegativeButton(android.R.string.ok, null)
@@ -4281,6 +4907,926 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     refreshAllUi();
   }
 
+  public void openLastCapturedElementReviewIfPresent() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String capturedJson = SelfControlManager.getLastCapturedElementJson(activity);
+    if (TextUtils.isEmpty(capturedJson)) {
+      return;
+    }
+    List<CustomElementRule> parsedCap = SelfControlManager.parseImportedCustomRules(capturedJson);
+    if (!parsedCap.isEmpty()) {
+      showAddOrEditCustomElementDialog(parsedCap.get(0), true);
+    }
+  }
+
+  private void showCustomElementBlockerHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<CustomElementRule> existing = SelfControlManager.getCustomElementRules(activity);
+    String capturedJson = SelfControlManager.getLastCapturedElementJson(activity);
+    boolean hasCaptured = !TextUtils.isEmpty(capturedJson);
+
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+
+    if (hasCaptured) {
+      List<CustomElementRule> parsedCap = SelfControlManager.parseImportedCustomRules(capturedJson);
+      String capLabel = parsedCap.isEmpty() ? "Captured Target" : parsedCap.get(0).name;
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "📌 Review & Block Last Captured Target",
+              capLabel,
+              false,
+              () -> {
+                if (!parsedCap.isEmpty()) {
+                  showAddOrEditCustomElementDialog(parsedCap.get(0), true);
+                } else {
+                  SelfControlManager.setLastCapturedElementJson(activity, "");
+                  showCustomElementBlockerHubDialog();
+                }
+              }));
+    }
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🎯 Smart Interactive Picker",
+            "Pick a button to trap it, or pick a unique page title + '🛑 Block Page' to block the whole screen.",
+            false,
+            () -> {
+              if (!SelfControlAccessibilityService.startSmartElementPicker()) {
+                Toast.makeText(
+                        activity,
+                        "Please enable CoreDPC Accessibility Service first to use the interactive picker.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              Toast.makeText(
+                      activity,
+                      "Floating picker active! Go to any browser webpage or app, scroll to target, and tap 🎯 Pick Element.",
+                      Toast.LENGTH_LONG)
+                  .show();
+              Intent home = new Intent(Intent.ACTION_MAIN);
+              home.addCategory(Intent.CATEGORY_HOME);
+              home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+              try {
+                startActivity(home);
+              } catch (Exception ignored) {
+              }
+            }));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📥 Import Targets",
+            "Paste UIAutomator XML, JSON, or plain rule text.",
+            false,
+            this::showImportCustomElementsDialog));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🛡️ Anti-Tamper & App Quick Presets",
+            "1-tap presets for Developer switches, Sideload toggles, App Info, and common buttons.",
+            false,
+            this::showQuickCustomElementPresetsDialog));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "➕ Add Rule Manually",
+            "Create a custom Orange Box, Red Box, or Block Page rule by hand.",
+            false,
+            () -> showAddOrEditCustomElementDialog(null, false)));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "✏️ Manage Active Rules (" + existing.size() + ")",
+            "Edit, pause, convert test rules to permanent, or delete.",
+            false,
+            this::showManageCustomElementRulesDialog));
+
+    boolean scrollSyncLockOn = SelfControlManager.isBrowserScrollSyncLockEnabled(activity);
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🛡️ Strict Browser Scroll-Sync Lock: " + (scrollSyncLockOn ? "ON" : "OFF"),
+            "Stabilizes Red/Orange boxes while scrolling inside browsers.",
+            false,
+            () -> handleBrowserScrollSyncLockToggle(!scrollSyncLockOn)));
+
+    int baseDelaySec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "⏱️ Mandatory Block Page Wait: " + baseDelaySec + "s",
+            "Escalating cooldown wait when tapping a Red/Orange trap or trigger.",
+            false,
+            this::showBlockPageDelayConfigDialog));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🧩 Hide Webpage Elements Completely (uBlock Origin / Plucky)",
+            "Remove webpage sections cleanly from HTML DOM inside Edge instead of using overlay boxes.",
+            false,
+            this::showBrowserExtensionsDialog));
+
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "❓ How Elements, Whole Pages & DOM Hiding Work",
+            "Compare Orange Box, Red Box, Whole-Page blocking, and uBlock Origin / Plucky DOM hiding.",
+            false,
+            () -> showElementBlockerGuideDialog(activity)));
+
+    long nowHub = System.currentTimeMillis();
+    int activePreviewCount = 0;
+    for (CustomElementRule rule : existing) {
+      if (rule.isPreviewRule() && rule.isEffectiveNow(nowHub)) {
+        activePreviewCount++;
+      }
+    }
+    if (activePreviewCount > 0) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "⏹️ Stop All Test Rules (" + activePreviewCount + ")",
+              "Ends all temporary preview/test rules immediately.",
+              true,
+              () -> {
+                List<CustomElementRule> cleaned = new ArrayList<>();
+                for (CustomElementRule rule : existing) {
+                  if (!rule.isPreviewRule()) {
+                    cleaned.add(rule);
+                  }
+                }
+                requestSaveCustomElementRules(cleaned, "All test preview rules stopped");
+              }));
+    }
+
+    if (!existing.isEmpty()) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "📤 Export All Rules to Clipboard (JSON)",
+              "Copies all " + existing.size() + " custom UI rule(s) to clipboard.",
+              false,
+              () -> {
+                ClipboardManager cm =
+                    (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                  cm.setPrimaryClip(
+                      ClipData.newPlainText(
+                          "CoreDPC Custom UI Rules",
+                          SelfControlManager.serializeCustomElementRules(existing)));
+                  Toast.makeText(
+                          activity,
+                          "Exported " + existing.size() + " rule(s) to clipboard",
+                          Toast.LENGTH_SHORT)
+                      .show();
+                }
+              }));
+    }
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "🔒 Custom UI & Webpage Element Blocker",
+        null,
+        null,
+        false,
+        items,
+        getString(android.R.string.cancel));
+  }
+
+  private void showElementBlockerGuideDialog(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int baseSec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
+    String guide =
+        "Pick ONLY what you want to happen when an element or switch matches:\n\n"
+            + "1. 🟠 Orange Trap Box (Recommended — Punish Tap + Increasing Delay)\n"
+            + "• Leaves the page open behind an orange trap box.\n"
+            + "• If someone knowingly taps it to test/bypass, immediately ejects to the Block Page with a steeper escalating wait ("
+            + Math.max(baseSec * 2, 5)
+            + "s → "
+            + Math.max(baseSec * 2, 5) * 2
+            + "s → "
+            + Math.max(baseSec * 2, 5) * 3
+            + "s…).\n\n"
+            + "2. 🔒 Red Lock Box (Element Only — Rest of Page Usable)\n"
+            + "• Places a red untappable shield over JUST that button or compact section.\n\n"
+            + "3. 🛑 Block Whole Page (How to Block an Entire Page/Screen)\n"
+            + "• You do NOT need to select the full screen container! Empty containers match every screen in an app.\n"
+            + "• Instead, pick ONE unique heading, tab label, or button that appears on that page, then tap '🛑 Block Page' (Close Tab / Back or Go Home + Lockout). The whole page will be blocked automatically.\n"
+            + "• (For full Android Settings pages, use Settings Screen Blocker. For entire domains/URLs, use Website URL Blocklist.)\n\n"
+            + "4. 🧩 Hide Webpage Elements Completely (uBlock Origin / Plucky)\n"
+            + "• Accessibility overlay boxes float over elements. To completely HIDE/strip webpage HTML sections cleanly inside your browser, enforce uBlock Origin (Element Picker / My Filters) or Plucky under Browser Hardening → Edge Extensions.\n\n"
+            + "5. 🔒+🔄 Switch Guards (Lock ON / OFF)\n"
+            + "• For toggle switches: covers the switch and auto-reverts it if flipped.\n\n"
+            + "⏱️ Mandatory Escalating Block Page Wait:\n"
+            + "• Current base delay is "
+            + baseSec
+            + "s (customizable from 1s to 120s). Repeat attempts within 45s multiply the wait (1x → 2x → 3x… up to 6x). \"Return to Home\" unlocks only when the timer reaches 0.\n\n"
+            + "Tips for reliable matches:\n"
+            + "• Keep \"Website Domain\" filled (e.g. en.wikipedia.org) so rules don't trigger on other sites.\n"
+            + "• Prefer visible button text or ARIA labels over dynamic HTML IDs like 'mwBg'.";
+    new AlertDialog.Builder(activity)
+        .setTitle("❓ How Element & Whole-Page Blocking Works")
+        .setMessage(guide)
+        .setNeutralButton("Edge Extensions…", (d, w) -> showBrowserExtensionsDialog())
+        .setPositiveButton("Got It", (d, w) -> showCustomElementBlockerHubDialog())
+        .show();
+  }
+
+  private void handleBrowserScrollSyncLockToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setBrowserScrollSyncLockDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable
+                  ? "Strict browser scroll-sync lock enabled"
+                  : "Strict browser scroll-sync lock disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+      showCustomElementBlockerHubDialog();
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK,
+          SelfControlManager.ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK,
+          "",
+          Boolean.toString(enable),
+          (enable ? "Enable" : "Disable") + " Strict Browser Scroll-Sync Lock");
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      refreshAllUi();
+    }
+  }
+
+  private void showImportCustomElementsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    LinearLayout layout = new LinearLayout(activity);
+    layout.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * getResources().getDisplayMetrics().density);
+    layout.setPadding(pad, pad / 2, pad, pad / 2);
+
+    TextView hint = new TextView(activity);
+    hint.setText(
+        "Paste rules or nodes from existing inspectors:\n"
+            + "• UIAutomator / Appium XML: <node package=\"...\" resource-id=\"...\" text=\"...\"/>\n"
+            + "• JSON (Developer Assistant / Accessibility Inspector / CoreDPC Export)\n"
+            + "• Pipe lines: package | viewId | text | rowContext | action");
+    hint.setTextSize(12f);
+    hint.setPadding(0, 0, 0, pad / 2);
+    layout.addView(hint);
+
+    EditText input = new EditText(activity);
+    input.setHint("Paste XML, JSON, or pipe-separated lines here...");
+    input.setMinLines(5);
+    input.setMaxLines(10);
+    input.setGravity(Gravity.TOP | Gravity.START);
+    input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+
+    try {
+      ClipboardManager cm =
+          (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+      if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0) {
+        CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(activity);
+        if (clip != null) {
+          String clipStr = clip.toString().trim();
+          if (clipStr.startsWith("{")
+              || clipStr.startsWith("[")
+              || clipStr.contains("<node ")
+              || clipStr.contains("|")) {
+            input.setText(clipStr);
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    layout.addView(input);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("📥 Import Custom UI Targets")
+        .setView(layout)
+        .setPositiveButton(
+            "Import",
+            (d, w) -> {
+              String raw = input.getText().toString().trim();
+              List<CustomElementRule> imported = SelfControlManager.parseImportedCustomRules(raw);
+              if (imported.isEmpty()) {
+                Toast.makeText(
+                        activity,
+                        "No valid safe UI targets found in input.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              List<CustomElementRule> merged =
+                  new ArrayList<>(SelfControlManager.getCustomElementRules(activity));
+              Set<String> existingSigs = new HashSet<>();
+              for (CustomElementRule r : merged) {
+                existingSigs.add(r.getMatchSignature());
+              }
+              int added = 0;
+              for (CustomElementRule cand : imported) {
+                if (!existingSigs.contains(cand.getMatchSignature())) {
+                  merged.add(cand);
+                  existingSigs.add(cand.getMatchSignature());
+                  added++;
+                }
+              }
+              if (added == 0) {
+                Toast.makeText(activity, "All imported rules already exist.", Toast.LENGTH_SHORT)
+                    .show();
+                return;
+              }
+              requestSaveCustomElementRules(
+                  merged, "Imported " + added + " UI rule(s) successfully");
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showQuickCustomElementPresetsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<CustomElementRule> presets = SelfControlManager.getBuiltInCustomElementPresets();
+    List<CustomElementRule> current = SelfControlManager.getCustomElementRules(activity);
+    java.util.Map<String, CustomElementRule> currentBySig = new java.util.HashMap<>();
+    java.util.Map<String, CustomElementRule> currentById = new java.util.HashMap<>();
+    for (CustomElementRule r : current) {
+      currentBySig.put(r.getMatchSignature(), r);
+      if (!TextUtils.isEmpty(r.id)) {
+        currentById.put(r.id, r);
+      }
+    }
+
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (CustomElementRule p : presets) {
+      CustomElementRule match = currentById.get(p.id);
+      if (match == null) {
+        match = currentBySig.get(p.getMatchSignature());
+      }
+      boolean isEnabled = match != null && match.enabled;
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              p.name,
+              SelfControlManager.formatElementActionLabel(p.action),
+              isEnabled));
+    }
+
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "🛡️ Anti-Tamper & App Quick Presets",
+        "Check built-in UI element locks to activate instantly:",
+        false,
+        entries,
+        "Save Presets",
+        "🔐 Accessibility Guard…",
+        this::showAccessibilityGuardHubDialog,
+        checked -> {
+          List<CustomElementRule> updated = new ArrayList<>();
+          Set<String> presetSigs = new HashSet<>();
+          Set<String> presetIds = new HashSet<>();
+          for (CustomElementRule p : presets) {
+            presetSigs.add(p.getMatchSignature());
+            presetIds.add(p.id);
+          }
+          for (CustomElementRule r : current) {
+            if (!presetSigs.contains(r.getMatchSignature()) && !presetIds.contains(r.id)) {
+              updated.add(r);
+            }
+          }
+          for (int i = 0; i < presets.size(); i++) {
+            if (checked[i]) {
+              updated.add(presets.get(i));
+            }
+          }
+          requestSaveCustomElementRules(updated, "Quick UI lock presets updated");
+        });
+  }
+
+  private static EditText addLabeledCustomRuleField(
+      Activity activity,
+      LinearLayout parent,
+      String title,
+      String hint,
+      String initialValue,
+      int topPadPx) {
+    TextView lbl = new TextView(activity);
+    lbl.setText(title);
+    lbl.setTextSize(12.5f);
+    lbl.setTypeface(null, android.graphics.Typeface.BOLD);
+    lbl.setPadding(0, topPadPx, 0, 2);
+    parent.addView(lbl);
+
+    EditText et = new EditText(activity);
+    et.setHint(hint);
+    if (initialValue != null) {
+      et.setText(initialValue);
+    }
+    parent.addView(et);
+    return et;
+  }
+
+  private void showAddOrEditCustomElementDialog(
+      CustomElementRule existing, boolean fromCaptured) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout layout = new LinearLayout(activity);
+    layout.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * getResources().getDisplayMetrics().density);
+    layout.setPadding(pad, pad / 2, pad, pad / 2);
+    scroll.addView(layout);
+
+    EditText nameEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "Rule Name",
+            "e.g. Block Reddit NSFW feed or Lock USB Debugging",
+            existing != null ? existing.name : null,
+            0);
+
+    int fieldGap = Math.round(pad * 0.45f);
+    EditText pkgEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "Target App / Browser Package",
+            "e.g. com.android.chrome, com.android.settings, or * for all",
+            existing != null ? existing.targetPackage : null,
+            fieldGap);
+
+    EditText viewIdEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "View ID or Stable HTML ID (optional)",
+            "e.g. switch_widget, searchIcon, or com.app:id/btn (avoid random DOM IDs)",
+            existing != null ? existing.viewId : null,
+            fieldGap);
+
+    EditText textEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "Button / Element Text or ARIA Label (optional)",
+            "e.g. Sign in, Force stop, or Wikipedia",
+            existing != null ? existing.textMatch : null,
+            fieldGap);
+
+    EditText rowCtxEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "Enclosing Row Context (optional — best for Settings switches)",
+            "e.g. USB debugging (leave blank for standalone webpage elements)",
+            existing != null ? existing.rowContextText : null,
+            fieldGap);
+
+    EditText screenEt =
+        addLabeledCustomRuleField(
+            activity,
+            layout,
+            "Website Domain or Screen Filter (recommended for browsers)",
+            "e.g. en.wikipedia.org, youtube.com, or Developer options",
+            existing != null ? existing.screenText : null,
+            fieldGap);
+
+    TextView actionLbl = new TextView(activity);
+    actionLbl.setText("What Happens When Matched (Block Mode):");
+    actionLbl.setTextSize(12.5f);
+    actionLbl.setTypeface(null, android.graphics.Typeface.BOLD);
+    actionLbl.setPadding(0, pad / 2, 0, pad / 6);
+    layout.addView(actionLbl);
+
+    List<String> actionValueList = new ArrayList<>();
+    List<String> actionNameList = new ArrayList<>();
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+    actionNameList.add("🟠 Orange Trap Box (Recommended — Punish Tap + Delay)");
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+    actionNameList.add("🔒 Red Box (Shield Element Only — Rest of Page Usable)");
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB);
+    actionNameList.add("🛑 Block Whole Page (Close Tab / Back + Block Page)");
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME);
+    actionNameList.add("⛔ Block Whole Page (Go Home + Fullscreen Lockout)");
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON);
+    actionNameList.add("🔄 Lock Switch ON (Auto-Revert if Turned Off)");
+    actionValueList.add(SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_OFF);
+    actionNameList.add("🔄 Lock Switch OFF (Auto-Revert if Turned On)");
+    final String[] actionValues = actionValueList.toArray(new String[0]);
+    final String[] actionNames = actionNameList.toArray(new String[0]);
+
+    Spinner actionSpinner = new Spinner(activity);
+    ArrayAdapter<String> adapter =
+        new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item, actionNames);
+    actionSpinner.setAdapter(adapter);
+
+    String normalizedBaseAction =
+        existing != null ? existing.action : SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH;
+    boolean initialCoverSwitch =
+        SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(normalizedBaseAction)
+            || SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(normalizedBaseAction);
+    if (SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON.equals(normalizedBaseAction)) {
+      normalizedBaseAction = SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON;
+    } else if (SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF.equals(
+        normalizedBaseAction)) {
+      normalizedBaseAction = SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_OFF;
+    }
+
+    int initialSelection = 0;
+    for (int i = 0; i < actionValues.length; i++) {
+      if (actionValues[i].equals(normalizedBaseAction)) {
+        initialSelection = i;
+        actionSpinner.setSelection(i);
+        break;
+      }
+    }
+    layout.addView(actionSpinner);
+
+    CheckBox coverSwitchBoxCb = new CheckBox(activity);
+    coverSwitchBoxCb.setText("Also cover switch visually with a Red Shield Box");
+    coverSwitchBoxCb.setChecked(initialCoverSwitch);
+    boolean showSwitchBoxOption =
+        SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON.equals(actionValues[initialSelection])
+            || SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(
+                actionValues[initialSelection]);
+    coverSwitchBoxCb.setVisibility(showSwitchBoxOption ? View.VISIBLE : View.GONE);
+    layout.addView(coverSwitchBoxCb);
+
+    TextView actionHelpTv = new TextView(activity);
+    actionHelpTv.setTextSize(12f);
+    actionHelpTv.setTextColor(0xFF1E40AF);
+    actionHelpTv.setPadding(pad / 6, pad / 4, pad / 6, pad / 3);
+    actionHelpTv.setText(
+        SelfControlManager.formatElementActionSummary(
+            resolveSelectedElementAction(
+                actionValues[initialSelection], coverSwitchBoxCb.isChecked())));
+    layout.addView(actionHelpTv);
+
+    Runnable syncHelp =
+        () -> {
+          int pos = actionSpinner.getSelectedItemPosition();
+          if (pos >= 0 && pos < actionValues.length) {
+            String base = actionValues[pos];
+            boolean isSwitchMode =
+                SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON.equals(base)
+                    || SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(base);
+            coverSwitchBoxCb.setVisibility(isSwitchMode ? View.VISIBLE : View.GONE);
+            actionHelpTv.setText(
+                SelfControlManager.formatElementActionSummary(
+                    resolveSelectedElementAction(base, coverSwitchBoxCb.isChecked())));
+          }
+        };
+    coverSwitchBoxCb.setOnCheckedChangeListener((b, c) -> syncHelp.run());
+
+    actionSpinner.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          @Override
+          public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            syncHelp.run();
+          }
+
+          @Override
+          public void onNothingSelected(AdapterView<?> parent) {}
+        });
+
+    new AlertDialog.Builder(activity)
+        .setTitle(
+            fromCaptured
+                ? "📌 Review Captured Target"
+                : (existing != null ? "✏️ Edit UI Rule" : "➕ Add UI Block Rule"))
+        .setView(scroll)
+        .setPositiveButton(
+            "Save Rule",
+            (d, w) ->
+                commitSingleCustomRuleEdit(
+                    activity,
+                    existing,
+                    fromCaptured,
+                    nameEt,
+                    pkgEt,
+                    viewIdEt,
+                    textEt,
+                    rowCtxEt,
+                    screenEt,
+                    resolveSelectedElementAction(
+                        actionValues[actionSpinner.getSelectedItemPosition()],
+                        coverSwitchBoxCb.isChecked()),
+                    0L))
+        .setNeutralButton(
+            "🧪 Test Preview...",
+            (d, w) -> {
+              final String[] labels = {
+                "1 Minute",
+                "5 Minutes (Recommended)",
+                "15 Minutes",
+                "1 Hour",
+                "♾️ Unlimited (Until Manually Stopped — Test Only)"
+              };
+              final long[] durations = {
+                60_000L,
+                5 * 60_000L,
+                15 * 60_000L,
+                60 * 60_000L,
+                SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+              };
+              List<SelfControlDialogUi.ActionItem> durItems = new ArrayList<>();
+              for (int i = 0; i < labels.length; i++) {
+                final long chosenDuration = durations[i];
+                durItems.add(
+                    new SelfControlDialogUi.ActionItem(
+                        labels[i],
+                        chosenDuration >= SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+                            ? "Active until you stop it in Custom UI & Element Blocker."
+                            : "Auto-expires cleanly so you can test risk-free.",
+                        false,
+                        () -> {
+                          long expiresAt =
+                              chosenDuration >= SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+                                  ? SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+                                  : System.currentTimeMillis() + chosenDuration;
+                          commitSingleCustomRuleEdit(
+                              activity,
+                              existing,
+                              fromCaptured,
+                              nameEt,
+                              pkgEt,
+                              viewIdEt,
+                              textEt,
+                              rowCtxEt,
+                              screenEt,
+                              resolveSelectedElementAction(
+                                  actionValues[actionSpinner.getSelectedItemPosition()],
+                                  coverSwitchBoxCb.isChecked()),
+                              expiresAt);
+                        }));
+              }
+              SelfControlDialogUi.showActionMenuDialog(
+                  activity,
+                  "🧪 Choose Test Duration",
+                  null,
+                  null,
+                  false,
+                  durItems,
+                  getString(android.R.string.cancel));
+            })
+        .setNegativeButton(
+            fromCaptured ? "Discard Capture" : "Cancel",
+            (d, w) -> {
+              if (fromCaptured) {
+                SelfControlManager.setLastCapturedElementJson(activity, "");
+                refreshAllUi();
+              }
+            })
+        .show();
+  }
+
+  private void commitSingleCustomRuleEdit(
+      Activity activity,
+      CustomElementRule existing,
+      boolean fromCaptured,
+      EditText nameEt,
+      EditText pkgEt,
+      EditText viewIdEt,
+      EditText textEt,
+      EditText rowCtxEt,
+      EditText screenEt,
+      String action,
+      long previewExpiresAtMillis) {
+    String id = (existing != null && !fromCaptured) ? existing.id : "";
+    CustomElementRule newRule =
+        new CustomElementRule(
+            id,
+            nameEt.getText().toString(),
+            pkgEt.getText().toString(),
+            viewIdEt.getText().toString(),
+            textEt.getText().toString(),
+            rowCtxEt.getText().toString(),
+            screenEt.getText().toString(),
+            action,
+            true,
+            previewExpiresAtMillis);
+    if (!newRule.isSafeAndValid()) {
+      Toast.makeText(
+              activity,
+              "Unsafe or empty rule rejected (needs a View ID/text/row context and cannot target CoreDPC/Dialer/Keyboards).",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
+    if (fromCaptured) {
+      SelfControlManager.setLastCapturedElementJson(activity, "");
+    }
+    List<CustomElementRule> list =
+        new ArrayList<>(SelfControlManager.getCustomElementRules(activity));
+    if (existing != null && !fromCaptured) {
+      for (int i = 0; i < list.size(); i++) {
+        if (list.get(i).id.equals(existing.id)) {
+          list.set(i, newRule);
+          requestSaveCustomElementRules(
+              list,
+              previewExpiresAtMillis >= SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+                  ? "♾️ Unlimited test rule active!"
+                  : (previewExpiresAtMillis > 0L ? "🧪 Test preview rule updated!" : "Rule updated"));
+          return;
+        }
+      }
+    }
+    list.add(newRule);
+    requestSaveCustomElementRules(
+        list,
+        previewExpiresAtMillis >= SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS
+            ? "♾️ Unlimited test rule active (stop anytime in Hub/Manage Rules)!"
+            : (previewExpiresAtMillis > 0L
+                ? "🧪 Test preview rule active!"
+                : "Custom UI block rule saved"));
+  }
+
+  private void showManageCustomElementRulesDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<CustomElementRule> rules = SelfControlManager.getCustomElementRules(activity);
+    if (rules.isEmpty()) {
+      Toast.makeText(activity, "No custom button or switch rules configured yet.", Toast.LENGTH_SHORT)
+          .show();
+      return;
+    }
+    long now = System.currentTimeMillis();
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    for (int i = 0; i < rules.size(); i++) {
+      final int idx = i;
+      final CustomElementRule r = rules.get(i);
+      String status;
+      if (!r.enabled) {
+        status = "Paused";
+      } else if (r.isPreviewRule()) {
+        if (r.isUnlimitedPreviewRule()) {
+          status = "♾️ Unlimited Test (Stop Anytime)";
+        } else if (now < r.previewExpiresAtMillis) {
+          long secLeft = Math.max(1L, (r.previewExpiresAtMillis - now) / 1000L);
+          status =
+              secLeft >= 60L
+                  ? ("🧪 Test (" + ((secLeft + 59L) / 60L) + "m left)")
+                  : ("🧪 Test (" + secLeft + "s left)");
+        } else {
+          status = "Test Expired";
+        }
+      } else {
+        status = "🔒 Permanent";
+      }
+      String icon;
+      if (!r.isEffectiveNow(now)) {
+        icon = "⚪ ";
+      } else if (SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(r.action)) {
+        icon = "⛔ ";
+      } else if (SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB.equals(r.action)) {
+        icon = "🛑 ";
+      } else {
+        icon = "🔒 ";
+      }
+      String scopeTxt =
+          r.screenText.isEmpty() ? r.targetPackage : (r.targetPackage + " @ " + r.screenText);
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              icon + r.name,
+              scopeTxt
+                  + " • "
+                  + SelfControlManager.formatElementActionLabel(r.action)
+                  + " ["
+                  + status
+                  + "]",
+              false,
+              () -> {
+                List<SelfControlDialogUi.ActionItem> subItems = new ArrayList<>();
+                subItems.add(
+                    new SelfControlDialogUi.ActionItem(
+                        r.enabled ? "Pause / Disable Rule" : "Enable Rule",
+                        r.enabled ? "Temporarily deactivate this rule." : "Reactivate this rule.",
+                        false,
+                        () -> {
+                          List<CustomElementRule> updated = new ArrayList<>(rules);
+                          updated.set(
+                              idx,
+                              new CustomElementRule(
+                                  r.id,
+                                  r.name,
+                                  r.targetPackage,
+                                  r.viewId,
+                                  r.textMatch,
+                                  r.rowContextText,
+                                  r.screenText,
+                                  r.action,
+                                  !r.enabled,
+                                  r.previewExpiresAtMillis));
+                          requestSaveCustomElementRules(
+                              updated, r.enabled ? "Rule disabled" : "Rule enabled");
+                        }));
+                subItems.add(
+                    new SelfControlDialogUi.ActionItem(
+                        "✏️ Edit Rule",
+                        "Modify package, view ID, text match, or blocking mode.",
+                        false,
+                        () -> showAddOrEditCustomElementDialog(r, false)));
+                if (r.isPreviewRule()) {
+                  subItems.add(
+                      new SelfControlDialogUi.ActionItem(
+                          "🔒 Lock Permanently",
+                          "Converts temporary test rule into a cooldown-protected permanent rule.",
+                          false,
+                          () -> {
+                            List<CustomElementRule> updated = new ArrayList<>(rules);
+                            updated.set(
+                                idx,
+                                new CustomElementRule(
+                                    r.id,
+                                    r.name,
+                                    r.targetPackage,
+                                    r.viewId,
+                                    r.textMatch,
+                                    r.rowContextText,
+                                    r.screenText,
+                                    r.action,
+                                    true,
+                                    0L));
+                            requestSaveCustomElementRules(updated, "Rule locked permanently!");
+                          }));
+                }
+                subItems.add(
+                    new SelfControlDialogUi.ActionItem(
+                        r.isPreviewRule() ? "⏹️ Stop / Delete Test Rule" : "🗑️ Delete Rule",
+                        "Remove this rule completely.",
+                        true,
+                        () -> {
+                          List<CustomElementRule> updated = new ArrayList<>(rules);
+                          updated.remove(idx);
+                          requestSaveCustomElementRules(updated, "Rule removed");
+                        }));
+                SelfControlDialogUi.showActionMenuDialog(
+                    activity,
+                    r.name,
+                    null,
+                    null,
+                    false,
+                    subItems,
+                    getString(android.R.string.cancel));
+              }));
+    }
+    SelfControlDialogUi.showSearchableActionListDialog(
+        activity,
+        "✏️ Manage Custom UI Rules",
+        "Tap any rule to edit, toggle, lock permanently, or delete:",
+        false,
+        items,
+        getString(android.R.string.cancel),
+        null,
+        null);
+  }
+
+  private void requestSaveCustomElementRules(
+      List<CustomElementRule> newRules, String toastSuccess) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    List<CustomElementRule> oldRules = SelfControlManager.getCustomElementRules(context);
+    String newJson = SelfControlManager.serializeCustomElementRules(newRules);
+    boolean isTightening = SelfControlManager.isCustomElementRulesTightening(oldRules, newRules);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin = SelfControlManager.getDelayMinutes(context);
+
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setCustomElementRulesDirect(context, newJson);
+      Toast.makeText(context, toastSuccess, Toast.LENGTH_SHORT).show();
+    } else {
+      SelfControlManager.queuePendingChange(
+          context,
+          SelfControlManager.ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES,
+          SelfControlManager.ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES,
+          "",
+          newJson,
+          getString(R.string.self_control_pending_custom_elements));
+      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+    refreshAllUi();
+  }
+
   private void handleBlockUnmanagedBrowsersToggle(boolean enable) {
     Context context = getActivity();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
@@ -4318,61 +5864,57 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     allPkgsSet.addAll(SelfControlManager.getInstalledUnmanagedBrowsers(activity));
     allPkgsSet.addAll(getLauncherPackageList(activity));
     List<String> allPkgs = new ArrayList<>(allPkgsSet);
-    Set<String> currentAllowed =
+    Set<String> originalAllowed =
         new HashSet<>(SelfControlManager.getAllowedUnmanagedBrowsers(activity));
-    Set<String> originalAllowed = new HashSet<>(currentAllowed);
 
-    String[] labels = new String[allPkgs.size()];
-    boolean[] checked = new boolean[allPkgs.size()];
-    for (int i = 0; i < allPkgs.size(); i++) {
-      String pkg = allPkgs.get(i);
-      labels[i] = SelfControlManager.getAppLabel(activity, pkg) + " (" + pkg + ")";
-      checked[i] = currentAllowed.contains(pkg);
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : allPkgs) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg), pkg, originalAllowed.contains(pkg)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_allowed_browsers_title)
-        .setMultiChoiceItems(
-            labels,
-            checked,
-            (dialog, which, isChecked) -> {
-              if (isChecked) {
-                currentAllowed.add(allPkgs.get(which));
-              } else {
-                currentAllowed.remove(allPkgs.get(which));
-              }
-            })
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              // Tightening = removing browsers from allowed exceptions (fewer exceptions)
-              boolean isTightening = originalAllowed.containsAll(currentAllowed);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS, "");
-              String raw = TextUtils.join(",", currentAllowed);
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        getString(R.string.self_control_allowed_browsers_title),
+        "Checked apps remain usable without triggering the unmanaged browser block:",
+        true,
+        entries,
+        "Save Exceptions",
+        null,
+        null,
+        checkedStates -> {
+          Set<String> newAllowed = new HashSet<>();
+          for (int i = 0; i < allPkgs.size(); i++) {
+            if (checkedStates[i]) {
+              newAllowed.add(allPkgs.get(i));
+            }
+          }
+          boolean isTightening = originalAllowed.containsAll(newAllowed);
+          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS, "");
+          String raw = TextUtils.join(",", newAllowed);
 
-              if ((isTightening && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setAllowedUnmanagedBrowsersDirect(activity, currentAllowed);
-                Toast.makeText(activity, "Allowed browser exceptions updated", Toast.LENGTH_SHORT)
-                    .show();
-              } else {
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
-                    SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
-                    "",
-                    raw,
-                    getString(R.string.self_control_pending_allowed_browsers));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+          if ((isTightening && instantAllowed) || delayMin == 0) {
+            SelfControlManager.setAllowedUnmanagedBrowsersDirect(activity, newAllowed);
+            Toast.makeText(activity, "Allowed browser exceptions updated", Toast.LENGTH_SHORT)
+                .show();
+          } else {
+            SelfControlManager.queuePendingChange(
+                activity,
+                SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
+                SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
+                "",
+                raw,
+                getString(R.string.self_control_pending_allowed_browsers));
+            Toast.makeText(
+                    activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                .show();
+          }
+          refreshAllUi();
+        });
   }
 
   private void showBuiltinContentFilterHubDialog() {
@@ -4388,103 +5930,72 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (SelfControlManager.isPackSubProxiesEnabled(activity)) enabledSubPacks++;
     if (SelfControlManager.isPackSubAiNsfwEnabled(activity)) enabledSubPacks++;
     if (SelfControlManager.isPackSubAnonViewersEnabled(activity)) enabledSubPacks++;
-    Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(activity);
-    List<String> customUrls = SelfControlManager.getBrowserUrlBlocklist(activity);
+    int allowlistCount = SelfControlManager.getBuiltinPackExceptionsSet(activity).size();
 
-    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
-
-    TextView desc = new TextView(activity);
-    desc.setTextSize(13f);
-    desc.setTextColor(0xFF455A64);
-    desc.setPadding(0, 0, 0, pad / 2);
-    desc.setText(
-        "Combines 22,300+ built-in adult domains, performer names, explicit search phrases, web proxies, AI-NSFW tools, and anonymous viewers into a single high-speed filter.");
-    root.addView(desc);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "22,300+ Built-in Adult & Proxy Shield",
+            "Blocks adult sites, performer names, explicit search phrases, proxies, AI-NSFW tools, and anonymous viewers automatically."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
             "Enable 22,300+ Adult Keyword & Domain Filter",
             "Master switch for the built-in adult & threat filter pack.",
             isEnabled,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBuiltinAdultPackToggle(newVal);
             }));
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
             "Block Built-in Domains as On-Screen Keywords Too",
-            "ON: Domain stems are blocked both when visited in browsers AND when typed/searched on screen across apps.\nOFF: Domains are only blocked when visited as URLs; performer & search phrases remain blocked as keywords.",
+            "ON: Domain stems block both when visited AND when typed/searched on screen.\nOFF: Domains block only as URLs; explicit phrases still block as keywords.",
             domainsAsKeywords,
-            newVal -> {
-              if (!newVal && SelfControlManager.getDelayMinutes(activity) > 0) {
-                Toast.makeText(
-                        activity,
-                        "Switching to URL-Only mode (domains will still be blocked when visited).",
-                        Toast.LENGTH_SHORT)
-                    .show();
+            (sw, newVal) -> {
+              if (!newVal
+                  && SelfControlManager.getEffectiveDelayMinutesForAction(
+                          activity,
+                          SelfControlManager.ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS,
+                          "")
+                      > 0) {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
               }
-              SelfControlManager.setBuiltinPackDomainsAsKeywordsDirect(activity, newVal);
-              refreshAllUi();
+              handleBuiltinDomainsAsKeywordsToggle(newVal);
             }));
 
-    android.widget.Button catBtn = new android.widget.Button(activity);
-    catBtn.setAllCaps(false);
-    catBtn.setText("⚙️ Customize Filter Categories (" + enabledSubPacks + " / 5 active)…");
-    catBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showCustomizeBuiltinPackDialog();
-        });
-    root.addView(catBtn);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "⚙️ Customize Filter Categories (" + enabledSubPacks + " / 5 active)",
+            "Toggle Adult Domains, Performer Names, Proxies, AI-NSFW, or Anonymous Viewers.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showCustomizeBuiltinPackDialog();
+            }));
 
-    android.widget.Button urlBtn = new android.widget.Button(activity);
-    urlBtn.setAllCaps(false);
-    urlBtn.setText("🚫 Custom Website URL Blocklist (" + customUrls.size() + " custom domains)…");
-    urlBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showUrlBlocklistDialog();
-        });
-    root.addView(urlBtn);
-
-    android.widget.Button exBtn = new android.widget.Button(activity);
-    exBtn.setAllCaps(false);
-    exBtn.setText("✅ Allowed Exceptions / Global Whitelist (" + ex.size() + " items)…");
-    exBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBuiltinPackExceptionsDialog();
-        });
-    root.addView(exBtn);
-
-    android.widget.Button safeAppsBtn = new android.widget.Button(activity);
-    safeAppsBtn.setAllCaps(false);
-    safeAppsBtn.setText(
-        "🛡️ Exempt Safe / Study Apps from Screen Scanner ("
-            + SelfControlManager.getKeywordExemptPackages(activity).size()
-            + " apps)…");
-    safeAppsBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showKeywordExemptAppsPicker();
-        });
-    root.addView(safeAppsBtn);
-
-    scroll.addView(root);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "✅ Allowlisted Site & Word Exceptions (" + allowlistCount + ")",
+            "Directly allowlist specific false-positive words or domains from this pack.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBuiltinPackExceptionsDialog();
+            }));
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("🛡️ Built-in Keyword & Domain Filter")
-            .setView(scroll)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
@@ -4496,107 +6007,276 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    List<String> urls = SelfControlManager.getBrowserUrlBlocklist(activity);
     List<String> kws = SelfControlManager.getBlockedKeywords(activity);
     boolean urlAsKw = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity);
+    SelfControlManager.UrlBlocklistQuotaInfo quota =
+        SelfControlManager.getUrlBlocklistQuotaInfo(activity);
 
-    String[] items = {
-      "🌐 Custom Website URL Blocklist ("
-          + urls.size()
-          + " blocked • "
-          + (urlAsKw ? "URLs + Keywords" : "URLs Only")
-          + ")…",
-      "🔤 Custom On-Screen Blocked Keywords & Phrases (" + kws.size() + " blocked)…",
-      "✅ Manage Whitelist & Safe App Exemptions…",
-      "📋 View Blocked Events Audit Log…"
-    };
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
 
-    new AlertDialog.Builder(activity)
-        .setTitle("🚫 Custom Blocked Websites & Keywords")
-        .setItems(
-            items,
-            (d, which) -> {
-              if (which == 0) {
-                showUrlBlocklistDialog();
-              } else if (which == 1) {
-                showBlockedKeywordsDialog();
-              } else if (which == 2) {
-                showWhitelistAndSafeAppsHubDialog();
-              } else if (which == 3) {
-                showBlockedEventsLogDialog();
+    String quotaTitle =
+        "📊 Chromium & WebView Slots: " + quota.totalUsed + " / " + quota.maxLimit + " used";
+    String quotaMsg =
+        "• Priority Slots Left for Your Custom Sites: "
+            + quota.customPrioritySlotsLeft
+            + " (safe cap "
+            + SelfControlManager.COREDPC_URL_BLOCKLIST_SAFE_CAP
+            + " / "
+            + quota.maxLimit
+            + " max)\n"
+            + "• Used Breakdown: "
+            + quota.customCount
+            + " custom sites • "
+            + quota.systemReservedCount
+            + " DoH/safe-search rules • "
+            + quota.adultPackCount
+            + " top Adult Pack domains\n"
+            + "• Your custom sites ALWAYS get priority first; Adult Pack fills remaining Chromium slots & enforces 100% via Accessibility.";
+    sc.body.addView(
+        quota.customPrioritySlotsLeft <= 50
+            ? SelfControlDialogUi.createWarnBanner(activity, quotaTitle, quotaMsg)
+            : SelfControlDialogUi.createInfoBanner(activity, quotaTitle, quotaMsg));
+
+    TextView addLabel = new TextView(activity);
+    addLabel.setText("Easy Add (Auto-Routed)");
+    addLabel.setTextSize(14f);
+    addLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    addLabel.setPadding(0, 8, 0, 8);
+    sc.body.addView(addLabel);
+
+    final EditText easyInput =
+        SelfControlDialogUi.createStyledInput(
+            activity, "e.g. onlyfans.com, example.org/bad, unwanted phrase (comma/newline)", "");
+    easyInput.setMinLines(2);
+    sc.body.addView(easyInput);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "➕ Add & Auto-Route Now",
+            "Entries with '.' (domains/URLs) go to Chromium/WebView URL Blocklist; plain words go to On-Screen Keywords.",
+            true,
+            () -> {
+              String raw = easyInput.getText().toString().trim();
+              if (raw.isEmpty()) {
+                Toast.makeText(
+                        activity, "Type at least one domain or keyword first.", Toast.LENGTH_SHORT)
+                    .show();
+                return;
               }
-            })
-        .setPositiveButton("Done", null)
-        .show();
+              List<String> newUrls = new ArrayList<>();
+              List<String> newKws = new ArrayList<>();
+              for (String part : raw.split("[,\\n\\r]+")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+                  continue;
+                }
+                if (trimmed.startsWith("https://")) {
+                  trimmed = trimmed.substring(8);
+                } else if (trimmed.startsWith("http://")) {
+                  trimmed = trimmed.substring(7);
+                }
+                if (trimmed.endsWith("/") && !trimmed.contains("/*")) {
+                  trimmed = trimmed.substring(0, trimmed.length() - 1);
+                }
+                if (!trimmed.contains(" ") && trimmed.contains(".")) {
+                  newUrls.add(trimmed);
+                } else {
+                  newKws.add(trimmed.toLowerCase(Locale.ROOT));
+                }
+              }
+              if (!newUrls.isEmpty()) {
+                String existingUrls = SelfControlManager.getBrowserUrlBlocklistRaw(activity);
+                String combinedUrls =
+                    TextUtils.isEmpty(existingUrls)
+                        ? TextUtils.join("\n", newUrls)
+                        : (existingUrls + "\n" + TextUtils.join("\n", newUrls));
+                requestUpdateUrlBlocklist(combinedUrls);
+              }
+              if (!newKws.isEmpty()) {
+                String existingKws = SelfControlManager.getBlockedKeywordsRaw(activity);
+                String combinedKws =
+                    TextUtils.isEmpty(existingKws)
+                        ? TextUtils.join("\n", newKws)
+                        : (existingKws + "\n" + TextUtils.join("\n", newKws));
+                requestUpdateBlockedKeywords(combinedKws);
+              }
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              refreshAllUi();
+              showCustomWebsitesAndKeywordsHubDialog();
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "Also Block Custom Site Brand Stems on Screen",
+            "Screens 5+ letter site names (e.g. 'reddit' from reddit.com) across apps and searches in addition to Chromium URLBlocklist.",
+            urlAsKw,
+            (sw, newVal) -> requestUpdateUrlBlocklistAsKeywords(newVal)));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🌐 Edit / Import Website URL List (" + quota.customCount + " saved)",
+            "View, edit, remove, or import .txt domains enforced in Chromium, WebViews & screen URL bars.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showUrlBlocklistDialog();
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🔤 Edit / Import Keyword & Phrase List (" + kws.size() + " saved)",
+            "View, edit, remove, or import .txt words blocked across searches, social feeds & inputs.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBlockedKeywordsDialog();
+            }));
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🚫 Custom Blocked Websites & Keywords")
+            .setView(sc.scrollView)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showAppProtectionTiersHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    Set<String> exemptApps = SelfControlManager.getKeywordExemptPackages(activity);
+    Set<String> customFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+    Set<String> customWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+    boolean smartInject = SelfControlManager.isSmartWebViewEnforcementEnabled(activity);
+    boolean blockAllInApp = SelfControlManager.isBlockInAppBrowsersEnabled(activity);
+    Set<String> targetedWeb = SelfControlManager.getBlockedInAppWebViewPackages(activity);
+    int overrideCount = exemptApps.size() + customFull.size() + customWeb.size();
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "How App Shield Modes & Per-App Tiers Work",
+            "• Smart Shield (Recommended): Full-scans browsers & social/chat apps; everyday apps check links & mini-browsers only.\n"
+                + "• Strict Shield: Full-scans every app device-wide except your Trusted Exempt list.\n"
+                + "• Trusted Exempt Tier: Skips 100% of Accessibility screen & in-app WebView scanning for chosen safe apps (Chromium/WebView URLBlocklist for Adult Pack & custom URLs still runs at the OS layer when Smart WebView Enforcement is active)."));
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    int currentMode = SelfControlManager.getAppShieldMode(activity);
+    boolean isStrict = (currentMode == SelfControlManager.APP_SHIELD_MODE_STRICT);
+    String modeLabel =
+        isStrict ? "🔒 Strict Shield (Scan Everything)" : "🛡️ Smart Shield (Recommended)";
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🛡️ Protection Mode & Per-App Tiers",
+            modeLabel
+                + " • "
+                + overrideCount
+                + " per-app override(s) — tap to switch Smart/Strict or assign apps to Full Scan, Links-Only, or Trusted Exempt.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showAppShieldModeDialog(activity);
+            }));
+
+    String webSummary =
+        blockAllInApp
+            ? "Severe: Close ALL"
+            : (!targetedWeb.isEmpty()
+                ? (targetedWeb.size() + " apps closed + Filter others")
+                : (smartInject ? "Filter Inside (Recommended)" : "Off"));
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🌐 In-App Mini-Browser Rules (" + webSummary + ")",
+            "Choose whether embedded app mini-browsers are filtered inside or force-closed per app.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showInAppWebViewShieldDialog();
+            }));
+
+    int uncatTier = SelfControlManager.getDefaultUncategorizedTier(activity);
+    String uncatLabel =
+        uncatTier == SelfControlManager.APP_TIER_FULL_SCAN
+            ? "🔴 Full Screen Scan"
+            : "🟡 Links & Mini-Browsers Only";
+    String uncatSummary =
+        isStrict
+            ? "Smart Shield setting only — currently overridden by Strict Shield (Strict already Full-Scans every non-exempt app). Tap to configure fallback for Smart Shield."
+            : ("Smart Shield Only: Applies when Android doesn't tag a newly installed app (currently: "
+                + uncatLabel
+                + ").");
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "⚙️ Default for New / Uncategorized Apps" + (isStrict ? " (Smart Mode Only)" : ""),
+            uncatSummary,
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showDefaultUncategorizedTierDialog(activity);
+            }));
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("📱 App Content & In-App Browser Shield")
+            .setView(sc.scrollView)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showWhitelistAndSafeAppsHubDialog() {
+    showWhitelistAndExceptionsHubDialog();
+  }
+
+  private void showWhitelistAndExceptionsHubDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
     Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(activity);
     Set<String> exemptApps = SelfControlManager.getKeywordExemptPackages(activity);
-    List<SelfControlManager.BlockedEvent> logs = SelfControlManager.getBlockedEventsLog(activity);
 
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "✅ Allowed Websites & Keywords (" + ex.size() + " items)",
+            "Allowlist false-positive words or domains excluded from filtering.",
+            false,
+            this::showBuiltinPackExceptionsDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📱 Trusted Apps Exempt from Screen & WebView Scanner",
+            (exemptApps.isEmpty()
+                    ? "Using safe defaults"
+                    : (exemptApps.size() + " custom trusted app(s) exempt"))
+                + " — skips 100% of Accessibility screen & in-app mini-browser/WebView text scanning (OS-level Chromium URLBlocklist still applies to explicit adult/custom URLs if Smart WebView Enforcement is on).",
+            false,
+            this::showKeywordExemptAppsPicker));
 
-    TextView tip = new TextView(activity);
-    tip.setTextSize(13f);
-    tip.setTextColor(0xFF37474F);
-    tip.setPadding(0, 0, 0, pad / 2);
-    tip.setText(
-        "💡 How to Troubleshoot a False Positive:\n"
-            + "1. Tap '📋 View Blocked Events Audit Log' below (or the 📋 Log button in the top bar) to see the exact domain or keyword that triggered the block.\n"
-            + "2. Add that domain/word to 'Allowed Domain & Keyword Whitelist', or exempt a trusted study/productivity app from the screen scanner.");
-    root.addView(tip);
-
-    final AlertDialog[] dlgRef = new AlertDialog[1];
-
-    android.widget.Button wlBtn = new android.widget.Button(activity);
-    wlBtn.setAllCaps(false);
-    wlBtn.setText("✅ Allowed Domain & Keyword Whitelist (" + ex.size() + " whitelisted)…");
-    wlBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBuiltinPackExceptionsDialog();
-        });
-    root.addView(wlBtn);
-
-    android.widget.Button appBtn = new android.widget.Button(activity);
-    appBtn.setAllCaps(false);
-    appBtn.setText(
-        "📱 Exempt Safe / Study Apps from Screen Scanner ("
-            + (exemptApps.isEmpty() ? "Default safe set" : exemptApps.size() + " custom apps")
-            + ")…");
-    appBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showKeywordExemptAppsPicker();
-        });
-    root.addView(appBtn);
-
-    android.widget.Button logBtn = new android.widget.Button(activity);
-    logBtn.setAllCaps(false);
-    logBtn.setText("📋 View Blocked Events Audit Log (" + logs.size() + " events)…");
-    logBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBlockedEventsLogDialog();
-        });
-    root.addView(logBtn);
-
-    AlertDialog dlg =
-        new AlertDialog.Builder(activity)
-            .setTitle("✅ Whitelist & Safe App Exemptions")
-            .setView(root)
-            .setPositiveButton("Done", (d, w) -> refreshAllUi())
-            .create();
-    dlgRef[0] = dlg;
-    dlg.show();
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "✅ Whitelist & Trusted Apps",
+        "1-Tap False Positive Fixes",
+        "Tip: You can also inspect & whitelist any triggered block directly from Home → 📋 Blocked Log.",
+        false,
+        items,
+        "Done");
   }
 
   private void showInAppWebViewShieldDialog() {
@@ -4608,29 +6288,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean blockInApp = SelfControlManager.isBlockInAppBrowsersEnabled(activity);
     Set<String> targeted = SelfControlManager.getBlockedInAppWebViewPackages(activity);
 
-    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
-
-    TextView desc = new TextView(activity);
-    desc.setTextSize(13f);
-    desc.setTextColor(0xFF455A64);
-    desc.setPadding(0, 0, 0, pad / 2);
-    desc.setText(
-        "Many apps (like Gmail, Telegram, X, or Reddit) open web links inside their own built-in mini-browser (WebView) instead of your main browser. Choose how CoreDPC should handle them:");
-    root.addView(desc);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Embedded Mini-Browsers (WebViews)",
+            "Many apps open web links inside an internal mini-browser instead of Chrome or Edge. Pick the right protection level:"));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
             activity,
-            "1. Filter In-App Mini-Browsers (Recommended)",
-            "Keeps in-app mini-browsers working normally, while automatically enforcing your Website URL Blocklist, SafeSearch, and YouTube Restricted Mode inside them.",
+            "1. Filter Embedded Mini-Browsers Safely (Recommended)",
+            "Keeps logins/OAuth working while enforcing your URL Blocklist, SafeSearch & keyword shields inside mini-browsers.",
             smartInject,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBrowserPolicyToggle(
                   SelfControlManager.getSmartWebViewEnforcementKey(),
@@ -4638,13 +6311,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   newVal);
             }));
 
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
             activity,
-            "2. Close In-App Mini-Browsers Completely",
-            "Whenever an app tries to open an embedded mini-browser window, CoreDPC immediately backs out of it so you can only browse in your main browser.",
+            "⭐ 2. Force-Close Mini-Browsers in Specific Apps",
+            (targeted.isEmpty()
+                    ? "None selected yet — recommended balanced way to force social/chat links out to your filtered main browser."
+                    : (targeted.size() + " app(s) active — tap to add or remove apps.")),
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBlockedInAppWebViewAppsPicker();
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "⚠️ 3. Severe: Force-Close ALL Mini-Browsers Globally",
+            "Only for severe bypass struggles: immediately backs out of EVERY in-app mini-browser across all apps (may break app logins).",
             blockInApp,
-            newVal -> {
+            (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               handleBrowserPolicyToggle(
                   SelfControlManager.getBlockInAppBrowsersKey(),
@@ -4652,27 +6338,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   newVal);
             }));
 
-    android.widget.Button targetBtn = new android.widget.Button(activity);
-    targetBtn.setAllCaps(false);
-    targetBtn.setText(
-        "📱 Choose Which Apps Close Mini-Browsers ("
-            + (targeted.isEmpty()
-                ? "Currently: All Unmanaged Apps"
-                : "Currently: " + targeted.size() + " Selected Apps")
-            + ")…");
-    targetBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showBlockedInAppWebViewAppsPicker();
-        });
-    root.addView(targetBtn);
-
-    scroll.addView(root);
-
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
-            .setTitle("In-App Mini-Browser Protection (WebViews)")
-            .setView(scroll)
+            .setTitle("🌐 In-App Mini-Browser Rules (WebViews)")
+            .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
@@ -4692,24 +6361,170 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) modeLabel = "Discreet";
     else if (toastMode == SelfControlManager.TOAST_MODE_SILENT) modeLabel = "Silent";
 
-    String[] options = {
-      "📋 View Recent Blocked Events Audit Log (" + logs.size() + " recorded)",
-      "🔔 Action Feedback Mode (Currently: " + modeLabel + ")"
-    };
+    int baseDelaySec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "📋 View Recent Blocked Events Audit Log",
+            logs.size() + " event(s) recorded — inspect & 1-tap allowlist false positives.",
+            false,
+            this::showBlockedEventsLogDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🔔 Bottom Popup Hint (Toast) Style",
+            "Current: " + modeLabel + " — shown on 1st-hit app back-outs & cleared search text.",
+            false,
+            this::showToastModeDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "⏱️ Mandatory Block Page Wait Delay",
+            "Current: " + baseDelaySec + "s base (escalates on repeat attempts & Orange traps).",
+            false,
+            this::showBlockPageDelayConfigDialog));
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "Block Action Feedback & Audit Log",
+        null,
+        null,
+        false,
+        items,
+        getString(android.R.string.cancel));
+  }
+
+  private void showBlockPageDelayConfigDialog() {
+    showBlockPageDelayConfigDialog(getActivity(), this::refreshAllUi);
+  }
+
+  static void showBlockPageDelayConfigDialog(Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final int currentSec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
+    final int[] presetValues = {1, 2, 3, 5, 10, 15, 30};
+    String[] titles = new String[presetValues.length + 1];
+    String[] subtitles = new String[presetValues.length + 1];
+    int selectedIdx = presetValues.length;
+    for (int i = 0; i < presetValues.length; i++) {
+      int sec = presetValues[i];
+      int trapFirst = Math.max(sec * 2, 5);
+      if (sec == currentSec) {
+        selectedIdx = i;
+      }
+      titles[i] =
+          sec
+              + "s Base Wait"
+              + (sec == SelfControlManager.DEFAULT_BLOCK_PAGE_BASE_DELAY_SECONDS ? " (Default)" : "");
+      subtitles[i] =
+          "Standard: "
+              + sec
+              + "s / "
+              + (sec * 2)
+              + "s / "
+              + (sec * 3)
+              + "s…  |  🟠 Trap: "
+              + trapFirst
+              + "s / "
+              + (trapFirst * 2)
+              + "s…";
+    }
+    titles[presetValues.length] = "✏️ Custom Seconds (1–120s)";
+    subtitles[presetValues.length] = "Current: " + currentSec + "s — enter any duration 1 to 120s.";
+
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "⏱️ Mandatory Block Page Wait",
+        "Controls how long you must pause before tapping 'Go Back Safely' on full-screen Block Pages:",
+        titles,
+        subtitles,
+        selectedIdx,
+        null,
+        null,
+        which -> {
+          if (which < presetValues.length) {
+            applyOrQueueBlockPageDelaySeconds(activity, presetValues[which], onChanged);
+          } else {
+            showCustomBlockPageDelayInputDialog(activity, currentSec, onChanged);
+          }
+        });
+  }
+
+  private static void showCustomBlockPageDelayInputDialog(
+      Activity activity, int currentSec, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setText(String.valueOf(currentSec));
+    input.setSelection(input.getText().length());
+    input.setHint("Seconds between 1 and 120");
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    LinearLayout wrap = new LinearLayout(activity);
+    wrap.setOrientation(LinearLayout.VERTICAL);
+    wrap.setPadding(pad, pad / 2, pad, pad / 4);
+    TextView msg = new TextView(activity);
+    msg.setText(
+        "Enter base wait in seconds (1–120s). Repeat attempts multiply this wait automatically, and Orange Trap Boxes start at max(2x, 5s). Reducing the delay waits for your Self-Control cooldown.");
+    msg.setTextSize(12.5f);
+    msg.setPadding(0, 0, 0, pad / 3);
+    wrap.addView(msg);
+    wrap.addView(input);
 
     new AlertDialog.Builder(activity)
-        .setTitle("Block Action Feedback & Audit Log")
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which == 0) {
-                showBlockedEventsLogDialog();
-              } else {
-                showToastModeDialog();
+        .setTitle("Custom Block Page Wait (Seconds)")
+        .setView(wrap)
+        .setPositiveButton(
+            "Save",
+            (d, w) -> {
+              String raw = input.getText().toString().trim();
+              try {
+                int parsed = Integer.parseInt(raw);
+                applyOrQueueBlockPageDelaySeconds(activity, parsed, onChanged);
+              } catch (NumberFormatException e) {
+                Toast.makeText(activity, "Enter a valid number (1–120).", Toast.LENGTH_SHORT).show();
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private static void applyOrQueueBlockPageDelaySeconds(
+      Activity activity, int requestedSec, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int currentSec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
+    int targetSec = SelfControlManager.clampBlockPageBaseDelaySeconds(requestedSec);
+    if (targetSec == currentSec) {
+      Toast.makeText(
+              activity, "Block Page wait is already " + targetSec + "s.", Toast.LENGTH_SHORT)
+          .show();
+      return;
+    }
+    boolean tightening = SelfControlManager.isBlockPageDelayTightening(currentSec, targetSec);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin = SelfControlManager.getDelayMinutes(activity);
+
+    if ((tightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setBlockPageBaseDelaySecondsDirect(activity, targetSec);
+      Toast.makeText(
+              activity,
+              "Block Page mandatory wait set to " + targetSec + "s base (escalating).",
+              Toast.LENGTH_SHORT)
+          .show();
+      if (onChanged != null) onChanged.run();
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS,
+          SelfControlManager.ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS,
+          "",
+          Integer.toString(targetSec),
+          "Set Block Page Mandatory Wait to " + targetSec + "s");
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      if (onChanged != null) onChanged.run();
+    }
   }
 
   private void showCustomizeBuiltinPackDialog() {
@@ -4718,11 +6533,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     final String[] titles = {
-      "Adult Websites & High-Yield Domain Stems (~8,900 sites)",
-      "Performer Names & Explicit Search Phrases (~9,700 terms)",
-      "Web Proxies, Mirrors & Cloud Browsers (~6,700 proxies)",
+      "Adult Websites & Domain Stems",
+      "Performer Names & Explicit Phrases",
+      "Web Proxies, Mirrors & Cloud Browsers",
       "AI-NSFW, Deepfake & Undress Generators",
-      "Anonymous Social Viewers (Imginn, Sotwe, TwStalker, Nitter…)"
+      "Anonymous Social Viewers"
+    };
+    final String[] subs = {
+      "~8,900 explicit websites & domains",
+      "~9,700 explicit terms & performer names",
+      "~6,700 web proxies & circumvention mirrors",
+      "AI nudify & deepfake tools",
+      "Imginn, Sotwe, TwStalker, Nitter, etc."
     };
     final boolean[] originalChecked = {
       SelfControlManager.isPackSubAdultDomainsEnabled(activity),
@@ -4731,60 +6553,63 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       SelfControlManager.isPackSubAiNsfwEnabled(activity),
       SelfControlManager.isPackSubAnonViewersEnabled(activity)
     };
-    final boolean[] checked = originalChecked.clone();
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (int i = 0; i < titles.length; i++) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(titles[i], subs[i], originalChecked[i]));
+    }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_customize_pack_title)
-        .setMultiChoiceItems(
-            titles,
-            checked,
-            (dialog, which, isChecked) -> checked[which] = isChecked)
-        .setPositiveButton(
-            android.R.string.ok,
-            (d, w) -> {
-              boolean anyLoosened = false;
-              for (int i = 0; i < 5; i++) {
-                if (originalChecked[i] && !checked[i]) {
-                  anyLoosened = true;
-                  break;
-                }
-              }
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES, "");
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        getString(R.string.self_control_customize_pack_title),
+        "Choose which built-in protection packs stay enforced:",
+        false,
+        entries,
+        "Save Categories",
+        null,
+        null,
+        checked -> {
+          boolean anyLoosened = false;
+          for (int i = 0; i < 5; i++) {
+            if (originalChecked[i] && !checked[i]) {
+              anyLoosened = true;
+              break;
+            }
+          }
+          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES, "");
 
-              if ((!anyLoosened && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setPackSubCategoriesDirect(
-                    activity, checked[0], checked[1], checked[2], checked[3], checked[4]);
-                Toast.makeText(activity, "Built-in pack categories updated", Toast.LENGTH_SHORT)
-                    .show();
-              } else {
-                String csv =
-                    checked[0]
-                        + ","
-                        + checked[1]
-                        + ","
-                        + checked[2]
-                        + ","
-                        + checked[3]
-                        + ","
-                        + checked[4];
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES,
-                    SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES,
-                    "",
-                    csv,
-                    getString(R.string.self_control_pending_pack_categories));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+          if ((!anyLoosened && instantAllowed) || delayMin == 0) {
+            SelfControlManager.setPackSubCategoriesDirect(
+                activity, checked[0], checked[1], checked[2], checked[3], checked[4]);
+            Toast.makeText(activity, "Built-in pack categories updated", Toast.LENGTH_SHORT)
+                .show();
+          } else {
+            String csv =
+                checked[0]
+                    + ","
+                    + checked[1]
+                    + ","
+                    + checked[2]
+                    + ","
+                    + checked[3]
+                    + ","
+                    + checked[4];
+            SelfControlManager.queuePendingChange(
+                activity,
+                SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES,
+                SelfControlManager.ACTION_TYPE_SET_PACK_SUB_CATEGORIES,
+                "",
+                csv,
+                getString(R.string.self_control_pending_pack_categories));
+            Toast.makeText(
+                    activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                .show();
+          }
+          refreshAllUi();
+        });
   }
 
   private void showBuiltinPackExceptionsDialog() {
@@ -4860,8 +6685,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       Toast.makeText(
               context,
               enable
-                  ? "Accessibility Guard locked in Android Settings"
-                  : "Accessibility Guard unlocked in Settings",
+                  ? "CoreDPC Accessibility service entry locked in Settings"
+                  : "CoreDPC Accessibility lock disabled",
               Toast.LENGTH_SHORT)
           .show();
       refreshAllUi();
@@ -4873,6 +6698,35 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           getString(
               R.string.self_control_pending_lock_accessibility,
               enable ? "Enable" : "Disable"));
+    }
+  }
+
+  private void handleLockAccessibilityInstalledAppsToggle(boolean enable) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS, "");
+
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setLockAccessibilityInstalledAppsDirect(context, enable);
+      Toast.makeText(
+              context,
+              enable
+                  ? "'Installed Apps' Accessibility submenu locked in Settings"
+                  : "'Installed Apps' Accessibility submenu unlocked",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS,
+          "",
+          Boolean.toString(enable),
+          (enable ? "Lock" : "Unlock") + " Entire 'Installed Apps' Accessibility Submenu");
     }
   }
 
@@ -4891,8 +6745,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       Toast.makeText(
               activity,
               enable
-                  ? "Special App Access screens locked in Android Settings"
-                  : "Special App Access screens unlocked in Settings",
+                  ? "All Special App Access screens locked in Android Settings"
+                  : "Special App Access screen locks disabled",
               Toast.LENGTH_SHORT)
           .show();
       refreshAllUi();
@@ -4908,21 +6762,180 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
+  private void appendSpecialAccessLockControls(
+      Activity activity, LinearLayout root, AlertDialog[] dlgRef, Runnable onReturnToHub) {
+    Set<String> lockedSpecial = SelfControlManager.getLockedSpecialPermissions(activity);
+    int total = SelfControlManager.ALL_SPECIAL_PERMISSION_KEYS.length;
+    boolean specialLocked = !lockedSpecial.isEmpty();
+    String statusDesc =
+        specialLocked
+            ? ("Active: "
+                + lockedSpecial.size()
+                + "/"
+                + total
+                + " categories locked — tap to Lock All, Unlock All, pick categories, or read OEM Element Picker tips.")
+            : "Off — tap to lock Usage Access, Overlay, Device Admin & other Special Access screens across OEMs, or learn OEM Element Picker per-app targeting.";
+    root.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🔒 Special App Access Locks (" + lockedSpecial.size() + "/" + total + ")",
+            statusDesc,
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showGranularSpecialPermissionsDialog(onReturnToHub);
+            }));
+  }
+
+  private void showGranularSpecialPermissionsDialog(Runnable onReturnToHub) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String[] keys = SelfControlManager.ALL_SPECIAL_PERMISSION_KEYS;
+    String[] labels = {
+      "Special App Access Main Hub",
+      "Usage Data Access",
+      "Appear on Top / Display Over Other Apps",
+      "Device Admin Apps",
+      "Alarms & Reminders",
+      "Modify System Settings",
+      "Notification Access",
+      "All Files Access & Install Unknown Apps"
+    };
+    String[] subs = {
+      "Blocks the top-level Special App Access menu.",
+      "Protects Screen Time & App Shield stats permission.",
+      "Prevents revoking overlay banners & block pages.",
+      "Blocks deactivating Device Admin screens.",
+      "Keeps scheduled wake/timer permissions intact.",
+      "Blocks revoking system setting modification access.",
+      "Protects notification listener permissions.",
+      "Locks All Files & Unknown Sources Special Access screens."
+    };
+    Set<String> current = new HashSet<>(SelfControlManager.getLockedSpecialPermissions(activity));
+    final Set<String> working = new HashSet<>(current);
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "ℹ️ OEM Element Picker vs Category Lock Guide",
+            "How to lock just ONE app toggle (Samsung One UI / Xiaomi HyperOS / Pixel) vs blocking an entire Special Access screen.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showSpecialAccessLockInfoDialog(() -> showGranularSpecialPermissionsDialog(onReturnToHub));
+            }));
+
+    boolean allLocked = working.size() >= keys.length;
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            allLocked ? "🔓 Quick Action: Unlock All Special Access Screens" : "🔒 Quick Action: Lock All 8 Special Access Screens",
+            allLocked
+                ? "Unlocks all categories at once (subject to cooldown delay)."
+                : "Immediately locks all Special App Access menus & lists across Android Settings.",
+            !allLocked,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              handleLockSpecialAccessToggle(!allLocked, onReturnToHub);
+            }));
+
+    for (int i = 0; i < keys.length; i++) {
+      final String k = keys[i];
+      sc.body.addView(
+          SelfControlDialogUi.createSwitchCard(
+              activity,
+              labels[i],
+              subs[i],
+              working.contains(k),
+              (sw, checked) -> {
+                if (checked) {
+                  working.add(k);
+                } else {
+                  working.remove(k);
+                }
+              }));
+    }
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🔒 Special App Access Locks")
+            .setView(sc.scrollView)
+            .setPositiveButton(
+                "Save",
+                (d, w) -> {
+                  if (working.equals(current)) {
+                    SelfControlManager.removePendingChange(
+                        activity, SelfControlManager.ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS);
+                    if (onReturnToHub != null) onReturnToHub.run();
+                    return;
+                  }
+                  boolean isTightening = SelfControlManager.isSetTightening(current, working);
+                  boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+                  int delayMin =
+                      SelfControlManager.getEffectiveDelayMinutesForAction(
+                          activity,
+                          SelfControlManager.ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS,
+                          "");
+                  if ((isTightening && instantAllowed) || delayMin == 0) {
+                    SelfControlManager.setLockedSpecialPermissionsDirect(activity, working);
+                    Toast.makeText(
+                            activity,
+                            "Locked special permissions updated ("
+                                + working.size()
+                                + "/"
+                                + keys.length
+                                + ")",
+                            Toast.LENGTH_SHORT)
+                        .show();
+                    refreshAllUi();
+                    if (onReturnToHub != null) onReturnToHub.run();
+                  } else {
+                    String jsonStr = new org.json.JSONArray(working).toString();
+                    confirmAndQueuePendingChange(
+                        SelfControlManager.ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS,
+                        "",
+                        jsonStr,
+                        "Update Locked Special App Access Categories ("
+                            + working.size()
+                            + "/"
+                            + keys.length
+                            + ")");
+                  }
+                })
+            .setNegativeButton(
+                "Back",
+                (d, w) -> {
+                  if (onReturnToHub != null) onReturnToHub.run();
+                })
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
   private void showSpecialAccessLockInfoDialog(Runnable onBack) {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
     String infoText =
-        "🔒 WHY LOCK SPECIAL APP ACCESS SCREENS?\n\n"
-            + "• On many OEMs (such as Samsung One UI and Xiaomi HyperOS), Android's 'Special app access' screens—including Usage Data Access, Appear on Top (Display over other apps), Notification Access, Alarms & Reminders, All Files Access, Modify System Settings, and Device Admin Apps—display toggle switches directly on a flat list of apps without opening a per-app detail page.\n\n"
-            + "• When this option is ON, CoreDPC immediately blocks opening the Special App Access menu and those toggle lists in Android Settings, preventing anyone from flipping off Usage Access or Overlay permissions for CoreDPC or your Protected Companion Apps.\n\n"
-            + "💡 SETUP TIP:\n"
-            + "1. First, grant Usage Access, Appear on Top, or Notification Access to CoreDPC and any companion apps you want to use.\n"
-            + "2. Then turn ON 'Lock Special App Access Screens in Settings'.\n"
-            + "3. Turning this option OFF later will require waiting out your Cooldown Delay.";
+        "🔒 CATEGORY LOCKS vs 🎯 PER-APP OEM ELEMENT PICKER\n\n"
+            + "• Why Special Access screens need care:\n"
+            + "On Samsung One UI, Xiaomi HyperOS, and Stock Pixel, Special App Access screens (Usage Data Access, Appear on Top, Notification Access, Device Admin, Alarms, Modify System Settings) place switches directly on the app list.\n\n"
+            + "• Option A — Quick Category Lock (Here):\n"
+            + "Leave the whole list open OR lock specific categories here so Settings auto-ejects whenever you enter Usage Access, Overlay, Device Admin, etc. Note: Turn OFF temporarily when installing a brand-new app that needs Overlay/Usage permissions.\n\n"
+            + "• Option B — Precision Single-Row OEM Element Picker:\n"
+            + "Want Usage Access or Appear on Top usable for other apps while ONLY locking CoreDPC / your Companion App's switch?\n"
+            + "1. Keep all categories OFF here except what you want.\n"
+            + "2. Open Shields → Custom UI & Webpage Element Blocker → Capture Floating Element Picker.\n"
+            + "3. Walk into Settings → Special App Access → e.g. Usage data access, tap Target UI, and tap specifically on CoreDPC's row/switch! CoreDPC extracts that row's OEM view-id/bounds and guards ONLY that row (recommended for Pixel & Samsung One UI 6+/7+).\n"
+            + "• Note on Xiaomi HyperOS / Older MIUI: MIUI often nests dynamic RecyclerView rows without unique IDs per app, so locking the specific category here is much stronger on HyperOS.";
     new AlertDialog.Builder(activity)
-        .setTitle("ℹ️ Special App Access Lock")
+        .setTitle("ℹ️ Special Access & OEM Picker Guide")
         .setMessage(infoText)
         .setPositiveButton(
             android.R.string.ok,
@@ -4940,52 +6953,48 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     List<String> allPkgs = getLauncherPackageList(activity);
-    Set<String> currentExempt =
+    Set<String> originalExempt =
         new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
-    Set<String> originalExempt = new HashSet<>(currentExempt);
 
-    String[] labels = new String[allPkgs.size()];
-    boolean[] checked = new boolean[allPkgs.size()];
-    for (int i = 0; i < allPkgs.size(); i++) {
-      String pkg = allPkgs.get(i);
-      labels[i] = SelfControlManager.getAppLabel(activity, pkg) + " (" + pkg + ")";
-      checked[i] = currentExempt.contains(pkg);
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : allPkgs) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg), pkg, originalExempt.contains(pkg)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("✅ Exempt Safe / Study Apps from Screen Scanner")
-        .setMultiChoiceItems(
-            labels,
-            checked,
-            (dialog, which, isChecked) -> {
-              if (isChecked) {
-                currentExempt.add(allPkgs.get(which));
-              } else {
-                currentExempt.remove(allPkgs.get(which));
-              }
-            })
-        .setNeutralButton(
-            "✨ Auto-Add Safe Study Apps",
-            (dialog, which) -> {
-              Set<String> recommended =
-                  SelfControlManager.getRecommendedSafeProductivityApps(activity);
-              if (recommended.isEmpty()) {
-                Toast.makeText(
-                        activity,
-                        "No additional productivity/study apps (Docs, Drive, Keep, Notion, etc.) detected on device.",
-                        Toast.LENGTH_LONG)
-                    .show();
-                return;
-              }
-              currentExempt.addAll(recommended);
-              saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt);
-            })
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) ->
-                saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt))
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "✅ Exempt Safe / Study Apps from Scanner",
+        "Checked apps are completely skipped by keyword & link scanning:",
+        true,
+        entries,
+        "Save Exempt Apps",
+        "✨ Auto-Add Study Apps",
+        () -> {
+          Set<String> recommended =
+              SelfControlManager.getRecommendedSafeProductivityApps(activity);
+          if (recommended.isEmpty()) {
+            Toast.makeText(
+                    activity,
+                    "No additional productivity/study apps (Docs, Drive, Keep, Notion, etc.) detected on device.",
+                    Toast.LENGTH_LONG)
+                .show();
+            return;
+          }
+          Set<String> merged = new HashSet<>(originalExempt);
+          merged.addAll(recommended);
+          saveOrQueueKeywordExemptApps(activity, originalExempt, merged);
+        },
+        checked -> {
+          Set<String> currentExempt = new HashSet<>();
+          for (int i = 0; i < allPkgs.size(); i++) {
+            if (checked[i]) {
+              currentExempt.add(allPkgs.get(i));
+            }
+          }
+          saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt);
+        });
   }
 
   private void saveOrQueueKeywordExemptApps(
@@ -5017,6 +7026,445 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     refreshAllUi();
   }
 
+  private void showAppShieldModeDialog(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int curMode = SelfControlManager.getAppShieldMode(activity);
+    boolean isStrict = (curMode == SelfControlManager.APP_SHIELD_MODE_STRICT);
+
+    Set<String> customFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+    Set<String> customWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+    Set<String> exempt = SelfControlManager.getKeywordExemptPackages(activity);
+    int overrideCount = customFull.size() + customWeb.size() + exempt.size();
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Choose Shield Mode + Per-App Tiers",
+            "Pick Smart Balanced or Strict All-App Scan below. Your per-app tier overrides (Full Scan / Links-Only / Trusted Exempt) always take priority inside whichever mode you choose."));
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            (!isStrict ? "✅ " : "") + "🛡️ Smart Shield (Recommended)",
+            "Browsers & high-risk social apps get Full Scan; everyday apps (Notes, Email, Banking) check links & mini-browsers safely with zero false-positives.",
+            !isStrict,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              saveOrQueueAppShieldMode(activity, SelfControlManager.APP_SHIELD_MODE_SMART);
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            (isStrict ? "✅ " : "") + "🔒 Strict Shield (Scan Everything)",
+            "Every app device-wide gets full keyword, adult-term, and link scanning (except apps explicitly added to your Trusted Exempt tier below).",
+            isStrict,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              saveOrQueueAppShieldMode(activity, SelfControlManager.APP_SHIELD_MODE_STRICT);
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "📱 Customize Scan Level Per App (" + overrideCount + " overrides)",
+            "Add or move any app into 🔴 Full Scan ("
+                + customFull.size()
+                + "), 🟡 Links-Only ("
+                + customWeb.size()
+                + "), or 🟢 Trusted Exempt ("
+                + exempt.size()
+                + " — skips Screen & WebView text scanner).",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showManageAppTiersDialog(activity);
+            }));
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🛡️ Select App Shield Protection Mode")
+            .setView(sc.scrollView)
+            .setNegativeButton("Back", (d, w) -> showAppProtectionTiersHubDialog())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void saveOrQueueAppShieldMode(Activity activity, int newMode) {
+    int curMode = SelfControlManager.getAppShieldMode(activity);
+    if (curMode == newMode) {
+      showAppProtectionTiersHubDialog();
+      return;
+    }
+    boolean isTightening = (newMode == SelfControlManager.APP_SHIELD_MODE_STRICT);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_APP_SHIELD_MODE, "");
+
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setAppShieldModeDirect(activity, newMode);
+      String modeName =
+          newMode == SelfControlManager.APP_SHIELD_MODE_STRICT
+              ? "Strict Shield (Scan Everything)"
+              : "Smart Shield (Recommended)";
+      Toast.makeText(activity, "App Shield Mode: " + modeName, Toast.LENGTH_SHORT).show();
+      refreshAllUi();
+      showAppProtectionTiersHubDialog();
+    } else {
+      String modeName =
+          newMode == SelfControlManager.APP_SHIELD_MODE_STRICT
+              ? "Strict Shield"
+              : "Smart Shield";
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_APP_SHIELD_MODE,
+          SelfControlManager.ACTION_TYPE_SET_APP_SHIELD_MODE,
+          String.valueOf(curMode),
+          String.valueOf(newMode),
+          "App Shield Mode: " + modeName);
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      refreshAllUi();
+    }
+  }
+
+  private void showDefaultUncategorizedTierDialog(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int curTier = SelfControlManager.getDefaultUncategorizedTier(activity);
+    String[] titles = {
+      "🟡 Links & Mini-Browsers Only (Safe for Normal Text — Recommended)",
+      "🔴 Full Screen Scan"
+    };
+    String[] subtitles = {
+      "In Smart Shield, newly installed/uncategorized apps never block ordinary notes/chat words, while still filtering embedded mini-browsers & links.",
+      "In Smart Shield, newly installed/uncategorized apps get full keyword + WebView scanning."
+    };
+    int checked = (curTier == SelfControlManager.APP_TIER_FULL_SCAN) ? 1 : 0;
+
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "⚙️ Default for New / Uncategorized Apps",
+        "Applies ONLY in Smart Shield when Android doesn't tag a newly installed app's category (Strict Shield already scans every non-exempt app):",
+        titles,
+        subtitles,
+        checked,
+        null,
+        null,
+        which -> {
+          int targetTier =
+              which == 1
+                  ? SelfControlManager.APP_TIER_FULL_SCAN
+                  : SelfControlManager.APP_TIER_WEB_ONLY;
+          saveOrQueueDefaultUncategorizedTier(activity, targetTier);
+        });
+  }
+
+  private void saveOrQueueDefaultUncategorizedTier(Activity activity, int newTier) {
+    int curTier = SelfControlManager.getDefaultUncategorizedTier(activity);
+    if (curTier == newTier) {
+      return;
+    }
+    boolean isTightening = (newTier == SelfControlManager.APP_TIER_FULL_SCAN);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER, "");
+
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setDefaultUncategorizedTierDirect(activity, newTier);
+      Toast.makeText(
+              activity,
+              newTier == SelfControlManager.APP_TIER_FULL_SCAN
+                  ? "Uncategorized apps default: Full Scan"
+                  : "Uncategorized apps default: Web-Only Shield",
+              Toast.LENGTH_SHORT)
+          .show();
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER,
+          SelfControlManager.ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER,
+          String.valueOf(curTier),
+          String.valueOf(newTier),
+          "Uncategorized Apps Default: "
+              + (newTier == SelfControlManager.APP_TIER_FULL_SCAN
+                  ? "Full Scan"
+                  : "Web-Only Shield"));
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+    refreshAllUi();
+  }
+
+  private void showManageAppTiersDialog(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<String> pkgs = getLauncherPackageList(activity);
+    Set<String> customFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+    Set<String> customWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+    Set<String> exempt = SelfControlManager.getKeywordExemptPackages(activity);
+    for (String pkg : customFull) {
+      if (!pkgs.contains(pkg)) pkgs.add(pkg);
+    }
+    for (String pkg : customWeb) {
+      if (!pkgs.contains(pkg)) pkgs.add(pkg);
+    }
+    for (String pkg : exempt) {
+      if (!pkgs.contains(pkg)) pkgs.add(pkg);
+    }
+    Collections.sort(
+        pkgs,
+        (a, b) -> {
+          String la = SelfControlManager.getAppLabel(activity, a);
+          String lb = SelfControlManager.getAppLabel(activity, b);
+          return la.compareToIgnoreCase(lb);
+        });
+
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "➕ Batch Add Apps → 🔴 Full Screen Scan Tier",
+            "Quickly assign multiple apps to scan all text + embedded WebViews.",
+            true,
+            () -> showBatchAddAppsToTierDialog(activity, SelfControlManager.APP_TIER_FULL_SCAN)));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "➕ Batch Add Apps → 🟡 Links & Mini-Browsers Only Tier",
+            "Quickly assign apps to ignore normal text while filtering embedded links/WebViews.",
+            true,
+            () -> showBatchAddAppsToTierDialog(activity, SelfControlManager.APP_TIER_WEB_ONLY)));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "➕ Batch Add Apps → 🟢 Trusted Exempt Tier",
+            "Skips 100% of Accessibility screen & in-app mini-browser/WebView text scanning.",
+            true,
+            () -> showBatchAddAppsToTierDialog(activity, SelfControlManager.APP_TIER_EXEMPT)));
+
+    for (String pkg : pkgs) {
+      String label = SelfControlManager.getAppLabel(activity, pkg);
+      int tier = SelfControlManager.getEffectiveAppTier(activity, pkg);
+      String tierBadge =
+          tier == SelfControlManager.APP_TIER_FULL_SCAN
+              ? "🔴 Full Scan"
+              : tier == SelfControlManager.APP_TIER_EXEMPT
+                  ? "🟢 Trusted Exempt"
+                  : "🟡 Links & Mini-Browsers Only";
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              label,
+              tierBadge + " • " + pkg,
+              false,
+              () ->
+                  showSingleAppTierChooser(
+                      activity, pkg, () -> showManageAppTiersDialog(activity))));
+    }
+
+    SelfControlDialogUi.showSearchableActionListDialog(
+        activity,
+        "📱 Customize Scan Level Per App",
+        "Batch-add apps to any tier at the top, or tap an individual app below:",
+        true,
+        items,
+        "Done",
+        "✨ Reset Defaults",
+        () -> {
+          SelfControlManager.setHighRiskUgcPackagesDirect(
+              activity, SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES);
+          SelfControlManager.setCustomTierPackagesDirect(
+              activity,
+              SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES,
+              Collections.emptySet());
+          Toast.makeText(activity, "App tiers reset to smart defaults", Toast.LENGTH_SHORT)
+              .show();
+          refreshAllUi();
+          showManageAppTiersDialog(activity);
+        });
+  }
+
+  private void showBatchAddAppsToTierDialog(Activity activity, int targetTier) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<String> pkgs = getLauncherPackageList(activity);
+    Collections.sort(
+        pkgs,
+        (a, b) ->
+            SelfControlManager.getAppLabel(activity, a)
+                .compareToIgnoreCase(SelfControlManager.getAppLabel(activity, b)));
+
+    String tierTitle =
+        targetTier == SelfControlManager.APP_TIER_FULL_SCAN
+            ? "🔴 Full Screen Scan Tier"
+            : targetTier == SelfControlManager.APP_TIER_EXEMPT
+                ? "🟢 Trusted Exempt Tier"
+                : "🟡 Links & Mini-Browsers Only Tier";
+
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : pkgs) {
+      int cur = SelfControlManager.getEffectiveAppTier(activity, pkg);
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg),
+              pkg,
+              cur == targetTier));
+    }
+
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "Assign to " + tierTitle,
+        targetTier == SelfControlManager.APP_TIER_EXEMPT
+            ? "Checked apps skip 100% of Accessibility screen & in-app WebView text scanning."
+            : "Check every app that should use " + tierTitle + ":",
+        true,
+        entries,
+        "Apply Tier",
+        "Back",
+        () -> showManageAppTiersDialog(activity),
+        checked -> {
+          Set<String> customFull =
+              new HashSet<>(SelfControlManager.getCustomTierFullScanPackages(activity));
+          Set<String> customWeb =
+              new HashSet<>(SelfControlManager.getCustomTierWebOnlyPackages(activity));
+          Set<String> exempt =
+              new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
+          Set<String> ugc =
+              new HashSet<>(SelfControlManager.getHighRiskUgcPackages(activity));
+
+          for (int i = 0; i < pkgs.size(); i++) {
+            String pkg = pkgs.get(i);
+            boolean inThisTier = checked[i];
+            if (inThisTier) {
+              if (targetTier == SelfControlManager.APP_TIER_FULL_SCAN) {
+                customFull.add(pkg);
+                customWeb.remove(pkg);
+                exempt.remove(pkg);
+                ugc.add(pkg);
+              } else if (targetTier == SelfControlManager.APP_TIER_WEB_ONLY) {
+                customFull.remove(pkg);
+                customWeb.add(pkg);
+                exempt.remove(pkg);
+                ugc.remove(pkg);
+              } else {
+                customFull.remove(pkg);
+                customWeb.remove(pkg);
+                exempt.add(pkg);
+                ugc.remove(pkg);
+              }
+            } else {
+              if (targetTier == SelfControlManager.APP_TIER_FULL_SCAN) {
+                customFull.remove(pkg);
+                ugc.remove(pkg);
+              } else if (targetTier == SelfControlManager.APP_TIER_WEB_ONLY) {
+                customWeb.remove(pkg);
+              } else {
+                exempt.remove(pkg);
+              }
+            }
+          }
+
+          SelfControlManager.setCustomTierPackagesDirect(activity, customFull, customWeb);
+          SelfControlManager.setKeywordExemptPackagesDirect(activity, exempt);
+          SelfControlManager.setHighRiskUgcPackagesDirect(activity, ugc);
+          Toast.makeText(activity, "Updated " + tierTitle, Toast.LENGTH_SHORT).show();
+          refreshAllUi();
+          showManageAppTiersDialog(activity);
+        });
+  }
+
+  private void showSingleAppTierChooser(Activity activity, String pkg, Runnable onDone) {
+    String label = SelfControlManager.getAppLabel(activity, pkg);
+    int currentTier = SelfControlManager.getEffectiveAppTier(activity, pkg);
+    int autoTier = SelfControlManager.getAutoDetectedTier(activity, pkg);
+
+    String[] titles = {
+      "🔴 Tier 1: Full Screen Scan",
+      "🟡 Tier 2: Links & Mini-Browsers Only (Safe for Normal Text)",
+      "🟢 Tier 3: Trusted Exempt (Skips Screen & WebView Scanner)",
+      "✨ Auto-Detect ("
+          + (autoTier == SelfControlManager.APP_TIER_FULL_SCAN
+              ? "🔴 Full Scan"
+              : "🟡 Links & Mini-Browsers Only")
+          + ")"
+    };
+    String[] subtitles = {
+      "Scans all screen text + embedded mini-browsers + links (best for Social/Chat/Browsers).",
+      "Ignores ordinary native text (notes, chats, books), filters embedded WebViews & links.",
+      "Skips 100% of Accessibility screen & in-app mini-browser/WebView text scanning for this app.",
+      "Restores smart default classification for " + label + "."
+    };
+
+    int checked =
+        currentTier == SelfControlManager.APP_TIER_FULL_SCAN
+            ? 0
+            : currentTier == SelfControlManager.APP_TIER_WEB_ONLY
+                ? 1
+                : 2;
+
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "Set Scan Level: " + label,
+        "Package: " + pkg,
+        titles,
+        subtitles,
+        checked,
+        null,
+        null,
+        which -> {
+          Set<String> customFull =
+              new HashSet<>(SelfControlManager.getCustomTierFullScanPackages(activity));
+          Set<String> customWeb =
+              new HashSet<>(SelfControlManager.getCustomTierWebOnlyPackages(activity));
+          Set<String> exempt =
+              new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
+          Set<String> ugc =
+              new HashSet<>(SelfControlManager.getHighRiskUgcPackages(activity));
+
+          if (which == 0) {
+            customFull.add(pkg);
+            customWeb.remove(pkg);
+            exempt.remove(pkg);
+            ugc.add(pkg);
+          } else if (which == 1) {
+            customFull.remove(pkg);
+            customWeb.add(pkg);
+            exempt.remove(pkg);
+            ugc.remove(pkg);
+          } else if (which == 2) {
+            customFull.remove(pkg);
+            customWeb.remove(pkg);
+            exempt.add(pkg);
+            ugc.remove(pkg);
+          } else if (which == 3) {
+            customFull.remove(pkg);
+            customWeb.remove(pkg);
+            exempt.remove(pkg);
+            if (SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES.contains(pkg)) {
+              ugc.add(pkg);
+            } else {
+              ugc.remove(pkg);
+            }
+          }
+
+          SelfControlManager.setCustomTierPackagesDirect(activity, customFull, customWeb);
+          SelfControlManager.setKeywordExemptPackagesDirect(activity, exempt);
+          SelfControlManager.setHighRiskUgcPackagesDirect(activity, ugc);
+
+          Toast.makeText(activity, label + " updated", Toast.LENGTH_SHORT).show();
+          refreshAllUi();
+          if (onDone != null) {
+            onDone.run();
+          }
+        });
+  }
+
   private void showBlockedInAppWebViewAppsPicker() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -5031,87 +7479,183 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
 
-    Set<String> currentBlocked =
+    Set<String> originalBlocked =
         new HashSet<>(SelfControlManager.getBlockedInAppWebViewPackages(activity));
-    Set<String> originalBlocked = new HashSet<>(currentBlocked);
-
-    String[] labels = new String[allPkgs.size()];
-    boolean[] checked = new boolean[allPkgs.size()];
-    for (int i = 0; i < allPkgs.size(); i++) {
-      String pkg = allPkgs.get(i);
-      labels[i] = SelfControlManager.getAppLabel(activity, pkg) + " (" + pkg + ")";
-      checked[i] = currentBlocked.contains(pkg);
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : allPkgs) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg),
+              pkg,
+              originalBlocked.contains(pkg)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_blocked_in_app_webview_apps_title)
-        .setMultiChoiceItems(
-            labels,
-            checked,
-            (dialog, which, isChecked) -> {
-              if (isChecked) {
-                currentBlocked.add(allPkgs.get(which));
-              } else {
-                currentBlocked.remove(allPkgs.get(which));
-              }
-            })
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              // Tightening = adding more apps to be blocked. Loosening = removing apps.
-              boolean isTightening = currentBlocked.containsAll(originalBlocked);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
-              String raw = TextUtils.join(",", currentBlocked);
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        getString(R.string.self_control_blocked_in_app_webview_apps_title),
+        "Checked apps will force-close embedded mini-browsers and push links to your filtered main browser:",
+        true,
+        entries,
+        "Save Selected",
+        getString(R.string.self_control_blocked_in_app_webview_apps_clear_all),
+        () -> {
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
+          if (originalBlocked.isEmpty()) {
+            return;
+          }
+          if (delayMin == 0) {
+            SelfControlManager.setBlockedInAppWebViewPackagesDirect(
+                activity, Collections.emptySet());
+            Toast.makeText(
+                    activity,
+                    "Targeted app list cleared (other WebViews still filtered)",
+                    Toast.LENGTH_SHORT)
+                .show();
+          } else {
+            SelfControlManager.queuePendingChange(
+                activity,
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                "",
+                "",
+                getString(R.string.self_control_pending_blocked_in_app_webviews));
+            Toast.makeText(
+                    activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                .show();
+          }
+          refreshAllUi();
+        },
+        checked -> {
+          Set<String> currentBlocked = new HashSet<>();
+          for (int i = 0; i < allPkgs.size(); i++) {
+            if (checked[i]) {
+              currentBlocked.add(allPkgs.get(i));
+            }
+          }
+          boolean isTightening = currentBlocked.containsAll(originalBlocked);
+          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
+          String raw = TextUtils.join(",", currentBlocked);
 
-              if ((isTightening && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setBlockedInAppWebViewPackagesDirect(activity, currentBlocked);
-                Toast.makeText(activity, "Targeted app list updated", Toast.LENGTH_SHORT).show();
-              } else {
-                SelfControlManager.queuePendingChange(
+          if ((isTightening && instantAllowed) || delayMin == 0) {
+            SelfControlManager.setBlockedInAppWebViewPackagesDirect(activity, currentBlocked);
+            Toast.makeText(activity, "Targeted app list updated", Toast.LENGTH_SHORT).show();
+          } else {
+            SelfControlManager.queuePendingChange(
+                activity,
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
+                "",
+                raw,
+                getString(R.string.self_control_pending_blocked_in_app_webviews));
+            Toast.makeText(
+                    activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                .show();
+          }
+          refreshAllUi();
+        });
+  }
+
+  private void handleEdgeCompanionToggle(
+      Activity activity, AlertDialog[] dlgRef, boolean enable, Runnable onAfterInstant) {
+    if (enable) {
+      SelfControlManager.setEdgeCompanionProtectedDirect(activity, true);
+      Toast.makeText(
+              activity,
+              "Edge added to Protected Guardian Apps (Clear Data & Uninstall locked)",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+      if (onAfterInstant != null) {
+        onAfterInstant.run();
+      }
+    } else {
+      int delayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
+      if (delayMin > 0) {
+        if (dlgRef != null && dlgRef[0] != null) dlgRef[0].dismiss();
+        Set<String> updated =
+            new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+        updated.remove("com.microsoft.emmx");
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
+            "",
+            TextUtils.join(",", updated),
+            "Remove Edge from Protected Companion Apps");
+      } else {
+        SelfControlManager.setEdgeCompanionProtectedDirect(activity, false);
+        refreshAllUi();
+        if (onAfterInstant != null) {
+          onAfterInstant.run();
+        }
+      }
+    }
+  }
+
+  private void showProtectedGuardBoxStyleDialog(Activity activity) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String curAction = SelfControlManager.getProtectedGuardBoxAction(activity);
+    boolean isRed = SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD.equals(curAction);
+    String[] titles = {
+      "🟠 Orange Trap Box (Recommended — Eject + Escalating Timer)",
+      "🟥 Red Shield Box (Passive Visual Cover Only)"
+    };
+    String[] subtitles = {
+      "Places an Orange Trap overlay over CoreDPC Anti-Tamper & Protected Companion Force Stop / Uninstall / Clear Data buttons — tapping triggers a full Block Page with an escalating cooldown timer.",
+      "Draws a solid passive Red Shield over the buttons without triggering the escalating trap block page."
+    };
+    int checked = isRed ? 1 : 0;
+
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        "🟠 Guardian & CoreDPC Visual Shield Style",
+        "Choose how visual boxes behave over CoreDPC Anti-Tamper & Protected App action buttons:",
+        titles,
+        subtitles,
+        checked,
+        null,
+        null,
+        which -> {
+          String targetAction =
+              which == 1
+                  ? SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD
+                  : SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH;
+          if (targetAction.equals(curAction)) {
+            showProtectedCompanionsPicker();
+            return;
+          }
+          boolean isTightening =
+              SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH.equals(targetAction);
+          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION, "");
+          if ((isTightening && instantAllowed) || delayMin == 0) {
+            SelfControlManager.setProtectedGuardBoxActionDirect(activity, targetAction);
+            Toast.makeText(
                     activity,
-                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
-                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
-                    "",
-                    raw,
-                    getString(R.string.self_control_pending_blocked_in_app_webviews));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
-        .setNeutralButton(
-            R.string.self_control_blocked_in_app_webview_apps_clear_all,
-            (dialog, which) -> {
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS, "");
-              if (originalBlocked.isEmpty()) {
-                return;
-              }
-              if (delayMin == 0) {
-                SelfControlManager.setBlockedInAppWebViewPackagesDirect(
-                    activity, Collections.emptySet());
-                Toast.makeText(activity, "Targeted app list cleared (all apps protected)", Toast.LENGTH_SHORT).show();
-              } else {
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
-                    SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
-                    "",
-                    "",
-                    getString(R.string.self_control_pending_blocked_in_app_webviews));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+                    isTightening
+                        ? "Guardian & CoreDPC Anti-Tamper set to Orange Trap Box"
+                        : "Guardian & CoreDPC Anti-Tamper set to Passive Red Shield Box",
+                    Toast.LENGTH_SHORT)
+                .show();
+            refreshAllUi();
+            showProtectedCompanionsPicker();
+          } else {
+            confirmAndQueuePendingChange(
+                SelfControlManager.ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION,
+                "",
+                targetAction,
+                "Switch Guardian & Anti-Tamper Shield Style to Passive Red Shield");
+          }
+        });
   }
 
   private void showProtectedCompanionsPicker() {
@@ -5121,29 +7665,61 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     Set<String> currentCompanions =
         new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+    boolean edgeInstalled =
+        SelfControlManager.getInstalledBrowsers(activity).contains("com.microsoft.emmx");
+    boolean edgeCompanion = SelfControlManager.isEdgeCompanionProtected(activity);
+    String boxAction = SelfControlManager.getProtectedGuardBoxAction(activity);
+    boolean isPassiveRed =
+        SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD.equals(boxAction);
 
-    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
-
-    TextView desc = new TextView(activity);
-    desc.setTextSize(13f);
-    desc.setTextColor(0xFF455A64);
-    desc.setPadding(0, 0, 0, pad / 2);
-    desc.setText(
-        "Protect specific apps (like companion blockers, accountability apps, or tools you never want tampered with). Tap any protected app below to choose which exact protections apply to it:");
-    root.addView(desc);
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Guardian Mode for Critical Apps",
+            "Protects selected apps from uninstall, force-stop, clear data, or permission revocation while keeping Android Settings → Apps usable for normal apps."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            (isPassiveRed ? "🟥 " : "🟠 ")
+                + "Guardian & CoreDPC Shield Style: "
+                + (isPassiveRed ? "Passive Red Shield" : "Orange Trap Box (Recommended)"),
+            isPassiveRed
+                ? "Using passive red shields. Tap to upgrade to Orange Trap Box (blocks + escalating wait timer on tap)."
+                : "Default active: Tapping Force Stop / Uninstall / Clear Data shields triggers an escalating wait timer.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showProtectedGuardBoxStyleDialog(activity);
+            }));
+
+    if (edgeInstalled) {
+      sc.body.addView(
+          SelfControlDialogUi.createSwitchCard(
+              activity,
+              "🛡️ Protect Microsoft Edge Clear Data & Uninstall",
+              "Locks Clear Data / Storage / Uninstall on Edge so forced extensions (uBlock Origin) cannot be wiped.",
+              edgeCompanion,
+              (sw, newVal) ->
+                  handleEdgeCompanionToggle(
+                      activity,
+                      dlgRef,
+                      newVal,
+                      () -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        showProtectedCompanionsPicker();
+                      })));
+    }
+
     if (currentCompanions.isEmpty()) {
-      TextView emptyTv = new TextView(activity);
-      emptyTv.setText("No apps are currently protected in Guardian Mode.\nTap '➕ Add or Remove Protected Apps…' below to select apps.");
-      emptyTv.setTextSize(14f);
-      emptyTv.setPadding(0, 12, 0, 20);
-      root.addView(emptyTv);
+      sc.body.addView(
+          SelfControlDialogUi.createWarnBanner(
+              activity,
+              "No Apps Protected Yet",
+              "Tap 'Add or Remove Protected Apps' below to choose companion accountability or study apps."));
     } else {
       List<String> sorted = new ArrayList<>(currentCompanions);
       Collections.sort(
@@ -5162,69 +7738,45 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         String summary =
             activeProt.isEmpty() ? "No protections checked" : TextUtils.join(" • ", activeProt);
 
-        android.widget.Button appBtn = new android.widget.Button(activity);
-        appBtn.setAllCaps(false);
-        appBtn.setText("🛡️ " + label + "\n(" + summary + " — Tap to Customize)");
-        appBtn.setOnClickListener(
-            v -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showPerAppGuardianOptionsDialog(pkg);
-            });
-        root.addView(appBtn);
+        sc.body.addView(
+            SelfControlDialogUi.createActionCard(
+                activity,
+                "🛡️ " + label,
+                summary + " — tap to customize locks",
+                false,
+                () -> {
+                  if (dlgRef[0] != null) dlgRef[0].dismiss();
+                  showPerAppGuardianOptionsDialog(pkg);
+                }));
       }
     }
 
-    android.widget.Button addRemoveBtn = new android.widget.Button(activity);
-    addRemoveBtn.setAllCaps(false);
-    addRemoveBtn.setText("➕ Add or Remove Protected Apps…");
-    addRemoveBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showAddRemoveProtectedAppsDialog();
-        });
-    root.addView(addRemoveBtn);
-
-    boolean specialLocked = SelfControlManager.isLockSpecialAccessSettingsEnabled(activity);
-    root.addView(
-        createDialogSwitchRow(
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
             activity,
-            "🔒 Lock Special App Access Screens in Settings",
-            "Blocks flat-list Special Access toggle screens (Usage Access, Appear on Top, Notification Access, Alarms, Modify System Settings) across all OEMs. Grant needed permissions first before enabling.",
-            specialLocked,
-            newVal -> {
+            "➕ Add or Remove Protected Apps",
+            "Pick which installed apps get Guardian protection.",
+            false,
+            () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
-              handleLockSpecialAccessToggle(newVal, this::showProtectedCompanionsPicker);
+              showAddRemoveProtectedAppsDialog();
             }));
 
-    android.widget.Button specialInfoBtn = new android.widget.Button(activity);
-    specialInfoBtn.setAllCaps(false);
-    specialInfoBtn.setText("ℹ️ Info: How Special App Access Lock Works");
-    specialInfoBtn.setOnClickListener(
-        v -> {
-          if (dlgRef[0] != null) dlgRef[0].dismiss();
-          showSpecialAccessLockInfoDialog(this::showProtectedCompanionsPicker);
-        });
-    root.addView(specialInfoBtn);
-
-    android.widget.Button oemBtn = new android.widget.Button(activity);
-    oemBtn.setAllCaps(false);
-    oemBtn.setText("⚡ Open OEM Autostart & Battery Manager");
-    oemBtn.setOnClickListener(
-        v -> {
-          try {
-            startActivity(SelfControlManager.getOemAutostartIntent(activity));
-          } catch (Exception e) {
-            Toast.makeText(activity, "Unable to launch OEM manager", Toast.LENGTH_SHORT).show();
-          }
-        });
-    root.addView(oemBtn);
-
-    scroll.addView(root);
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🎯 Lock Extra Buttons / Switches in Apps",
+            "Open Custom UI & Webpage Element Blocker to lock in-app buttons.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showCustomElementBlockerHubDialog();
+            }));
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("🛡️ Protected Apps (Guardian Mode)")
-            .setView(scroll)
+            .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
@@ -5245,6 +7797,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     root.setOrientation(LinearLayout.VERTICAL);
     int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
     root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    int customRuleCount = 0;
+    for (CustomElementRule rule : SelfControlManager.getCustomElementRules(activity)) {
+      if (pkg.equals(rule.targetPackage)) {
+        customRuleCount++;
+      }
+    }
+
+    TextView basicHeader = new TextView(activity);
+    basicHeader.setText("Basic OS & Screen Policies");
+    basicHeader.setTextSize(13f);
+    basicHeader.setTypeface(null, android.graphics.Typeface.BOLD);
+    basicHeader.setTextColor(0xFF1E293B);
+    basicHeader.setPadding(0, 0, 0, pad / 4);
+    root.addView(basicHeader);
 
     root.addView(
         createDialogSwitchRow(
@@ -5283,44 +7850,72 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         createDialogSwitchRow(
             activity,
             "4. Accessibility Service Watchdog",
-            "Blocks disabling this app's Accessibility Service in Settings (and auto-re-enables it if WRITE_SECURE_SETTINGS is granted).",
+            "Blocks disabling this app's Accessibility Service on its detail page (while leaving Settings → Apps list usable) and auto-re-enables it if WRITE_SECURE_SETTINGS is granted.",
             (mask[0] & SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG) != 0,
             newVal -> {
               if (newVal) mask[0] |= SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
               else mask[0] &= ~SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
             }));
 
+    TextView enforceMoreTv = new TextView(activity);
+    enforceMoreTv.setText(
+        "Want to lock specific buttons or switches inside "
+            + label
+            + " or Settings without blocking whole screens? ("
+            + customRuleCount
+            + " custom rules targeting this app)");
+    enforceMoreTv.setTextSize(12f);
+    enforceMoreTv.setTextColor(0xFF475569);
+    enforceMoreTv.setPadding(0, pad / 2, 0, pad / 4);
+    root.addView(enforceMoreTv);
+
+    final AlertDialog[] perAppDlgRef = new AlertDialog[1];
+    root.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🎯 Enforce More via Button & Switch Blocker",
+            "Pick specific UI buttons or switches inside " + label + " or Settings to shield with Orange Trap Box.",
+            false,
+            () -> {
+              SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
+              if (perAppDlgRef[0] != null) perAppDlgRef[0].dismiss();
+              showCustomElementBlockerHubDialog();
+            }));
+
     scroll.addView(root);
 
-    new AlertDialog.Builder(activity)
-        .setTitle("🛡️ Protections for " + label)
-        .setView(scroll)
-        .setPositiveButton(
-            "Save",
-            (d, w) -> {
-              boolean anyRemoved = (originalMask & ~mask[0]) != 0;
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
-              if (anyRemoved && delayMin > 0) {
-                Toast.makeText(
-                        activity,
-                        "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
-                        Toast.LENGTH_LONG)
-                    .show();
-                mask[0] |= originalMask;
-              }
-              SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
-              Toast.makeText(
-                      activity,
-                      "Updated protections for " + label,
-                      Toast.LENGTH_SHORT)
-                  .show();
-              refreshAllUi();
-              showProtectedCompanionsPicker();
-            })
-        .setNegativeButton(
-            "Back",
-            (d, w) -> showProtectedCompanionsPicker())
-        .show();
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🛡️ Protections for " + label)
+            .setView(scroll)
+            .setPositiveButton(
+                "Save",
+                (d, w) -> {
+                  boolean anyRemoved = (originalMask & ~mask[0]) != 0;
+                  int delayMin = SelfControlManager.getDelayMinutes(activity);
+                  if (anyRemoved && delayMin > 0) {
+                    Toast.makeText(
+                            activity,
+                            "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
+                            Toast.LENGTH_LONG)
+                        .show();
+                    mask[0] |= originalMask;
+                  }
+                  SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
+                  Toast.makeText(
+                          activity,
+                          "Updated protections for " + label,
+                          Toast.LENGTH_SHORT)
+                      .show();
+                  refreshAllUi();
+                  showProtectedCompanionsPicker();
+                })
+            .setNegativeButton(
+                "Back",
+                (d, w) -> showProtectedCompanionsPicker())
+            .create();
+    perAppDlgRef[0] = dlg;
+    dlg.show();
   }
 
   private void showAddRemoveProtectedAppsDialog() {
@@ -5337,110 +7932,122 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
 
-    Set<String> currentCompanions =
+    Set<String> originalCompanions =
         new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
-    Set<String> originalCompanions = new HashSet<>(currentCompanions);
-
-    String[] labels = new String[allPkgs.size()];
-    boolean[] checked = new boolean[allPkgs.size()];
-    for (int i = 0; i < allPkgs.size(); i++) {
-      String pkg = allPkgs.get(i);
-      String label = SelfControlManager.getAppLabel(activity, pkg);
-      boolean isProt = currentCompanions.contains(pkg);
-      checked[i] = isProt;
-      labels[i] = label + " (" + pkg + ")";
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : allPkgs) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg),
+              pkg,
+              originalCompanions.contains(pkg)));
     }
 
-    new AlertDialog.Builder(activity)
-        .setTitle("Select Protected Apps (Guardian Mode)")
-        .setMultiChoiceItems(
-            labels,
-            checked,
-            (dialog, which, isChecked) -> {
-              if (isChecked) {
-                currentCompanions.add(allPkgs.get(which));
-              } else {
-                currentCompanions.remove(allPkgs.get(which));
-              }
-            })
-        .setPositiveButton(
-            android.R.string.ok,
-            (dialog, which) -> {
-              boolean isRelaxing = !currentCompanions.containsAll(originalCompanions);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
-              String raw = TextUtils.join(",", currentCompanions);
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "Select Protected Apps (Guardian Mode)",
+        "Checked apps are protected against uninstall, force-stop, or permission changes:",
+        true,
+        entries,
+        "Save Apps",
+        "Back",
+        this::showProtectedCompanionsPicker,
+        checked -> {
+          Set<String> currentCompanions = new HashSet<>();
+          for (int i = 0; i < allPkgs.size(); i++) {
+            if (checked[i]) {
+              currentCompanions.add(allPkgs.get(i));
+            }
+          }
+          boolean isRelaxing = !currentCompanions.containsAll(originalCompanions);
+          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
+          String raw = TextUtils.join(",", currentCompanions);
 
-              if ((!isRelaxing && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setProtectedCompanionAppsDirect(activity, currentCompanions);
-                Toast.makeText(
-                        activity,
-                        "Protected apps updated (" + currentCompanions.size() + " apps)",
-                        Toast.LENGTH_SHORT)
-                    .show();
-                refreshAllUi();
-                showProtectedCompanionsPicker();
-              } else {
-                confirmAndQueuePendingChange(
-                    SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
-                    "",
-                    raw,
-                    getString(R.string.self_control_pending_companion_guardian));
-              }
-            })
-        .setNegativeButton(
-            android.R.string.cancel,
-            (d, w) -> showProtectedCompanionsPicker())
-        .show();
+          if ((!isRelaxing && instantAllowed) || delayMin == 0) {
+            SelfControlManager.setProtectedCompanionAppsDirect(activity, currentCompanions);
+            Toast.makeText(
+                    activity,
+                    "Protected apps updated (" + currentCompanions.size() + " apps)",
+                    Toast.LENGTH_SHORT)
+                .show();
+            refreshAllUi();
+            showProtectedCompanionsPicker();
+          } else {
+            confirmAndQueuePendingChange(
+                SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
+                "",
+                raw,
+                getString(R.string.self_control_pending_companion_guardian));
+          }
+        });
   }
 
   private void showToastModeDialog() {
-    Activity activity = getActivity();
+    showToastModeDialog(getActivity(), this::refreshAllUi);
+  }
+
+  static void showToastModeDialog(Activity activity, Runnable onChanged) {
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    String[] options = {
-      "Standard — Shows 'Restricted by Device Policy' (Default)",
-      "Custom Message… — Set your own popup reminder text",
-      "Diagnostic Masked — Shows 'Blocked keyword [ab***]'",
-      "Discreet — Shows 'Restricted by Device Policy'",
-      "Silent — Navigates away silently with no popup"
+    String[] titles = {
+      "Standard (Default)",
+      "Custom Reminder Message…",
+      "Diagnostic Masked (e.g. [re***])",
+      "Discreet ('Restricted by Device Policy')",
+      "Silent (No Bottom Popup)"
+    };
+    String[] subtitles = {
+      "Shows a brief 'Restricted by Device Policy' bottom popup on 1st-hit app exits & cleared text.",
+      "Shows your own personal reminder message.",
+      "Briefly flashes the masked rule so you can spot and allowlist false positives.",
+      "Generic privacy-safe policy notice.",
+      "Navigates back without any bottom popup (full Block Pages still appear when triggered)."
     };
     int currentMode = SelfControlManager.getScreenBlockToastMode(activity);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_toast_mode_title)
-        .setSingleChoiceItems(
-            options,
-            currentMode,
-            (dialog, which) -> {
-              if (which == SelfControlManager.TOAST_MODE_CUSTOM) {
-                dialog.dismiss();
-                showCustomToastMessagePrompt();
-              } else {
-                SelfControlManager.setScreenBlockToastMode(activity, which);
-                dialog.dismiss();
-                refreshAllUi();
-              }
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        activity.getString(R.string.self_control_toast_mode_title),
+        "Controls the brief bottom popup shown for silent 1st-hit back-outs, cleared typed searches, and Settings ejects:",
+        titles,
+        subtitles,
+        currentMode,
+        null,
+        null,
+        which -> {
+          if (which == SelfControlManager.TOAST_MODE_CUSTOM) {
+            showCustomToastMessagePrompt(activity, onChanged);
+          } else {
+            SelfControlManager.setScreenBlockToastMode(activity, which);
+            if (onChanged != null) onChanged.run();
+          }
+        });
   }
 
-  private void showCustomToastMessagePrompt() {
-    Activity activity = getActivity();
+  private static void showCustomToastMessagePrompt(Activity activity, Runnable onChanged) {
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    final EditText input = new EditText(activity);
-    input.setHint(R.string.self_control_toast_mode_custom_hint);
-    input.setText(SelfControlManager.getCustomToastMessage(activity));
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Custom Bottom Popup Message",
+            "Shown briefly at the bottom when a distraction or search term is cleared:"));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity,
+            activity.getString(R.string.self_control_toast_mode_custom_hint),
+            SelfControlManager.getCustomToastMessage(activity));
+    sc.body.addView(input);
+
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_toast_mode_custom_prompt)
-        .setMessage("Enter the reminder text shown when a distraction is blocked:")
-        .setView(input)
+        .setView(sc.scrollView)
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
@@ -5449,7 +8056,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               SelfControlManager.setScreenBlockToastMode(
                   activity, SelfControlManager.TOAST_MODE_CUSTOM);
               Toast.makeText(activity, "Custom popup message saved", Toast.LENGTH_SHORT).show();
-              refreshAllUi();
+              if (onChanged != null) onChanged.run();
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -5473,52 +8080,120 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     SimpleDateFormat sdf = new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault());
     PackageManager pm = activity.getPackageManager();
-    StringBuilder sb = new StringBuilder();
-    for (int i = 0; i < logs.size(); i++) {
-      SelfControlManager.BlockedEvent ev = logs.get(i);
+    float density = getResources().getDisplayMetrics().density;
+    int pad = (int) (14 * density);
+    int cardGap = (int) (8 * density);
+
+    ScrollView scrollView = new ScrollView(activity);
+    LinearLayout listLayout = new LinearLayout(activity);
+    listLayout.setOrientation(LinearLayout.VERTICAL);
+    listLayout.setPadding(pad, pad / 2, pad, pad);
+
+    TextView hint = new TextView(activity);
+    hint.setText("💡 Tap any event below to inspect why it matched or request a 1-tap Whitelist / App Exemption.");
+    hint.setTextSize(12.5f);
+    hint.setTextColor(0xFF455A64);
+    hint.setPadding(0, 0, 0, cardGap);
+    listLayout.addView(hint);
+
+    final AlertDialog[] logDialogRef = new AlertDialog[1];
+
+    listLayout.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "⚙️ Block Feedback Mode & Wait Delay Settings",
+            "Customize Bottom Popup Hint style & escalating block page wait delay.",
+            false,
+            () -> {
+              if (logDialogRef[0] != null) logDialogRef[0].dismiss();
+              showBlockActionFeedbackAndAuditLogDialog();
+            }));
+
+    for (SelfControlManager.BlockedEvent ev : logs) {
       String appName = ev.packageName;
       try {
         ApplicationInfo ai = pm.getApplicationInfo(ev.packageName, 0);
         CharSequence label = pm.getApplicationLabel(ai);
         if (!TextUtils.isEmpty(label)) {
-          appName = label.toString() + " (" + ev.packageName + ")";
+          appName = label.toString();
         }
       } catch (Exception ignored) {
       }
-      sb.append("• ").append(sdf.format(new Date(ev.timestamp))).append("\n")
-          .append("   App: ").append(appName).append("\n")
-          .append("   Action: ").append(ev.reason).append("\n");
+
+      LinearLayout card = new LinearLayout(activity);
+      card.setOrientation(LinearLayout.VERTICAL);
+      card.setPadding(pad, (int) (10 * density), pad, (int) (10 * density));
+      android.graphics.drawable.GradientDrawable bg =
+          new android.graphics.drawable.GradientDrawable();
+      bg.setColor(0xFFF8FAFC);
+      bg.setCornerRadius(10 * density);
+      bg.setStroke((int) Math.max(1, density), 0xFFE2E8F0);
+      card.setBackground(bg);
+
+      LinearLayout.LayoutParams lp =
+          new LinearLayout.LayoutParams(
+              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+      lp.bottomMargin = cardGap;
+      card.setLayoutParams(lp);
+
+      TextView headerTv = new TextView(activity);
+      headerTv.setText(sdf.format(new Date(ev.timestamp)) + "  •  " + appName);
+      headerTv.setTextSize(12f);
+      headerTv.setTextColor(0xFF64748B);
+      card.addView(headerTv);
+
+      TextView reasonTv = new TextView(activity);
+      reasonTv.setText(ev.reason);
+      reasonTv.setTextSize(14f);
+      reasonTv.setTypeface(null, android.graphics.Typeface.BOLD);
+      reasonTv.setTextColor(0xFF0F172A);
+      card.addView(reasonTv);
+
       if (!TextUtils.isEmpty(ev.detail)) {
-        sb.append("   Trigger: ").append(ev.detail).append("\n");
+        TextView detailTv = new TextView(activity);
+        detailTv.setText("Trigger: " + ev.detail);
+        detailTv.setTextSize(12.5f);
+        detailTv.setTextColor(0xFF334155);
+        card.addView(detailTv);
       }
-      if (i < logs.size() - 1) {
-        sb.append("\n");
+
+      SelfControlManager.ExceptionCandidate candidate =
+          SelfControlManager.extractExceptionCandidateFromBlockedEvent(ev);
+      if (candidate != null) {
+        TextView actionCue = new TextView(activity);
+        actionCue.setText("Tap to request: " + candidate.buttonLabel);
+        actionCue.setTextSize(11.5f);
+        actionCue.setTextColor(0xFF1D4ED8);
+        actionCue.setPadding(0, (int) (4 * density), 0, 0);
+        card.addView(actionCue);
       }
+
+      card.setOnClickListener(
+          v -> {
+            if (logDialogRef[0] != null) logDialogRef[0].dismiss();
+            openEventDetailAndQuickExceptionDialog(activity, ev);
+          });
+      listLayout.addView(card);
     }
 
-    ScrollView scrollView = new ScrollView(activity);
-    TextView textView = new TextView(activity);
-    textView.setText(sb.toString());
-    int pad = (int) (16 * getResources().getDisplayMetrics().density);
-    textView.setPadding(pad, pad, pad, pad);
-    textView.setTextIsSelectable(true);
-    scrollView.addView(textView);
+    scrollView.addView(listLayout);
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_blocked_logs_title)
-        .setView(scrollView)
-        .setPositiveButton(android.R.string.ok, null)
-        .setNegativeButton(
-            "✅ Whitelist / Exempt…",
-            (dialog, which) -> showWhitelistAndSafeAppsHubDialog())
-        .setNeutralButton(
-            "Clear Logs",
-            (dialog, which) -> {
-              SelfControlManager.clearBlockedEventsLog(activity);
-              Toast.makeText(activity, "Activity logs cleared", Toast.LENGTH_SHORT).show();
-              refreshAllUi();
-            })
-        .show();
+    logDialogRef[0] =
+        new AlertDialog.Builder(activity)
+            .setTitle(R.string.self_control_blocked_logs_title)
+            .setView(scrollView)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(
+                "✅ Whitelist Center…",
+                (dialog, which) -> showWhitelistAndExceptionsHubDialog())
+            .setNeutralButton(
+                "Clear Logs",
+                (dialog, which) -> {
+                  SelfControlManager.clearBlockedEventsLog(activity);
+                  Toast.makeText(activity, "Activity logs cleared", Toast.LENGTH_SHORT).show();
+                  refreshAllUi();
+                })
+            .show();
   }
 
   @Override
@@ -5573,29 +8248,41 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-
-    String[] options = new String[PRESET_DELAY_MINUTES.length + 1];
+    int currentMinutes = SelfControlManager.getDelayMinutes(activity);
+    int selectedIdx = PRESET_DELAY_MINUTES.length;
+    String[] titles = new String[PRESET_DELAY_MINUTES.length + 1];
+    String[] subtitles = new String[PRESET_DELAY_MINUTES.length + 1];
     for (int i = 0; i < PRESET_DELAY_MINUTES.length; i++) {
-      options[i] = formatDelayOptionLabel(PRESET_DELAY_MINUTES[i]);
+      int min = PRESET_DELAY_MINUTES[i];
+      if (min == currentMinutes) {
+        selectedIdx = i;
+      }
+      titles[i] = formatDelayOptionLabel(min);
+      subtitles[i] =
+          min == 0
+              ? "Testing mode — changes apply immediately without cooldown."
+              : ("Weakening shields waits " + formatMinutesLabel(min) + " before applying.");
     }
-    options[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
+    titles[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
+    subtitles[PRESET_DELAY_MINUTES.length] =
+        "Current: " + formatMinutesLabel(currentMinutes) + " — set any duration up to 48 hours.";
 
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_delay_title)
-        .setItems(
-            options,
-            (dialog, which) -> {
-              if (which < PRESET_DELAY_MINUTES.length) {
-                requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
-              } else {
-                showCustomDelayPrompt();
-              }
-            })
-        .setNeutralButton(
-            "💡 Delay Guide & Recommendations",
-            (dialog, which) -> showDelayRecommendationsGuideDialog())
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
+    SelfControlDialogUi.showSingleChoiceDialog(
+        activity,
+        getString(R.string.self_control_delay_title),
+        "Tightening protection applies right away; loosening protection waits out this cooldown:",
+        titles,
+        subtitles,
+        selectedIdx,
+        "💡 Delay Guide",
+        this::showDelayRecommendationsGuideDialog,
+        which -> {
+          if (which < PRESET_DELAY_MINUTES.length) {
+            requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
+          } else {
+            showCustomDelayPrompt();
+          }
+        });
   }
 
   private void showDelayRecommendationsGuideDialog() {
@@ -5603,42 +8290,50 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "How Cooldown Delay Works",
+            "• Tightening protection takes effect immediately.\n"
+                + "• Loosening protection starts a countdown timer with a 30-minute confirmation window once ready."));
+    sc.body.addView(
+        SelfControlDialogUi.createWarnBanner(
+            activity,
+            "Recommended Progression",
+            "• Setup / Testing (0m–5m): Tune your rules until confident.\n"
+                + "• Everyday Sweet Spot (1h–6h): Stops impulses while allowing thoughtful adjustments.\n"
+                + "• Two-Tier Lock: Use Admin Settings → Minimum Delay for Critical Protections to guard core filters even if everyday delay is short."));
     new AlertDialog.Builder(activity)
-        .setTitle("💡 Cooldown Delay Guide & Recommendations")
-        .setMessage(
-            "How Cooldown Delay Works:\n"
-                + "• Tightening protection (adding blocks or increasing delay) takes effect immediately.\n"
-                + "• Loosening protection (turning off a filter or reducing delay) starts a countdown timer. Once the countdown finishes, you have a 30-minute confirmation window to tap 'Apply Now' before the request automatically expires.\n\n"
-                + "Recommended Delay Progression:\n"
-                + "• Day 1 (Setup & Testing — 0m or 5m): Keep the delay at 0 or 5 minutes while you test your DNS, websites, and app rules so you can fix any mistake right away.\n"
-                + "• Week 1 (Initial Buffer — 15m to 30m): Long enough for a sudden urge or impulse to pass, while still allowing same-day adjustments.\n"
-                + "• Everyday Sweet Spot (1 hour to 6 hours): Strong protection against impulsive changes without locking you out overnight.\n"
-                + "• Maximum Protection (12h to 48h): Forces you to sleep on any decision before weakening your setup.\n\n"
-                + "🔒 Pro Tip — Two-Tier Delay:\n"
-                + "In Settings -> 'Minimum Delay for Critical Protections', you can set a longer minimum delay (e.g. 6h or 24h) specifically for your Adult Filter, DNS, and SafeSearch while keeping your main delay short (e.g. 5m or 15m) for normal apps!")
-        .setPositiveButton(
-            "Choose Delay…",
-            (d, w) -> showDelaySelectionDialog())
+        .setTitle("💡 Cooldown Delay Guide")
+        .setView(sc.scrollView)
+        .setPositiveButton("Choose Delay…", (d, w) -> showDelaySelectionDialog())
         .setNegativeButton(android.R.string.ok, null)
         .show();
   }
 
   private void showCustomDelayPrompt() {
     Activity activity = getActivity();
-    final EditText input = new EditText(activity);
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Custom Cooldown Duration",
+            "• Recommended sweet spot: 30–60 minutes\n"
+                + "• Strong focus: 2–24 hours (120–1,440 min)\n"
+                + "• Safety cap: 2,880 minutes (48 hours)"));
+    final EditText input =
+        SelfControlDialogUi.createStyledInput(
+            activity, getString(R.string.self_control_delay_custom_hint), "");
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
-    input.setHint(R.string.self_control_delay_custom_hint);
+    sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_delay_title)
-        .setMessage(
-            "Recommended starting point: 15 to 30 minutes.\n"
-                + "Recommended daily sweet spot: 30 to 60 minutes.\n"
-                + "Hardcore focus: 2 to 4 hours (120–240 min).\n"
-                + "Behavioral benchmark: 24 hours (1,440 min).\n"
-                + "Maximum safety cap: 2,880 minutes (48 hours).\n\n"
-                + "Enter cooldown duration in minutes:")
-        .setView(input)
+        .setView(sc.scrollView)
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
@@ -5740,5 +8435,535 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       default:
         return getString(R.string.self_control_install_mode_off);
     }
+  }
+
+  private void refreshAppLifecycleCountsAsync(Context context) {
+    if (mAppCountsLoading || context == null) {
+      return;
+    }
+    mAppCountsLoading = true;
+    final Context appCtx = context.getApplicationContext();
+    mBgExecutor.execute(
+        () -> {
+          int suspended = 0;
+          int hidden = 0;
+          try {
+            PackageManager pm = appCtx.getPackageManager();
+            DevicePolicyManager dpm = appCtx.getSystemService(DevicePolicyManager.class);
+            ComponentName admin = DeviceAdminReceiver.getComponentName(appCtx);
+            List<ApplicationInfo> apps =
+                pm.getInstalledApplications(PackageManager.GET_UNINSTALLED_PACKAGES);
+            for (ApplicationInfo info : apps) {
+              if (Util.SDK_INT >= VERSION_CODES.N && dpm != null && admin != null) {
+                try {
+                  if (dpm.isPackageSuspended(admin, info.packageName)) {
+                    suspended++;
+                  }
+                } catch (Exception ignored) {
+                }
+              }
+              if (dpm != null && admin != null) {
+                try {
+                  if (dpm.isApplicationHidden(admin, info.packageName)) {
+                    hidden++;
+                  }
+                } catch (Exception ignored) {
+                }
+              }
+            }
+          } catch (Exception e) {
+            Log.w(TAG, "Failed async query of suspended/hidden app counts", e);
+          }
+          final int finalSuspended = suspended;
+          final int finalHidden = hidden;
+          mCachedSuspendedCount = finalSuspended;
+          mCachedHiddenCount = finalHidden;
+          mAppCountsLoading = false;
+          mUiHandler.post(
+              () -> {
+                if (!isAdded() || getActivity() == null) {
+                  return;
+                }
+                if (mManageSuspendedAppsPreference != null) {
+                  mManageSuspendedAppsPreference.setSummary(
+                      getString(
+                          R.string.self_control_manage_suspended_summary, finalSuspended));
+                }
+                if (mManageHiddenAppsPreference != null) {
+                  mManageHiddenAppsPreference.setSummary(
+                      getString(R.string.self_control_manage_hidden_summary, finalHidden));
+                }
+              });
+        });
+  }
+
+  private static String resolveSelectedElementAction(String baseAction, boolean coverSwitchWithBox) {
+    if (!coverSwitchWithBox) {
+      return baseAction;
+    }
+    if (SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON.equals(baseAction)) {
+      return SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON;
+    }
+    if (SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_OFF.equals(baseAction)) {
+      return SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF;
+    }
+    return baseAction;
+  }
+
+  private void handleShortsAndReelsToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_SHORTS_REELS, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setShortsAndReelsBlockedDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable ? "Shorts & Reels Blocker enabled" : "Shorts & Reels Blocker disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_SHORTS_REELS,
+          "",
+          String.valueOf(enable),
+          (enable ? "Enable" : "Disable") + " YouTube Shorts & Instagram Reels Blocker");
+    }
+  }
+
+  private void requestUpdateUrlBlocklistAsKeywords(boolean enable) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setUrlBlocklistAsKeywordsDirect(context, enable);
+    } else {
+      SelfControlManager.queuePendingChange(
+          context,
+          SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS,
+          SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS,
+          "",
+          String.valueOf(enable),
+          (enable ? "Enable" : "Disable") + " Blocking Custom Domains as On-Screen Keywords");
+      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+  }
+
+  private void handleBuiltinDomainsAsKeywordsToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setBuiltinPackDomainsAsKeywordsDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable
+                  ? "Built-in Domains blocked both as URLs and on-screen keywords"
+                  : "Switched Built-in Domains to URL-Only mode",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS,
+          "",
+          String.valueOf(enable),
+          (enable ? "Enable" : "Disable")
+              + " Blocking Built-in Domains as On-Screen Keywords");
+    }
+  }
+
+  private void handleSafeAppsDomainOnlyToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY, "");
+    // Disabling domain-only tightens screen scanning on safe apps (instant if allowed);
+    // Enabling domain-only loosens plain-text scanning in safe apps (cooldown-gated).
+    if ((!enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setSafeAppsDomainOnlyEnabledDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable
+                  ? "Safe Apps Domain-Only Shield enabled"
+                  : "Safe Apps Domain-Only Shield disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY,
+          "",
+          String.valueOf(enable),
+          (enable ? "Enable" : "Disable") + " Safe Apps Domain-Only Shield");
+    }
+  }
+
+  private void showTelegramShieldHubDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean shieldEnabled = SelfControlManager.isTelegramAdultShieldEnabled(activity);
+    boolean globalBlocked = SelfControlManager.isTelegramGlobalSearchBlocked(activity);
+    int wlCount = SelfControlManager.getTelegramWhitelist(activity).size();
+
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout root = new LinearLayout(activity);
+    root.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    TextView desc = new TextView(activity);
+    desc.setTextSize(13f);
+    desc.setTextColor(0xFF455A64);
+    desc.setPadding(0, 0, 0, pad / 2);
+    desc.setText(
+        "Protects Telegram & Telegram clients by scanning channels/chats and optionally blocking global @username search while allowing trusted whitelisted channels.");
+    root.addView(desc);
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Enable Telegram Adult & Keyword Shield",
+            "Automatically leaves/blocks adult channels and harmful keywords across Telegram clients.",
+            shieldEnabled,
+            newVal -> {
+              if (!newVal
+                  && SelfControlManager.getEffectiveDelayMinutesForAction(
+                          activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "")
+                      > 0) {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+              }
+              handleTelegramShieldToggle(newVal);
+            }));
+
+    root.addView(
+        createDialogSwitchRow(
+            activity,
+            "Block Telegram Global Search",
+            "Prevents discovering unverified public channels via Telegram's global search.",
+            globalBlocked,
+            newVal -> {
+              if (!newVal
+                  && SelfControlManager.getEffectiveDelayMinutesForAction(
+                          activity,
+                          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH,
+                          "")
+                      > 0) {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+              }
+              handleTelegramGlobalSearchToggle(newVal);
+            }));
+
+    root.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "✈️ Manage Channel & Bot Whitelist (" + wlCount + " allowed)",
+            "Allow specific trusted channels or bots.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showTelegramWhitelistDialog();
+            }));
+
+    scroll.addView(root);
+    dlgRef[0] =
+        new AlertDialog.Builder(activity)
+            .setTitle(R.string.self_control_telegram_shield_title)
+            .setView(scroll)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .show();
+  }
+
+  private void handleTelegramShieldToggle(boolean enable) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setTelegramAdultShieldEnabledDirect(activity, enable);
+      Toast.makeText(
+              activity,
+              enable ? "Telegram Adult Shield enabled" : "Telegram Adult Shield disabled",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD,
+          "",
+          String.valueOf(enable),
+          (enable ? "Enable" : "Disable") + " Telegram Adult Shield");
+    }
+  }
+
+  private void handleTelegramGlobalSearchToggle(boolean block) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH, "");
+    if ((block && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setTelegramGlobalSearchBlockedDirect(activity, block);
+      Toast.makeText(
+              activity,
+              block ? "Telegram Global Search blocked" : "Telegram Global Search unlocked",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH,
+          "",
+          String.valueOf(block),
+          (block ? "Block" : "Unlock") + " Telegram Global Search");
+    }
+  }
+
+  private void showTelegramWhitelistDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final EditText input = new EditText(activity);
+    input.setMinLines(3);
+    input.setHint("e.g. @news_channel, study_group (one per line or comma-separated)");
+    input.setText(SelfControlManager.getTelegramWhitelistRaw(activity));
+
+    new AlertDialog.Builder(activity)
+        .setTitle("✈️ Telegram Channel & Bot Whitelist")
+        .setMessage(
+            "Channels, bots, or usernames listed here remain accessible while Telegram Shield is active.\n"
+                + "• Removing entries is instant.\n"
+                + "• Adding new whitelist entries follows your cooldown delay.")
+        .setView(input)
+        .setPositiveButton(
+            android.R.string.ok,
+            (d, w) -> {
+              String newRaw = input.getText().toString().trim();
+              Set<String> oldSet = new HashSet<>(SelfControlManager.getTelegramWhitelist(activity));
+              Set<String> newSet = new HashSet<>();
+              for (String part : newRaw.split("[,\\n\\r]+")) {
+                String t = part.trim().toLowerCase(Locale.ROOT);
+                if (!t.isEmpty()) {
+                  newSet.add(t);
+                }
+              }
+              boolean isTightening = oldSet.containsAll(newSet);
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST, "");
+              if ((isTightening && instantAllowed) || delayMin == 0) {
+                SelfControlManager.setTelegramWhitelistDirect(activity, newRaw);
+                Toast.makeText(activity, "Telegram whitelist updated", Toast.LENGTH_SHORT).show();
+              } else {
+                SelfControlManager.queuePendingChange(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
+                    SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
+                    "",
+                    newRaw,
+                    "Update Telegram Channel Whitelist");
+                Toast.makeText(
+                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                    .show();
+              }
+              refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void openEventDetailAndQuickExceptionDialog(
+      Activity activity, SelfControlManager.BlockedEvent ev) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    SimpleDateFormat sdf = new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault());
+    StringBuilder msg = new StringBuilder();
+    msg.append("Time: ").append(sdf.format(new Date(ev.timestamp))).append("\n");
+    msg.append("App: ").append(SelfControlManager.getAppLabel(activity, ev.packageName))
+        .append(" (").append(ev.packageName).append(")\n");
+    msg.append("Rule Triggered: ").append(ev.reason).append("\n");
+    if (!TextUtils.isEmpty(ev.detail)) {
+      msg.append("Matched Content: ").append(ev.detail).append("\n");
+    }
+    final SelfControlManager.ExceptionCandidate candidate =
+        SelfControlManager.extractExceptionCandidateFromBlockedEvent(ev);
+    if (candidate != null) {
+      msg.append("\nIf this was a false positive, you can request:\n• ")
+          .append(candidate.buttonLabel);
+    }
+
+    AlertDialog.Builder b =
+        new AlertDialog.Builder(activity)
+            .setTitle("Why Was This Blocked?")
+            .setMessage(msg.toString())
+            .setPositiveButton("Back to Log", (d, w) -> showBlockedEventsLogDialog())
+            .setNegativeButton("Close", null);
+    if (candidate != null) {
+      b.setNeutralButton(
+          candidate.actionType == SelfControlManager.ExceptionCandidate.ACTION_WHITELIST_TERM
+              ? "✅ Request Whitelist"
+              : "📱 Request Exempt App",
+          (d, w) -> applyOrQueueExceptionCandidate(activity, candidate));
+    }
+    b.show();
+  }
+
+  private void applyOrQueueExceptionCandidate(
+      Activity activity, SelfControlManager.ExceptionCandidate candidate) {
+    if (candidate.actionType == SelfControlManager.ExceptionCandidate.ACTION_WHITELIST_TERM) {
+      Set<String> oldSet = SelfControlManager.getBuiltinPackExceptionsSet(activity);
+      if (oldSet.contains(candidate.value.toLowerCase(Locale.ROOT))) {
+        Toast.makeText(activity, "\"" + candidate.value + "\" is already whitelisted.", Toast.LENGTH_SHORT).show();
+        return;
+      }
+      String currentRaw = SelfControlManager.getBuiltinPackExceptionsRaw(activity);
+      String newRaw = TextUtils.isEmpty(currentRaw) ? candidate.value : (currentRaw + "\n" + candidate.value);
+      int delayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS, "");
+      if (delayMin == 0) {
+        SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
+        Toast.makeText(activity, "Added \"" + candidate.value + "\" to Whitelist", Toast.LENGTH_SHORT).show();
+      } else {
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
+            "",
+            newRaw,
+            candidate.buttonLabel);
+      }
+    } else if (candidate.actionType == SelfControlManager.ExceptionCandidate.ACTION_EXEMPT_APP) {
+      Set<String> updated = new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
+      if (updated.contains(candidate.value)) {
+        Toast.makeText(activity, candidate.value + " is already exempt.", Toast.LENGTH_SHORT).show();
+        return;
+      }
+      updated.add(candidate.value);
+      int delayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
+      if (delayMin == 0) {
+        SelfControlManager.setKeywordExemptPackagesDirect(activity, updated);
+        Toast.makeText(activity, "Exempted " + candidate.value, Toast.LENGTH_SHORT).show();
+      } else {
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+            "",
+            TextUtils.join(",", updated),
+            candidate.buttonLabel);
+      }
+    }
+    refreshAllUi();
+  }
+
+  private void handleDeepLinkIfNeeded() {
+    if (mDeepLinkHandled) {
+      return;
+    }
+    Bundle args = getArguments();
+    if (args == null) {
+      return;
+    }
+    String key = args.getString(BaseSearchablePolicyPreferenceFragment.EXTRA_PREFERENCE_KEY);
+    if (TextUtils.isEmpty(key)) {
+      return;
+    }
+    mDeepLinkHandled = true;
+    mUiHandler.post(
+        () -> {
+          if (!isAdded() || getActivity() == null) {
+            return;
+          }
+          if ("blocked_events_log".equals(key)) {
+            showBlockActionFeedbackAndAuditLogDialog();
+          } else if ("toast_mode".equals(key)) {
+            showToastModeDialog();
+          } else if ("block_page_delay".equals(key)) {
+            showBlockPageDelayConfigDialog();
+          } else if ("browser_extensions".equals(key)) {
+            showBrowserExtensionsDialog();
+          } else if ("whitelist_center".equals(key)) {
+            showWhitelistAndExceptionsHubDialog();
+          } else if ("app_shield_hub".equals(key) || "block_in_app_browsers".equals(key)) {
+            showAppProtectionTiersHubDialog();
+          } else if ("orange_trap_box".equals(key) || "element_block_page_delay".equals(key)) {
+            showCustomElementBlockerHubDialog();
+          }
+        });
+  }
+
+  public void openCustomElementPickerFromUi() {
+    if (!SelfControlAccessibilityService.startSmartElementPicker()) {
+      Activity activity = getActivity();
+      if (activity != null) {
+        Toast.makeText(
+                activity,
+                "Please enable CoreDPC Accessibility Service first to use the Element Picker.",
+                Toast.LENGTH_LONG)
+            .show();
+      }
+      return;
+    }
+    Intent home = new Intent(Intent.ACTION_MAIN);
+    home.addCategory(Intent.CATEGORY_HOME);
+    home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    try {
+      startActivity(home);
+    } catch (Exception ignored) {
+    }
+  }
+
+  public void openModifiablePresets() {
+    showModifiablePresetDialog();
+  }
+
+  public void openWhitelistCenter() {
+    showWhitelistAndExceptionsHubDialog();
+  }
+
+  public void openBlockedAuditLog() {
+    showBlockedEventsLogDialog();
+  }
+
+  public void openDelayedChangesList() {
+    showPendingChangesListDialog(getActivity(), this::refreshAllUi);
+  }
+
+  @Override
+  public void onDestroy() {
+    super.onDestroy();
+    mBgExecutor.shutdownNow();
   }
 }

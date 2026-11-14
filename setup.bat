@@ -1,8 +1,6 @@
 @echo off
-REM BlockerDPC Universal Setup Launcher for Windows
-python "%~dp0scripts\install_blockerdpc.py" %*
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo If Python is not installed or not in PATH, please install Python from python.org
-    pause
-)
+REM CoreDPC Universal Setup Launcher for Windows
+REM Delegates to scripts\install_coredpc.bat, which prefers the Python installer
+REM (via the "py" launcher or a real python.exe) and falls back to a pure batch flow.
+call "%~dp0scripts\install_coredpc.bat" %*
+exit /b %ERRORLEVEL%

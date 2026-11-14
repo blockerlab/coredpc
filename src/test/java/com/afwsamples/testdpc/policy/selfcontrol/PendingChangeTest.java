@@ -20,8 +20,10 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.PendingChange;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -95,19 +97,16 @@ public class PendingChangeTest {
             requestedAt,
             readyAt);
 
-    // Apply window is 60 minutes; at 20 minutes after ready, it must still be ready to apply
     long twentyMinutesAfterReady = readyAt + TimeUnit.MINUTES.toMillis(20);
 
     assertThat(change.isReady(twentyMinutesAfterReady)).isTrue();
     assertThat(change.isExpired(twentyMinutesAfterReady)).isFalse();
-    assertThat(change.getRemainingApplyWindowMillis(twentyMinutesAfterReady))
-        .isEqualTo(SelfControlManager.APPLY_WINDOW_MILLIS - TimeUnit.MINUTES.toMillis(20));
   }
 
   @Test
-  public void pendingChange_past60MinuteApplyWindow_expiresAndCannotBeApplied() {
+  public void pendingChange_afterHours_doesNotAutoRelockOrExpireIfUserForgets() {
     long requestedAt = 1_000_000L;
-    long readyAt = requestedAt + TimeUnit.MINUTES.toMillis(15);
+    long readyAt = requestedAt + TimeUnit.MINUTES.toMillis(60);
 
     PendingChange change =
         new PendingChange(
@@ -117,14 +116,14 @@ public class PendingChangeTest {
             "0",
             "Set Cooldown Delay to 0m",
             requestedAt,
-            readyAt);
+            readyAt,
+            true);
 
-    long afterApplyWindow = readyAt + SelfControlManager.APPLY_WINDOW_MILLIS + 1000L;
+    long hoursLater = readyAt + TimeUnit.HOURS.toMillis(5);
 
-    assertThat(change.isExpired(afterApplyWindow)).isTrue();
-    // Security check: Once expired, isReady MUST return false so it cannot be executed
-    assertThat(change.isReady(afterApplyWindow)).isFalse();
-    assertThat(change.getRemainingApplyWindowMillis(afterApplyWindow)).isEqualTo(0L);
+    assertThat(change.isExpired(hoursLater)).isFalse();
+    assertThat(change.isReady(hoursLater)).isTrue();
+    assertThat(change.autoApplyWhenReady).isTrue();
   }
 
   @Test
@@ -275,5 +274,1646 @@ public class PendingChangeTest {
             SelfControlManager.getBaselinePolicyKeyForAction(
                 SelfControlManager.ACTION_TYPE_UNSUSPEND_APP, "com.example.distraction"))
         .isNull();
+  }
+
+  @Test
+  public void compiledKeywordIndex_blocksCompoundPhrasesWithoutOverblockingSingleWords() {
+    String rules = "women bikini\n"
+        + "bikini top\n"
+        + "bikini set\n"
+        + "bikini photos\n"
+        + "bikini try on\n"
+        + "micro bikini\n"
+        + "lingerie collection\n"
+        + "calvin klein lingerie\n"
+        + "lingerie photoshoot\n"
+        + "sheer lingerie\n"
+        + "nude pics\n"
+        + "send nudes\n"
+        + "wwe divas\n"
+        + "girl in bikini\n"
+        + "r bikinibridge\n"
+        + "microbikini\n"
+        + "gravure idol\n"
+        + "lana rhoades\n";
+    SelfControlAccessibilityService.CompiledKeywordIndex idx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile(rules, true);
+
+    // 1. Standalone single words in unrelated contexts do NOT cause false positives
+    assertThat(idx.match("history of bikini atoll islands")).isNull();
+    assertThat(idx.match("sephora.com/product/nude-lipstick-shades")).isNull();
+    assertThat(idx.match("new machine learning models for vision")).isNull();
+    assertThat(idx.match("visa card placeholder xxxx-xxxx-xxxx-1234")).isNull();
+    assertThat(idx.match("driving on a twisty mountain road")).isNull();
+    assertThat(idx.match("reading a twisty mystery novel")).isNull();
+
+    // 2. All compound phrases (including shopping, apparel, styles, and media compounds) ARE blocked!
+    assertThat(idx.match("buy women bikini on amazon")).isNotNull();
+    assertThat(idx.match("bikini top size medium sale")).isNotNull();
+    assertThat(idx.match("calvin klein lingerie collection black")).isNotNull();
+    assertThat(idx.match("hot bikini photos")).isNotNull();
+    assertThat(idx.match("micro bikini haul")).isNotNull();
+    assertThat(idx.match("bikini try-on haul")).isNotNull();
+    assertThat(idx.match("sheer lingerie try on")).isNotNull();
+    assertThat(idx.match("scarlett nude pics download")).isNotNull();
+    assertThat(idx.match("send nudes now")).isNotNull();
+    assertThat(idx.match("wwe divas photos")).isNotNull();
+    assertThat(idx.match("pretty girl in bikini at beach")).isNotNull();
+    assertThat(idx.match("https://www.reddit.com/r/bikinibridge/")).isNotNull();
+    assertThat(idx.match("instagram tag #microbikini")).isNotNull();
+    assertThat(idx.match("japanese gravure idol photo")).isNotNull();
+
+    // 2b. Exact performer match on web results (e.g. Bing result titles with "Lana Rhoades") ARE blocked!
+    assertThat(idx.match("lana rhoades")).isNotNull();
+    assertThat(idx.match("Lana Rhoades - Official Videos and Pictures")).isNotNull();
+    assertThat(idx.match("https://www.bing.com/search?q=lana+rhoades")).isNotNull();
+
+    // 3. Image Search Guard: searching Google/Bing/DDG Images for sensitive terms is blocked!
+    assertThat(idx.match("https://www.google.com/search?q=bikini&udm=2")).isNotNull();
+    assertThat(idx.match("https://www.google.com/search?q=lingerie&tbm=isch")).isNotNull();
+    assertThat(idx.match("https://www.bing.com/images/search?q=models")).isNotNull();
+    assertThat(idx.match("https://duckduckgo.com/?q=nude&iar=images")).isNotNull();
+  }
+
+  @Test
+  public void customElementRule_multiFormatImporter_parsesXmlJsonAndPipeRules() {
+    String xmlInput =
+        "<node index=\"0\" text=\"Force stop &amp; exit\" resource-id=\"com.android.settings:id/button1\" "
+            + "class=\"android.widget.Button\" package=\"com.android.settings\" checkable=\"false\" />\n"
+            + "<node index=\"1\" text=\"\" content-desc=\"Wi-Fi Calling\" resource-id=\"android:id/switch_widget\" "
+            + "class=\"android.widget.Switch\" package=\"com.android.settings\" checkable=\"true\" checked=\"true\" />";
+    List<SelfControlManager.CustomElementRule> xmlRules =
+        SelfControlManager.parseImportedCustomRules(xmlInput);
+    assertThat(xmlRules).hasSize(2);
+    assertThat(xmlRules.get(0).targetPackage).isEqualTo("com.android.settings");
+    assertThat(xmlRules.get(0).viewId).isEqualTo("com.android.settings:id/button1");
+    assertThat(xmlRules.get(0).textMatch).isEqualTo("force stop & exit");
+    assertThat(xmlRules.get(0).action)
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+    assertThat(xmlRules.get(1).textMatch).isEqualTo("wi-fi calling");
+    assertThat(xmlRules.get(1).action)
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON);
+
+    String jsonInput =
+        "[{\"packageName\":\"com.example.social\",\"viewIdResourceName\":\"com.example.social:id/del_btn\","
+            + "\"contentDescription\":\"Delete Account\",\"action\":\"EJECT_ON_MATCH\"}]";
+    List<SelfControlManager.CustomElementRule> jsonRules =
+        SelfControlManager.parseImportedCustomRules(jsonInput);
+    assertThat(jsonRules).hasSize(1);
+    assertThat(jsonRules.get(0).targetPackage).isEqualTo("com.example.social");
+    assertThat(jsonRules.get(0).viewId).isEqualTo("com.example.social:id/del_btn");
+    assertThat(jsonRules.get(0).textMatch).isEqualTo("delete account");
+    assertThat(jsonRules.get(0).action)
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+
+    String pipeInput = "com.android.settings | switch_widget | | USB debugging | PROACTIVE_SHIELD";
+    List<SelfControlManager.CustomElementRule> pipeRules =
+        SelfControlManager.parseImportedCustomRules(pipeInput);
+    assertThat(pipeRules).hasSize(1);
+    assertThat(pipeRules.get(0).rowContextText).isEqualTo("usb debugging");
+    assertThat(pipeRules.get(0).viewId).isEqualTo("switch_widget");
+  }
+
+  @Test
+  public void customElementRule_safetyAndTighteningGuards_workAsExpected() {
+    SelfControlManager.CustomElementRule selfTarget =
+        new SelfControlManager.CustomElementRule(
+            "r1", "Bad Self Lock", "com.afwsamples.testdpc", "btn", "save", "", "", "PROACTIVE_SHIELD", true, 0L);
+    assertThat(selfTarget.isSafeAndValid()).isFalse();
+
+    SelfControlManager.CustomElementRule unsafeGlobalId =
+        new SelfControlManager.CustomElementRule(
+            "r2", "Unsafe Global Switch", "*", "android:id/switch_widget", "", "", "", "PROACTIVE_SHIELD", true, 0L);
+    assertThat(unsafeGlobalId.isSafeAndValid()).isFalse();
+
+    SelfControlManager.CustomElementRule unsafeSettingsSwitch =
+        new SelfControlManager.CustomElementRule(
+            "r2b",
+            "Unsafe Generic Switch Without Row Anchor",
+            "com.android.settings",
+            "android:id/switch_widget",
+            "",
+            "",
+            "advanced features",
+            "PROACTIVE_SHIELD",
+            true,
+            0L);
+    assertThat(unsafeSettingsSwitch.isSafeAndValid()).isFalse();
+    assertThat(
+            SelfControlManager.parseCustomElementRulesJson(
+                "[{\"id\":\"bad\",\"targetPackage\":\"com.android.settings\","
+                    + "\"viewId\":\"android:id/switch_widget\",\"textMatch\":\"\",\"rowContextText\":\"\"}]"))
+        .isEmpty();
+
+    SelfControlManager.CustomElementRule oneHandedRule =
+        new SelfControlManager.CustomElementRule(
+            "r_onehanded",
+            "One-handed mode",
+            "com.android.settings",
+            "android:id/switch_widget",
+            "",
+            "One-handed mode",
+            "",
+            "PROACTIVE_SHIELD",
+            true,
+            0L);
+    assertThat(oneHandedRule.isSafeAndValid()).isTrue();
+
+    SelfControlManager.CustomElementRule superHdrRule =
+        new SelfControlManager.CustomElementRule(
+            "r_superhdr",
+            "Super HDR",
+            "com.android.settings",
+            "android:id/switch_widget",
+            "",
+            "Super HDR",
+            "",
+            "PROACTIVE_SHIELD",
+            true,
+            0L);
+    assertThat(superHdrRule.isSafeAndValid()).isTrue();
+
+    SelfControlManager.CustomElementRule safeRule =
+        new SelfControlManager.CustomElementRule(
+            "r3", "USB Debug", "com.android.settings", "switch_widget", "", "usb debugging", "", "PROACTIVE_SHIELD", true, 0L);
+    assertThat(safeRule.isSafeAndValid()).isTrue();
+
+    SelfControlManager.CustomElementRule secondRule =
+        new SelfControlManager.CustomElementRule(
+            "r4", "Force Stop", "com.android.settings", "", "force stop", "", "", "EJECT_ON_MATCH", true, 0L);
+
+    List<SelfControlManager.CustomElementRule> oldList = Collections.singletonList(safeRule);
+    List<SelfControlManager.CustomElementRule> expandedList = new ArrayList<>();
+    expandedList.add(safeRule);
+    expandedList.add(secondRule);
+    assertThat(SelfControlManager.isCustomElementRulesTightening(oldList, expandedList)).isTrue();
+    assertThat(SelfControlManager.isCustomElementRulesTightening(expandedList, oldList)).isFalse();
+  }
+
+  @Test
+  public void compiledKeywordIndex_imageSearchGuard_enforcesWordBoundariesAndExceptions() {
+    SelfControlAccessibilityService.CompiledKeywordIndex plainIdx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile("example.com");
+    // Without imageSearchGuard enabled, generic image search terms must NOT match custom indices
+    assertThat(plainIdx.match("google.com/search?q=bikini+models&udm=2")).isNull();
+
+    SelfControlAccessibilityService.CompiledKeywordIndex adultIdx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile("bikini model,hot bikini");
+    adultIdx.setImageSearchGuard(true, Collections.singleton("swimwear"));
+
+    // Whole words in decoded or %20-encoded image search URLs still trigger protection
+    assertThat(adultIdx.match("google.com/search?q=bikini%20models&udm=2"))
+        .isEqualTo("bikini (image search)");
+    // Substrings inside unrelated compound words must NOT false-positive (e.g. "remodels" vs "models")
+    assertThat(adultIdx.match("google.com/search?q=home+remodels&tbm=isch")).isNull();
+    // Explicit user exceptions bypass the image search guard
+    assertThat(adultIdx.match("bing.com/images/search?q=swimwear")).isNull();
+  }
+
+  @Test
+  public void extractDomainHostFromUrlText_extractsDomainsAndIgnoresSearches() {
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("https://www.youtube.com/shorts/123"))
+        .isEqualTo("youtube.com");
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("m.youtube.com/watch?v=abc"))
+        .isEqualTo("m.youtube.com");
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("http://example.com:8080/page"))
+        .isEqualTo("example.com");
+    assertThat(
+            SelfControlManager.extractDomainHostFromUrlText(
+                "en.wikipedia.org/wiki/Main_Page. Connection is secure"))
+        .isEqualTo("en.wikipedia.org");
+    assertThat(
+            SelfControlManager.extractDomainHostFromUrlText(
+                "example.com, Connection is not secure"))
+        .isEqualTo("example.com");
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("best phones Connection is secure"))
+        .isEmpty();
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("Search or type URL")).isEmpty();
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("about:blank")).isEmpty();
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("chrome://settings")).isEmpty();
+    assertThat(SelfControlManager.extractDomainHostFromUrlText("")).isEmpty();
+  }
+
+  @Test
+  public void customElementRule_wholePageBlockModesStrictnessAndEphemeralDomIdDetection() {
+    assertThat(SelfControlManager.normalizeElementAction("block_page"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB);
+    assertThat(SelfControlManager.normalizeElementAction("hard_block_page"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME);
+
+    assertThat(
+            SelfControlManager.isElementAutoPageBlockAction(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementAutoPageBlockAction(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementAutoPageBlockAction(
+                SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD))
+        .isFalse();
+    assertThat(
+            SelfControlManager.isElementAutoPageBlockAction(
+                SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH))
+        .isFalse();
+
+    assertThat(
+            SelfControlManager.isElementActionAtLeastAsStrict(
+                SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD,
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementActionAtLeastAsStrict(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB,
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementActionAtLeastAsStrict(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME,
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB))
+        .isFalse();
+
+    assertThat(
+            SelfControlManager.formatElementActionSummary(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_CLEAN_TAB))
+        .contains("about:blank");
+    assertThat(
+            SelfControlManager.formatElementActionSummary(
+                SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME))
+        .contains("Home");
+
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("mwBg")).isTrue();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("mwCA")).isTrue();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("css-1abc2de")).isTrue();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("sc-bdVaJa")).isTrue();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("searchIcon")).isFalse();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("mw-content-text")).isFalse();
+    assertThat(SelfControlAccessibilityService.isLikelyEphemeralDomId("com.android.chrome:id/url_bar"))
+        .isFalse();
+  }
+
+  @Test
+  public void customElementRule_unlimitedPreviewDoesNotWeakenPermanentRules() {
+    SelfControlManager.CustomElementRule perm =
+        new SelfControlManager.CustomElementRule(
+            "perm1",
+            "Force Stop",
+            "com.android.settings",
+            "",
+            "force stop",
+            "",
+            "",
+            "EJECT_ON_MATCH",
+            true,
+            0L);
+    SelfControlManager.CustomElementRule unlimitedTest =
+        new SelfControlManager.CustomElementRule(
+            "test1",
+            "Shorts Button",
+            "com.microsoft.emmx",
+            "",
+            "shorts",
+            "",
+            "youtube.com",
+            "PROACTIVE_SHIELD",
+            true,
+            SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS);
+
+    assertThat(unlimitedTest.isPreviewRule()).isTrue();
+    assertThat(unlimitedTest.isUnlimitedPreviewRule()).isTrue();
+    assertThat(unlimitedTest.isEffectiveNow(System.currentTimeMillis())).isTrue();
+    assertThat(perm.isPreviewRule()).isFalse();
+    assertThat(perm.isUnlimitedPreviewRule()).isFalse();
+
+    List<SelfControlManager.CustomElementRule> withTest = Arrays.asList(perm, unlimitedTest);
+    List<SelfControlManager.CustomElementRule> onlyPerm = Collections.singletonList(perm);
+    // Stopping/removing a test preview rule does not relax permanent protection
+    assertThat(SelfControlManager.isCustomElementRulesTightening(withTest, onlyPerm)).isTrue();
+
+    // Downgrading an active permanent rule into an unlimited test rule must NOT count as tightening
+    SelfControlManager.CustomElementRule downgradedPerm =
+        new SelfControlManager.CustomElementRule(
+            perm.id,
+            perm.name,
+            perm.targetPackage,
+            perm.viewId,
+            perm.textMatch,
+            perm.rowContextText,
+            perm.screenText,
+            perm.action,
+            true,
+            SelfControlManager.ELEMENT_PREVIEW_UNLIMITED_MILLIS);
+    assertThat(
+            SelfControlManager.isCustomElementRulesTightening(
+                onlyPerm, Collections.singletonList(downgradedPerm)))
+        .isFalse();
+  }
+
+  @Test
+  public void customElementRule_shieldAndSwitchComboModesAndStrictness() {
+    assertThat(SelfControlManager.normalizeElementAction("shield_on"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON);
+    assertThat(SelfControlManager.normalizeElementAction("SHIELD_AND_REVERT_OFF"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF);
+
+    assertThat(
+            SelfControlManager.isElementShieldAction(
+                SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementShieldAction(
+                SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementShieldAction(
+                SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON))
+        .isFalse();
+
+    assertThat(
+            SelfControlManager.getElementDesiredSwitchState(
+                SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON))
+        .isEqualTo(Boolean.TRUE);
+    assertThat(
+            SelfControlManager.getElementDesiredSwitchState(
+                SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF))
+        .isEqualTo(Boolean.FALSE);
+    assertThat(
+            SelfControlManager.getElementDesiredSwitchState(
+                SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD))
+        .isNull();
+
+    // Upgrading Lock Switch ON -> Padlock Shield + Lock ON is tightening
+    SelfControlManager.CustomElementRule switchOnlyOn =
+        new SelfControlManager.CustomElementRule(
+            "s1",
+            "USB Debug",
+            "com.android.settings",
+            "",
+            "",
+            "usb debugging",
+            "",
+            SelfControlManager.ELEMENT_ACTION_REVERT_SWITCH_ON,
+            true,
+            0L);
+    SelfControlManager.CustomElementRule comboOn =
+        new SelfControlManager.CustomElementRule(
+            "s1",
+            "USB Debug",
+            "com.android.settings",
+            "",
+            "",
+            "usb debugging",
+            "",
+            SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON,
+            true,
+            0L);
+    assertThat(
+            SelfControlManager.isCustomElementRulesTightening(
+                Collections.singletonList(switchOnlyOn), Collections.singletonList(comboOn)))
+        .isTrue();
+    // Downgrading combo -> single action must NOT count as tightening
+    assertThat(
+            SelfControlManager.isCustomElementRulesTightening(
+                Collections.singletonList(comboOn), Collections.singletonList(switchOnlyOn)))
+        .isFalse();
+  }
+
+  @Test
+  public void customElementRule_legacyHideNormalizesAndEdgeExtensionSettingsJson() throws Exception {
+    assertThat(SelfControlManager.normalizeElementAction("hide_overlay"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+    assertThat(SelfControlManager.normalizeElementAction("HIDE"))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+
+    String json =
+        SelfControlManager.buildEdgeExtensionSettingsJson(
+            Arrays.asList(
+                "odfafepnkmbhccpbejgmiehpchacaeak;https://edge.microsoft.com/extensionwebstorebase/v1/crx",
+                "mbiehjpcjnckjbpegnahbjgeddpmeigj;https://edge.microsoft.com/extensionwebstorebase/v1/crx"));
+    org.json.JSONObject parsed = new org.json.JSONObject(json);
+    assertThat(parsed.has("odfafepnkmbhccpbejgmiehpchacaeak")).isTrue();
+    assertThat(
+            parsed
+                .getJSONObject("odfafepnkmbhccpbejgmiehpchacaeak")
+                .getString("installation_mode"))
+        .isEqualTo("force_installed");
+    assertThat(
+            parsed
+                .getJSONObject("mbiehjpcjnckjbpegnahbjgeddpmeigj")
+                .getString("update_url"))
+        .isEqualTo("https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+  }
+
+  @Test
+  public void customElementPresets_allValidUniqueAndUseComboSwitchLocks() {
+    List<SelfControlManager.CustomElementRule> presets =
+        SelfControlManager.getBuiltInCustomElementPresets();
+    assertThat(presets.size()).isAtLeast(12);
+    java.util.Set<String> ids = new java.util.HashSet<>();
+    java.util.Set<String> sigs = new java.util.HashSet<>();
+    SelfControlManager.CustomElementRule usbPreset = null;
+    SelfControlManager.CustomElementRule autoTimePreset = null;
+    for (SelfControlManager.CustomElementRule r : presets) {
+      assertThat(r.isSafeAndValid()).isTrue();
+      assertThat(r.id.startsWith("preset_youtube_")).isFalse();
+      assertThat(ids.add(r.id)).isTrue();
+      assertThat(sigs.add(r.getMatchSignature())).isTrue();
+      if ("preset_usb_debugging_switch".equals(r.id)) {
+        usbPreset = r;
+      } else if ("preset_auto_time_switch".equals(r.id)) {
+        autoTimePreset = r;
+      }
+    }
+    assertThat(usbPreset).isNotNull();
+    assertThat(usbPreset.action)
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF);
+    assertThat(usbPreset.viewId).isEmpty();
+    assertThat(autoTimePreset).isNotNull();
+    assertThat(autoTimePreset.action)
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON);
+  }
+
+  @Test
+  public void browserSearchResultsUrlDetection_catchesBingAndGoogleQueries() {
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://www.bing.com/images/search?q=test&form=hdrsc2"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://www.google.com/search?q=something"))
+        .isTrue();
+    assertThat(SelfControlAccessibilityService.isSearchResultsUrlText("https://www.bing.com/"))
+        .isFalse();
+    assertThat(SelfControlAccessibilityService.isSearchResultsUrlText("")).isFalse();
+  }
+
+  @Test
+  public void settingsSearchScreen_neverDisablesAntiTamperOnSwitchOrDetailScreens() {
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                true, true, false, false, "search settings"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                false, true, false, false, ""))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                true, true, true, false, "search"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                true, true, false, true, "installed apps"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                true, true, false, false, "developer options"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                true, false, false, false, "coredpc"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                false, false, false, false, ""))
+        .isFalse();
+  }
+
+  @Test
+  public void sharedSuspensionReconciliation_retainsSuspensionUntilAllOwnersRelease() {
+    Set<String> schedule = Collections.singleton("com.android.chrome");
+    Set<String> quota = Collections.singleton("com.google.android.youtube");
+    Set<String> panic = Collections.singleton("com.android.chrome");
+    Set<String> empty = Collections.emptySet();
+
+    assertThat(
+            SelfControlManager.shouldPackageRemainSuspended(
+                "com.android.chrome", false, false, schedule, quota, panic, empty, empty, empty))
+        .isTrue();
+    assertThat(
+            SelfControlManager.getFirstSuspensionReason(
+                "com.android.chrome", false, false, empty, quota, panic, empty, empty, empty))
+        .isEqualTo("Panic Lock");
+    assertThat(
+            SelfControlManager.getFirstSuspensionReason(
+                "com.google.android.youtube",
+                false,
+                false,
+                empty,
+                quota,
+                empty,
+                empty,
+                empty,
+                empty))
+        .isEqualTo("Daily Quota");
+    assertThat(
+            SelfControlManager.shouldPackageRemainSuspended(
+                "com.android.chrome", true, false, empty, empty, empty, empty, empty, empty))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldPackageRemainSuspended(
+                "com.android.chrome", false, true, empty, empty, empty, empty, empty, empty))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldPackageRemainSuspended(
+                "com.android.chrome", false, false, empty, empty, empty, empty, empty, empty))
+        .isFalse();
+  }
+
+  @Test
+  public void isSetTightening_rejectsSwappingOrRemovingExistingEntries() {
+    Set<String> current = new java.util.HashSet<>(Arrays.asList("a", "b"));
+    Set<String> added = new java.util.HashSet<>(Arrays.asList("a", "b", "c"));
+    Set<String> swapped = new java.util.HashSet<>(Arrays.asList("a", "c"));
+    Set<String> shrunk = Collections.singleton("a");
+
+    assertThat(SelfControlManager.isSetTightening(current, added)).isTrue();
+    assertThat(SelfControlManager.isSetTightening(current, new java.util.HashSet<>(current)))
+        .isTrue();
+    assertThat(SelfControlManager.isSetTightening(current, swapped)).isFalse();
+    assertThat(SelfControlManager.isSetTightening(current, shrunk)).isFalse();
+    assertThat(SelfControlManager.isSetTightening(Collections.emptySet(), Collections.singleton("x")))
+        .isTrue();
+  }
+
+  @Test
+  public void namedSchedule_validatesHoursAndSupportsAllDayWindow() {
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("09:00-17:30"))
+        .isEqualTo(new int[] {540, 1050});
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("22:30–06:30"))
+        .isEqualTo(new int[] {1350, 390});
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("00:00-00:00"))
+        .isEqualTo(new int[] {0, 0});
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("25:00-06:00")).isNull();
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("09:99-17:00")).isNull();
+    assertThat(SelfControlManager.NamedSchedule.parseHoursRange("invalid")).isNull();
+
+    SelfControlManager.NamedSchedule allDay =
+        new SelfControlManager.NamedSchedule(
+            "id", "AllDay", 0, 0, 0x7F, Collections.singleton("com.android.chrome"), true);
+    assertThat(allDay.isCurrentlyActiveNow()).isTrue();
+  }
+
+  @Test
+  public void searchEngineCatalog_yahooScopedToSearchSubdomains() {
+    SearchEngineCatalog.MajorEngine yahoo = null;
+    for (SearchEngineCatalog.MajorEngine e : SearchEngineCatalog.MAJOR_ENGINES) {
+      if ("yahoo".equals(e.id)) {
+        yahoo = e;
+        break;
+      }
+    }
+    assertThat(yahoo).isNotNull();
+    List<String> domains = Arrays.asList(yahoo.domains);
+    assertThat(domains).contains("search.yahoo.com");
+    assertThat(domains).doesNotContain("yahoo.com");
+    assertThat(domains).doesNotContain("finance.yahoo.com");
+  }
+
+  @Test
+  public void expandVerticalScrollBounds_clampsToViewportAndHonorsZeroPad() {
+    assertThat(SelfControlAccessibilityService.expandVerticalScrollBounds(200, 260, 150, 900, 28))
+        .isEqualTo(new int[] {172, 288});
+    assertThat(SelfControlAccessibilityService.expandVerticalScrollBounds(160, 220, 150, 900, 28))
+        .isEqualTo(new int[] {150, 248});
+    assertThat(SelfControlAccessibilityService.expandVerticalScrollBounds(860, 895, 150, 900, 28))
+        .isEqualTo(new int[] {832, 900});
+    assertThat(SelfControlAccessibilityService.expandVerticalScrollBounds(200, 260, 150, 900, 0))
+        .isEqualTo(new int[] {200, 260});
+    assertThat(
+            SelfControlAccessibilityService.expandVerticalScrollBounds(200, 260, 150, 900, 100, 20))
+        .isEqualTo(new int[] {150, 280});
+  }
+
+  @Test
+  public void detectScrollElementDirection_infersDirectionFromDeltasAndNodeMotion() {
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(40, -1, -1, -1, -1))
+        .isEqualTo(-1);
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(-35, -1, -1, -1, -1))
+        .isEqualTo(1);
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(0, 400, 250, -1, -1))
+        .isEqualTo(-1);
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(0, 120, 250, -1, -1))
+        .isEqualTo(1);
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(0, -1, -1, 300, 420))
+        .isEqualTo(-1);
+    assertThat(SelfControlAccessibilityService.detectScrollElementDirection(0, -1, -1, -1, -1))
+        .isEqualTo(0);
+  }
+
+  @Test
+  public void isAppsListOrOverviewToolbarTitle_matchesListScreensNotAppDetail() {
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("apps")).isTrue();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("manage apps"))
+        .isTrue();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("special access"))
+        .isTrue();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("accessibility"))
+        .isTrue();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("coredpc"))
+        .isFalse();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("alarmy"))
+        .isFalse();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle("")).isFalse();
+    assertThat(SelfControlAccessibilityService.isAppsListOrOverviewToolbarTitle(null)).isFalse();
+  }
+
+  @Test
+  public void computeBrowserCurtainViewport_clampsWebViewAndFallsBackSafely() {
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainViewport(
+                0, 210, 1080, 2260, true, 1080, 2400, 300, 140))
+        .isEqualTo(new int[] {0, 210, 1080, 2260});
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainViewport(
+                -20, -10, 1200, 2500, true, 1080, 2400, 300, 140))
+        .isEqualTo(new int[] {0, 0, 1080, 2400});
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainViewport(
+                0, 0, 0, 0, false, 1080, 2400, 300, 140))
+        .isEqualTo(new int[] {0, 300, 1080, 2260});
+  }
+
+  @Test
+  public void isScrollableContainerClassName_recognizesWebViewsAndLists() {
+    assertThat(SelfControlAccessibilityService.isScrollableContainerClassName("android.webkit.WebView"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isScrollableContainerClassName(
+                "org.chromium.content.browser.ContentView"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isScrollableContainerClassName(
+                "androidx.recyclerview.widget.RecyclerView"))
+        .isTrue();
+    assertThat(SelfControlAccessibilityService.isScrollableContainerClassName("android.widget.Button"))
+        .isFalse();
+    assertThat(SelfControlAccessibilityService.isScrollableContainerClassName(null)).isFalse();
+  }
+
+  @Test
+  public void computeBrowserCurtainExtendDelayMs_capsBurstAndIgnoresMicroTicks() {
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainExtendDelayMs(
+                false, 0, 0, 1000L, 1000L, 9, 140L, 260L))
+        .isEqualTo(140L);
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainExtendDelayMs(
+                true, 2, 0, 1080L, 1000L, 9, 140L, 260L))
+        .isEqualTo(140L);
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainExtendDelayMs(
+                true, 2, 0, 1180L, 1000L, 9, 140L, 260L))
+        .isEqualTo(-1L);
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainExtendDelayMs(
+                true, 20, 0, 1200L, 1000L, 9, 140L, 260L))
+        .isEqualTo(60L);
+    assertThat(
+            SelfControlAccessibilityService.computeBrowserCurtainExtendDelayMs(
+                true, 20, 0, 1265L, 1000L, 9, 140L, 260L))
+        .isEqualTo(-1L);
+  }
+
+  @Test
+  public void isBrowserPageEligibleForScrollLock_scopesToMatchedPageNotEntireHost() {
+    assertThat(
+            SelfControlAccessibilityService.isBrowserPageEligibleForScrollLock(
+                true, "com.android.chrome", "", "google.com", "", 5000L, 0L, 3000L))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isBrowserPageEligibleForScrollLock(
+                false, "com.android.chrome", "com.android.chrome", "google.com", "google.com",
+                5000L, 3500L, 3000L))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isBrowserPageEligibleForScrollLock(
+                false, "com.android.chrome", "com.android.chrome", "google.com", "google.com",
+                8000L, 3500L, 3000L))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isBrowserPageEligibleForScrollLock(
+                false, "com.android.chrome", "com.android.chrome", "youtube.com", "google.com",
+                5000L, 4500L, 3000L))
+        .isFalse();
+  }
+
+  @Test
+  public void computeProjectedSwipeGesture_clampsBoundsAndProjectsMomentum() {
+    float[] proj =
+        SelfControlAccessibilityService.computeProjectedSwipeGesture(
+            500f, 1500f, 500f, 1300f, 100L, 500f, 1000f, 160L, 2f, 1078f, 2f, 2398f);
+    assertThat(proj[0]).isEqualTo(500f);
+    assertThat(proj[1]).isEqualTo(1500f);
+    assertThat(proj[2]).isEqualTo(500f);
+    assertThat(proj[3]).isLessThan(1000f);
+    assertThat(proj[4]).isEqualTo(60f);
+  }
+
+  @Test
+  public void computeScrollStepAndDynamicLead_scalesWithVelocitySafely() {
+    assertThat(SelfControlAccessibilityService.computeScrollStepPx(45, 0, 100, 100)).isEqualTo(45);
+    assertThat(SelfControlAccessibilityService.computeScrollStepPx(0, 0, 260, 200)).isEqualTo(60);
+    assertThat(SelfControlAccessibilityService.computeScrollStepPx(0, 0, -1, -1)).isEqualTo(-1);
+
+    assertThat(SelfControlAccessibilityService.computeDynamicScrollLeadDp(130, 12, 36, 220))
+        .isEqualTo(130);
+    assertThat(SelfControlAccessibilityService.computeDynamicScrollLeadDp(130, 156, 36, 220))
+        .isEqualTo(160);
+    assertThat(SelfControlAccessibilityService.computeDynamicScrollLeadDp(130, 900, 36, 220))
+        .isEqualTo(220);
+  }
+
+  @Test
+  public void loadingContentSyncPolicy_runsFullFastDiscoveryWhenNotActivelyScrolling() {
+    assertThat(
+            SelfControlAccessibilityService.shouldRunFullSyncOnContentUpdate(10_000L, 0L, 400L))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldRunFullSyncOnContentUpdate(
+                10_500L, 10_000L, 400L))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldRunFullSyncOnContentUpdate(
+                10_120L, 10_000L, 400L))
+        .isFalse();
+
+    assertThat(SelfControlAccessibilityService.computeShieldSyncMinIntervalMs(true, false))
+        .isEqualTo(28L);
+    assertThat(SelfControlAccessibilityService.computeShieldSyncDelayMs(true, false))
+        .isEqualTo(30L);
+    assertThat(SelfControlAccessibilityService.computeShieldSyncMinIntervalMs(false, false))
+        .isEqualTo(140L);
+  }
+
+  @Test
+  public void appInfoAndStorageClassification_distinguishesOverviewFromSubSettings() {
+    assertThat(
+            SelfControlAccessibilityService.isEffectiveAppOverviewScreen(
+                "apps", "apps youtube coredpc", true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isEffectiveAppOverviewScreen(
+                "manage apps", "youtube open force stop uninstall", true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isEffectiveAppOverviewScreen(
+                "storage", "clear data clear cache total 120 mb", true))
+        .isFalse();
+
+    assertThat(
+            SelfControlAccessibilityService.isAppInfoScreenContent(
+                "com.android.settings.SubSettings",
+                "app info",
+                "youtube notifications permissions storage battery force stop",
+                false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isAppStorageSubscreenContent(
+                "storage", "storage app 45 mb data 12 mb cache 8 mb clear data clear cache", false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isAppBatterySubscreenContent(
+                "youtube notifications permissions battery optimized storage", false, true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isAppBatterySubscreenContent(
+                "battery usage unrestricted optimized restricted", false, false))
+        .isTrue();
+  }
+
+  @Test
+  public void shouldShieldAppPageControl_shieldsStorageBatteryForceStopDisableAndClearButtons() {
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "storage", false, true, true, true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "storage usage", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "clear data", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "clear\ncache", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "force stop", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "disable", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "turn off", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "autostart", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "no restrictions", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "battery", false, true, false, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "notifications", false, true, true, true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "uninstall", false, true, false, false))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "uninstall", false, false, true, false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "pause app activity if unused", false, false, false, true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "force stop", false, true, true, true, true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "disable", false, true, true, true, true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "storage", false, true, false, true, true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "battery", false, true, false, true, true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "appear on top", false, false, false, true, true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "change system settings", false, false, false, true, true))
+        .isTrue();
+  }
+
+  @Test
+  public void testScrolledDownSamsungAppInfo_remainsAppInfoAndNotSearch() {
+    assertThat(
+            SelfControlAccessibilityService.shouldClearProtectedAppInfoForToolbarTitle(""))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldClearProtectedAppInfoForToolbarTitle(
+                "app info"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldClearProtectedAppInfoForToolbarTitle(
+                "mobile data"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldClearProtectedAppInfoForToolbarTitle(
+                "apps"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldClearProtectedAppInfoForToolbarTitle(
+                "settings"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTrueSettingsSearchScreen(
+                false, false, false, false, ""))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isAppInfoScreenContent(
+                "com.android.settings.applications.InstalledAppDetails",
+                "",
+                "defaults set as default mobile data battery storage uninstall force stop",
+                false))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldPreserveActiveAppInfoOnSystemPackage(
+                "com.android.systemui", "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldPreserveActiveAppInfoOnSystemPackage(
+                "com.afwsamples.testdpc", "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldPreserveActiveAppInfoOnSystemPackage(
+                "com.sec.android.app.launcher", "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldPreserveActiveAppInfoOnSystemPackage(
+                "com.whatsapp", "com.afwsamples.testdpc"))
+        .isFalse();
+  }
+
+  @Test
+  public void testBulletproofElementShieldHelpers() {
+    assertThat(SelfControlAccessibilityService.collapseWhitespaceLower("Turn  on\n\tIncognito "))
+        .isEqualTo("turn on incognito");
+    assertThat(SelfControlAccessibilityService.collapseWhitespaceLower("   Clear\ncache  "))
+        .isEqualTo("clear cache");
+
+    assertThat(
+            SelfControlAccessibilityService.isTransientSystemOverlay(
+                "com.android.systemui", "com.android.systemui.volume.VolumeDialogImpl"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTransientSystemOverlay(
+                "com.samsung.android.honeyboard", "android.inputmethodservice.SoftInputWindow"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTransientSystemOverlay(
+                "com.android.settings", "com.android.settings.applications.InstalledAppDetails"))
+        .isFalse();
+
+    assertThat(
+            SelfControlAccessibilityService.shouldRestoreShieldSnapshot(
+                "com.android.settings",
+                "com.android.settings.applications.InstalledAppDetails",
+                1500L,
+                "com.android.settings",
+                "com.android.settings.applications.InstalledAppDetails",
+                true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.shouldRestoreShieldSnapshot(
+                "com.android.settings",
+                "com.android.settings.applications.InstalledAppDetails",
+                1500L,
+                "com.android.settings",
+                "com.android.settings.homepage.SettingsHomepageActivity",
+                true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldRestoreShieldSnapshot(
+                "com.google.android.youtube",
+                "com.google.android.apps.youtube.app.watchwhile.WatchWhileActivity",
+                20L * 60_000L,
+                "com.google.android.youtube",
+                "com.google.android.apps.youtube.app.watchwhile.WatchWhileActivity",
+                false))
+        .isFalse();
+
+    assertThat(
+            SelfControlAccessibilityService.isCompactShieldTargetSize(480, 120, 1080, 2400, 28))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isCompactShieldTargetSize(1060, 1200, 1080, 2400, 28))
+        .isFalse();
+
+    assertThat(
+            SelfControlAccessibilityService.isTransientSystemOverlay(
+                "com.sec.android.app.launcher",
+                "com.samsung.app.honeyspace.edge.edgepanel.app.CocktailBarService"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isTransientSystemOverlay(
+                "com.samsung.android.app.galaxyregistry", "android.widget.FrameLayout"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isAppBatterySubscreenContent(
+                "battery alarmy unrestricted optimised restricted uninstall force stop",
+                false,
+                true))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isAppBatterySubscreenContent(
+                "permissions mobile data battery storage unrestricted optimised force stop",
+                false,
+                true))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "optimised", false, true, false, false))
+        .isTrue();
+  }
+
+  @Test
+  public void blockPageMandatoryDelayAndOrangeTrapBoxEscalation() {
+    // Standard escalation with default 3s base: 3s -> 6s -> 9s -> 18s (capped at 6x / 120s)
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 1, false))
+        .isEqualTo(3000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 2, false))
+        .isEqualTo(6000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 3, false))
+        .isEqualTo(9000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 8, false))
+        .isEqualTo(18000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(120, 4, false))
+        .isEqualTo(120_000L);
+
+    // Orange Trap Box penalty: 2x base (min 5s) and escalates faster up to 180s cap
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(1, 1, true))
+        .isEqualTo(5000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 1, true))
+        .isEqualTo(6000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(3, 2, true))
+        .isEqualTo(12000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(10, 3, true))
+        .isEqualTo(60000L);
+    assertThat(SelfControlAccessibilityService.computeBlockPageLockoutDelayMs(60, 4, true))
+        .isEqualTo(180_000L);
+
+    // Custom delay clamping and tightening direction checks
+    assertThat(SelfControlManager.clampBlockPageBaseDelaySeconds(0)).isEqualTo(1);
+    assertThat(SelfControlManager.clampBlockPageBaseDelaySeconds(999)).isEqualTo(120);
+    assertThat(SelfControlManager.isBlockPageDelayTightening(3, 10)).isTrue();
+    assertThat(SelfControlManager.isBlockPageDelayTightening(10, 3)).isFalse();
+
+    // Orange Trap Box copy & strictness hierarchy
+    assertThat(
+            SelfControlManager.formatElementActionLabel(
+                SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH))
+        .contains("Orange Trap Box (Recommended");
+    assertThat(
+            SelfControlManager.formatElementActionSummary(
+                SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH))
+        .contains("escalating wait penalty");
+    assertThat(
+            SelfControlManager.isElementActionAtLeastAsStrict(
+                SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD,
+                SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isElementActionAtLeastAsStrict(
+                SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH,
+                SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD))
+        .isFalse();
+  }
+
+  @Test
+  public void extensionListSetDiffPreventsLengthPaddingBypass() {
+    String original = "cjpalhdlnbpafiamejdnhcphjbkeiagm;https://edge.microsoft.com/update\nexttwo;https://u";
+    // Same length or longer replacement that drops original IDs must still count as loosening
+    String paddedBypass = "fakeext1234567890123456789012345678901234567890;https://example.com/extremely_long_padding_url";
+    assertThat(paddedBypass.length()).isGreaterThan(original.length());
+    assertThat(SelfControlManager.areExtensionListsLoosened(original, paddedBypass)).isTrue();
+
+    // Pure addition (tightening) or reordering is NOT loosening
+    String reorderedAndAdded =
+        "  EXTTWO;https://u \n"
+            + "cjpalhdlnbpafiamejdnhcphjbkeiagm;https://edge.microsoft.com/update\n"
+            + "newext;https://u2";
+    assertThat(SelfControlManager.areExtensionListsLoosened(original, reorderedAndAdded)).isFalse();
+    assertThat(SelfControlManager.areExtensionListsLoosened("", "newext;https://u2")).isFalse();
+    assertThat(SelfControlManager.areExtensionListsLoosened(original, "")).isTrue();
+  }
+
+  @Test
+  public void baselineActionMappingsAndStatsHelpers() {
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_URL_BLOCKLIST);
+
+    assertThat(SelfControlManager.classifyBlockEventCategory("Custom Element Orange Trap"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_ELEMENT);
+    assertThat(SelfControlManager.classifyBlockEventCategory("Blocked Keyword in WebView"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_KEYWORD);
+    assertThat(SelfControlManager.classifyBlockEventCategory("Custom URL Blocklist"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_URL);
+    assertThat(SelfControlManager.classifyBlockEventCategory("YouTube Shorts restricted"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_KEYWORD);
+    assertThat(SelfControlManager.classifyBlockEventCategory("App daily quota reached"))
+        .isEqualTo(SelfControlManager.STAT_CATEGORY_APP);
+
+    long dayMs = 24L * 60L * 60L * 1000L;
+    assertThat(SelfControlManager.computeElapsedDays(0L, 1000L)).isEqualTo(0);
+    assertThat(SelfControlManager.computeElapsedDays(10_000L, 10_000L + dayMs - 1)).isEqualTo(0);
+    assertThat(SelfControlManager.computeElapsedDays(10_000L, 10_000L + 3 * dayMs)).isEqualTo(3);
+
+    assertThat(
+            SelfControlManager.hasAnyActivePolicyFlags(
+                false, false, false, false, false, false, false))
+        .isFalse();
+    assertThat(
+            SelfControlManager.hasAnyActivePolicyFlags(
+                false, false, false, false, true, false, false))
+        .isTrue();
+
+    SelfControlManager.BlockedEvent urlEv =
+        new SelfControlManager.BlockedEvent(
+            1000L, "com.android.chrome", "Blocked Domain (Pack)", "https://Example.com/path/abc");
+    SelfControlManager.ExceptionCandidate urlCand =
+        SelfControlManager.extractExceptionCandidateFromBlockedEvent(urlEv);
+    assertThat(urlCand).isNotNull();
+    assertThat(urlCand.actionType)
+        .isEqualTo(SelfControlManager.ExceptionCandidate.ACTION_WHITELIST_TERM);
+    assertThat(urlCand.value).isEqualTo("example.com");
+
+    SelfControlManager.BlockedEvent appEv =
+        new SelfControlManager.BlockedEvent(
+            1000L, "com.example.reader", "In-app browser restricted", "");
+    SelfControlManager.ExceptionCandidate appCand =
+        SelfControlManager.extractExceptionCandidateFromBlockedEvent(appEv);
+    assertThat(appCand).isNotNull();
+    assertThat(appCand.actionType)
+        .isEqualTo(SelfControlManager.ExceptionCandidate.ACTION_EXEMPT_APP);
+    assertThat(appCand.value).isEqualTo("com.example.reader");
+  }
+
+  @Test
+  public void deviceOwnerOnlyRestrictionsAndAuthorityConstantsTest() {
+    String[] doOnlyKeys = {
+      android.os.UserManager.DISALLOW_SAFE_BOOT,
+      android.os.UserManager.DISALLOW_FACTORY_RESET,
+      android.os.UserManager.DISALLOW_CONFIG_DATE_TIME,
+      android.os.UserManager.DISALLOW_ADD_USER,
+      android.os.UserManager.DISALLOW_USER_SWITCH,
+      "no_add_managed_profile",
+      "no_add_private_profile",
+      android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+      "disallow_config_private_dns",
+      android.os.UserManager.DISALLOW_NETWORK_RESET,
+      android.os.UserManager.DISALLOW_CONFIG_TETHERING
+    };
+    for (String key : doOnlyKeys) {
+      assertThat(SelfControlManager.isDeviceOwnerOnlyRestriction(key)).isTrue();
+    }
+
+    String[] nonDoOnlyKeys = {
+      android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+      "disallow_config_default_apps",
+      android.os.UserManager.DISALLOW_APPS_CONTROL,
+      "",
+      null
+    };
+    for (String key : nonDoOnlyKeys) {
+      assertThat(SelfControlManager.isDeviceOwnerOnlyRestriction(key)).isFalse();
+    }
+
+    assertThat(SelfControlManager.AUTHORITY_NONE).isEqualTo(0);
+    assertThat(SelfControlManager.AUTHORITY_ADMIN_ONLY).isEqualTo(1);
+    assertThat(SelfControlManager.AUTHORITY_WORK_PROFILE_PO).isEqualTo(2);
+    assertThat(SelfControlManager.AUTHORITY_PERSONAL_PO).isEqualTo(3);
+    assertThat(SelfControlManager.AUTHORITY_DEVICE_OWNER).isEqualTo(4);
+
+    assertThat(SelfControlManager.ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD)
+        .isEqualTo("set_a11y_safe_mode_guard");
+    assertThat(SelfControlManager.ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD)
+        .isEqualTo("set_a11y_factory_reset_guard");
+  }
+
+  @Test
+  public void shouldIndexUrlStemAsKeyword_filtersShortAndGenericWebStems() {
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword(null)).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("   ")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("box")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("red")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("hub")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("news")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("about")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("search")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("video")).isFalse();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("index")).isFalse();
+
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("reddit")).isTrue();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("onlyfans")).isTrue();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("pornhub")).isTrue();
+    assertThat(SelfControlManager.shouldIndexUrlStemAsKeyword("  Twitter  ")).isTrue();
+  }
+
+  @Test
+  public void efrpIsValidAccountId_requiresExact21AsciiDigits() {
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "123456789012345678901"))
+        .isTrue();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "000000000000000000000"))
+        .isTrue();
+
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                null))
+        .isFalse();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                ""))
+        .isFalse();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "12345678901234567890"))
+        .isFalse();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "1234567890123456789012"))
+        .isFalse();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "12345678901234567890a"))
+        .isFalse();
+    assertThat(
+            com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment.isValidAccountId(
+                "1234567890 2345678901"))
+        .isFalse();
+  }
+
+  @Test
+  public void builtInPresets_forceStopAndUninstall_defaultToOrangeTrapBox() {
+    List<SelfControlManager.CustomElementRule> presets =
+        SelfControlManager.getBuiltInCustomElementPresets();
+    int forceStopCount = 0;
+    int uninstallCount = 0;
+    for (SelfControlManager.CustomElementRule rule : presets) {
+      if (rule.id != null && rule.id.startsWith("preset_force_stop_btn")) {
+        forceStopCount++;
+        assertThat(rule.action).isEqualTo(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+      } else if (rule.id != null && rule.id.startsWith("preset_uninstall_btn")) {
+        uninstallCount++;
+        assertThat(rule.action).isEqualTo(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+      }
+    }
+    assertThat(forceStopCount).isGreaterThan(0);
+    assertThat(uninstallCount).isGreaterThan(0);
+  }
+
+  @Test
+  public void protectedGuardBoxAction_defaultsToOrangeTrapBox_andSupportsRedShieldOverride() {
+    InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+    assertThat(SelfControlManager.getProtectedGuardBoxAction(prefs))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+
+    SelfControlManager.setProtectedGuardBoxActionInPrefs(
+        prefs, SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+    assertThat(SelfControlManager.getProtectedGuardBoxAction(prefs))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+
+    SelfControlManager.setProtectedGuardBoxActionInPrefs(prefs, "UNKNOWN_VALUE");
+    assertThat(SelfControlManager.getProtectedGuardBoxAction(prefs))
+        .isEqualTo(SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH);
+  }
+
+  @Test
+  public void accessibilitySettingsLock_keepsInstalledAppsSubmenuOpen_andMigratesLegacyFlag() {
+    InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+    // Simulate legacy install that silently had Installed Apps lock stored without v2 migration.
+    prefs.edit().putBoolean("lock_accessibility_installed_apps", true).apply();
+
+    assertThat(SelfControlManager.isLockAccessibilityInstalledAppsEnabled(prefs)).isFalse();
+    SelfControlManager.applyLockAccessibilityInSettingsPrefs(prefs, true);
+    assertThat(prefs.getBoolean("lock_accessibility_in_settings", false)).isTrue();
+    assertThat(SelfControlManager.isLockAccessibilityInstalledAppsEnabled(prefs)).isFalse();
+
+    // Explicit opt-in after migration must persist as true.
+    prefs.edit().putBoolean("lock_accessibility_installed_apps", true).apply();
+    assertThat(SelfControlManager.isLockAccessibilityInstalledAppsEnabled(prefs)).isTrue();
+  }
+
+  @Test
+  public void resolveEffectiveAppTier_honorsPerAppOverridesUnderBothSmartAndStrictModes() {
+    Set<String> exempt = Collections.singleton("com.safe.notes");
+    Set<String> customWeb = Collections.singleton("com.work.slack");
+    Set<String> customFull = Collections.singleton("com.risky.app");
+    Set<String> ugc = Collections.singleton("com.social.feed");
+
+    // Smart Mode
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.safe.notes",
+                SelfControlManager.APP_SHIELD_MODE_SMART,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                ugc,
+                false,
+                false,
+                SelfControlManager.APP_TIER_WEB_ONLY))
+        .isEqualTo(SelfControlManager.APP_TIER_EXEMPT);
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.work.slack",
+                SelfControlManager.APP_SHIELD_MODE_SMART,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                ugc,
+                false,
+                false,
+                SelfControlManager.APP_TIER_FULL_SCAN))
+        .isEqualTo(SelfControlManager.APP_TIER_WEB_ONLY);
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.risky.app",
+                SelfControlManager.APP_SHIELD_MODE_SMART,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                Collections.emptySet(),
+                false,
+                false,
+                SelfControlManager.APP_TIER_WEB_ONLY))
+        .isEqualTo(SelfControlManager.APP_TIER_FULL_SCAN);
+
+    // Strict Mode must ALSO honor Trusted Exempt and explicit Links-Only overrides
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.safe.notes",
+                SelfControlManager.APP_SHIELD_MODE_STRICT,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                ugc,
+                false,
+                false,
+                SelfControlManager.APP_TIER_WEB_ONLY))
+        .isEqualTo(SelfControlManager.APP_TIER_EXEMPT);
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.work.slack",
+                SelfControlManager.APP_SHIELD_MODE_STRICT,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                ugc,
+                false,
+                false,
+                SelfControlManager.APP_TIER_WEB_ONLY))
+        .isEqualTo(SelfControlManager.APP_TIER_WEB_ONLY);
+    assertThat(
+            SelfControlManager.resolveEffectiveAppTier(
+                "com.unlisted.app",
+                SelfControlManager.APP_SHIELD_MODE_STRICT,
+                exempt,
+                customWeb,
+                customFull,
+                true,
+                Collections.emptySet(),
+                false,
+                false,
+                SelfControlManager.APP_TIER_WEB_ONLY))
+        .isEqualTo(SelfControlManager.APP_TIER_FULL_SCAN);
+  }
+
+  @Test
+  public void applyExclusiveBrowserModePrefs_autoEnablesLockDefaultBrowser() {
+    InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+    SelfControlManager.applyExclusiveBrowserModePrefs(prefs, true);
+
+    assertThat(prefs.getBoolean("exclusive_browser_mode", false)).isTrue();
+    assertThat(prefs.getBoolean("lock_default_browser", false)).isTrue();
+
+    // Disabling Exclusive Mode does not crash and toggles the exclusive flag off.
+    SelfControlManager.applyExclusiveBrowserModePrefs(prefs, false);
+    assertThat(prefs.getBoolean("exclusive_browser_mode", false)).isFalse();
+
+    // Legacy prefs where exclusive_browser_mode=true but lock_default_browser wasn't persisted
+    // must still resolve Lock Default Browser as enabled so summary and reconciler stay aligned.
+    InMemorySharedPreferences legacyExclusive = new InMemorySharedPreferences();
+    legacyExclusive.edit().putBoolean("exclusive_browser_mode", true).apply();
+    assertThat(SelfControlManager.isLockDefaultBrowserEnabled(legacyExclusive)).isTrue();
+  }
+
+  @Test
+  public void computeUrlBlocklistQuotaInfo_computesTotalUsedAndPrioritySlotsLeft() {
+    SelfControlManager.UrlBlocklistQuotaInfo quota =
+        SelfControlManager.computeUrlBlocklistQuotaInfo(25, 10, 915);
+    assertThat(quota.customCount).isEqualTo(25);
+    assertThat(quota.systemReservedCount).isEqualTo(10);
+    assertThat(quota.adultPackCount).isEqualTo(915);
+    assertThat(quota.totalUsed).isEqualTo(950);
+    assertThat(quota.maxLimit).isEqualTo(SelfControlManager.CHROMIUM_URL_BLOCKLIST_MAX);
+    assertThat(quota.customPrioritySlotsLeft).isEqualTo(950 - 25 - 10);
+
+    SelfControlManager.UrlBlocklistQuotaInfo fullCustom =
+        SelfControlManager.computeUrlBlocklistQuotaInfo(980, 30, 50);
+    assertThat(fullCustom.totalUsed).isEqualTo(SelfControlManager.CHROMIUM_URL_BLOCKLIST_MAX);
+    assertThat(fullCustom.customPrioritySlotsLeft).isEqualTo(0);
+  }
+
+  @Test
+  public void selfInitiatedPackageChange_preventsUnhideReinstallLoop() {
+    String pkg = "com.example.test.browser";
+    assertThat(SelfControlManager.isSelfInitiatedPackageChangeRecent(pkg)).isFalse();
+    SelfControlManager.markSelfInitiatedPackageChange(pkg);
+    assertThat(SelfControlManager.isSelfInitiatedPackageChangeRecent(pkg)).isTrue();
+    assertThat(SelfControlManager.isSelfInitiatedPackageChangeRecent("com.other.pkg")).isFalse();
+    assertThat(SelfControlManager.isSelfInitiatedPackageChangeRecent(null)).isFalse();
+  }
+
+  @Test
+  public void gitLabRepoNormalization_migratesLegacyAndResolvesEndpoints() {
+    assertThat(GitHubUpdateManager.DEFAULT_REPO_SLUG).isEqualTo("blockerguy/coredpc");
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("")).isEqualTo("blockerguy/coredpc");
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("John889/coredpc"))
+        .isEqualTo("blockerguy/coredpc");
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("https://github.com/John889/coredpc"))
+        .isEqualTo("blockerguy/coredpc");
+
+    GitHubUpdateManager.RepoEndpoint gl =
+        GitHubUpdateManager.resolveRepoEndpoint("https://gitlab.com/blockerguy/coredpc/-/releases");
+    assertThat(gl.isGitHub).isFalse();
+    assertThat(gl.slug).isEqualTo("blockerguy/coredpc");
+    assertThat(gl.apiUrl)
+        .isEqualTo("https://gitlab.com/api/v4/projects/blockerguy%2Fcoredpc/releases?per_page=5");
+    assertThat(gl.webBaseUrl).isEqualTo("https://gitlab.com/blockerguy/coredpc");
+
+    GitHubUpdateManager.RepoEndpoint gh =
+        GitHubUpdateManager.resolveRepoEndpoint("https://github.com/example-org/custom-dpc");
+    assertThat(gh.isGitHub).isTrue();
+    assertThat(gh.slug).isEqualTo("example-org/custom-dpc");
+    assertThat(gh.apiUrl).isEqualTo("https://api.github.com/repos/example-org/custom-dpc/releases/latest");
+  }
+
+  @Test
+  public void gitLabReleaseParser_supportsAssetLinksAndMarkdownUploads() throws Exception {
+    String gitlabJson =
+        "[{\"tag_name\":\"v9.0.18\",\"name\":\"CoreDPC v9.0.18\",\"description\":\"Changelog line\","
+            + "\"assets\":{\"links\":[{\"name\":\"TestDPC-Policy-Release.apk\","
+            + "\"direct_asset_url\":\"https://gitlab.com/blockerguy/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk\"}]}}]";
+    GitHubUpdateManager.ReleaseInfo rel =
+        GitHubUpdateManager.parseReleaseJson(
+            gitlabJson, "https://gitlab.com/blockerguy/coredpc", "9.0.17");
+    assertThat(rel.tagName).isEqualTo("v9.0.18");
+    assertThat(rel.changelog).isEqualTo("Changelog line");
+    assertThat(rel.isNewer).isTrue();
+    assertThat(rel.downloadUrl)
+        .isEqualTo(
+            "https://gitlab.com/blockerguy/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk");
+
+    String markdownUploadJson =
+        "[{\"tag_name\":\"v9.0.19\",\"name\":\"Release 9.0.19\","
+            + "\"description\":\"Download: [APK](/uploads/abc123def/TestDPC-Policy-Release.apk)\"}]";
+    GitHubUpdateManager.ReleaseInfo mdRel =
+        GitHubUpdateManager.parseReleaseJson(
+            markdownUploadJson, "https://gitlab.com/blockerguy/coredpc", "9.0.18");
+    assertThat(mdRel.isNewer).isTrue();
+    assertThat(mdRel.downloadUrl)
+        .isEqualTo("https://gitlab.com/blockerguy/coredpc/uploads/abc123def/TestDPC-Policy-Release.apk");
+  }
+
+  @Test
+  public void expandBlockedSettingsAliases_coversNewGuardsWithoutBroadPasswordsMatch() {
+    String expanded =
+        SelfControlAccessibilityService.expandBlockedSettingsAliases(
+            "Device admin apps, Install unknown apps, Special app access, Passwords & accounts, Secure folder, Language & keyboard");
+    SelfControlAccessibilityService.CompiledKeywordIndex idx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile(expanded);
+    assertThat(idx.match("device administrators")).isNotNull();
+    assertThat(idx.match("install unknown apps")).isNotNull();
+    assertThat(idx.match("special app access")).isNotNull();
+    assertThat(idx.match("private space")).isNotNull();
+    assertThat(idx.match("on-screen keyboard")).isNotNull();
+    assertThat(idx.match("passwords & accounts")).isNotNull();
+    assertThat(idx.match("passwords & passkeys")).isNotNull();
+    // Ensure comma-free alias expansion never extracts bare "passwords"
+    assertThat(idx.match("saved passwords")).isNull();
+  }
+
+  private static final class InMemorySharedPreferences
+      implements android.content.SharedPreferences {
+    private final java.util.Map<String, Object> map = new java.util.HashMap<>();
+
+    @Override
+    public java.util.Map<String, ?> getAll() {
+      return new java.util.HashMap<>(map);
+    }
+
+    @Override
+    public String getString(String key, String defValue) {
+      Object v = map.get(key);
+      return v instanceof String ? (String) v : defValue;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public Set<String> getStringSet(String key, Set<String> defValues) {
+      Object v = map.get(key);
+      return v instanceof Set ? (Set<String>) v : defValues;
+    }
+
+    @Override
+    public int getInt(String key, int defValue) {
+      Object v = map.get(key);
+      return v instanceof Integer ? (Integer) v : defValue;
+    }
+
+    @Override
+    public long getLong(String key, long defValue) {
+      Object v = map.get(key);
+      return v instanceof Long ? (Long) v : defValue;
+    }
+
+    @Override
+    public float getFloat(String key, float defValue) {
+      Object v = map.get(key);
+      return v instanceof Float ? (Float) v : defValue;
+    }
+
+    @Override
+    public boolean getBoolean(String key, boolean defValue) {
+      Object v = map.get(key);
+      return v instanceof Boolean ? (Boolean) v : defValue;
+    }
+
+    @Override
+    public boolean contains(String key) {
+      return map.containsKey(key);
+    }
+
+    @Override
+    public Editor edit() {
+      return new Editor() {
+        private final java.util.Map<String, Object> staged = new java.util.HashMap<>();
+        private final Set<String> removed = new java.util.HashSet<>();
+        private boolean clearAll = false;
+
+        @Override
+        public Editor putString(String key, String value) {
+          staged.put(key, value);
+          return this;
+        }
+
+        @Override
+        public Editor putStringSet(String key, Set<String> values) {
+          staged.put(key, values == null ? null : new java.util.HashSet<>(values));
+          return this;
+        }
+
+        @Override
+        public Editor putInt(String key, int value) {
+          staged.put(key, value);
+          return this;
+        }
+
+        @Override
+        public Editor putLong(String key, long value) {
+          staged.put(key, value);
+          return this;
+        }
+
+        @Override
+        public Editor putFloat(String key, float value) {
+          staged.put(key, value);
+          return this;
+        }
+
+        @Override
+        public Editor putBoolean(String key, boolean value) {
+          staged.put(key, value);
+          return this;
+        }
+
+        @Override
+        public Editor remove(String key) {
+          removed.add(key);
+          return this;
+        }
+
+        @Override
+        public Editor clear() {
+          clearAll = true;
+          return this;
+        }
+
+        @Override
+        public boolean commit() {
+          apply();
+          return true;
+        }
+
+        @Override
+        public void apply() {
+          if (clearAll) {
+            map.clear();
+          }
+          for (String r : removed) {
+            map.remove(r);
+          }
+          map.putAll(staged);
+        }
+      };
+    }
+
+    @Override
+    public void registerOnSharedPreferenceChangeListener(
+        OnSharedPreferenceChangeListener listener) {}
+
+    @Override
+    public void unregisterOnSharedPreferenceChangeListener(
+        OnSharedPreferenceChangeListener listener) {}
   }
 }

@@ -17,30 +17,52 @@
 package com.afwsamples.testdpc.policy.selfcontrol;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.app.ActivityManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.json.JSONObject;
 
 /**
  * High-performance Accessibility Service capable of matching 50,000+ blocked keywords, actor names,
@@ -53,23 +75,196 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static final String TAG = "SelfCtrlA11y";
 
   private static final long MIN_BACK_ACTION_INTERVAL_MS = 750L;
-  private static final long ESCALATE_TO_HOME_WINDOW_MS = 2200L;
+  private static final long ESCALATE_TO_HOME_WINDOW_MS = 20000L;
   private static final long SCROLL_SCAN_DEBOUNCE_MS = 140L;
   private static final long CONTENT_CHANGE_DEBOUNCE_MS = 100L;
+  private static final long SETTINGS_CONTENT_CHANGE_DEBOUNCE_MS = 35L;
+  private static final long CONSECUTIVE_LOCKOUT_WINDOW_MS = 45000L;
+  private static final long SAME_LOCKOUT_ECHO_WINDOW_MS = 1200L;
+  private static final long ACTIVE_SCROLL_SHIELD_WINDOW_MS = 400L;
+  private static final long ACTIVE_SCROLL_FULL_SCAN_DEBOUNCE_MS = 180L;
+  private static final long SETTINGS_SCROLL_FULL_SCAN_DEBOUNCE_MS = 140L;
+  private static final int MAX_MICRO_SHIELD_SLOTS = 12;
+  private static final long SHIELD_SNAPSHOT_TTL_MS = 10L * 60_000L;
+  private static final int SCROLL_LEAD_FORWARD_DP = 100;
+  private static final int SCROLL_LEAD_MAX_DP = 160;
+  private static final int SCROLL_LEAD_TRAILING_DP = 24;
+  private static final int SCROLL_SETTLE_PAD_DP = 24;
+  private static final long BROWSER_SCROLL_SYNC_CURTAIN_MS = 130L;
+  private static final long MAX_BROWSER_CURTAIN_BURST_MS = 320L;
+  private static final long CURTAIN_REARM_COOLDOWN_MS = 180L;
+  private static final long BROWSER_MATCH_SCROLL_GRACE_MS = 3000L;
 
   private long mLastBackActionMillis = 0L;
   private long mLastScrollScanMillis = 0L;
   private long mLastContentChangeScanMillis = 0L;
+  private long mLastSettingsContentChangeMillis = 0L;
+  private long mLastSettingsScrollMillis = 0L;
+  private int mLastSettingsScrollY = -1;
+  private int mLastSettingsScrollDir = 0;
+  private int mLastSettingsScrollStepPx = 0;
+  private boolean mHasPendingSettingsBurstScan = false;
+  private boolean mHasPendingContentBurstScan = false;
+  private long mLastShieldSyncMillis = 0L;
+  private long mLastNonSettingsScrollMillis = 0L;
+  private int mLastNonSettingsScrollY = -1;
+  private int mLastNonSettingsScrollDir = 0;
+  private int mLastNonSettingsScrollStepPx = 0;
+  private boolean mHasPendingTrailingShieldSync = false;
+  private boolean mHasPendingLoadingBurstScan = false;
+  private String mCachedScrollScreenTextPkg = "";
+  private String mCachedScrollScreenText = "";
+  private long mCachedScrollScreenTextMillis = 0L;
+  private final List<AccessibilityNodeInfo> mCachedShieldNodes = new ArrayList<>(12);
+  private final List<SelfControlManager.CustomElementRule> mCachedShieldRules = new ArrayList<>(12);
+  private final List<String> mCachedShieldRuleIds = new ArrayList<>(12);
+  private final List<String> mCachedShieldLabels = new ArrayList<>(12);
+  private String mCachedShieldPkg = "";
   private String mLastBlockedPackage = "";
   private int mConsecutiveBlocksInPackage = 0;
   private String mCurrentActivity = "";
   private String mCurrentPackage = "";
+  private String mPendingWindowTransitionPkg = "";
+  private long mPendingWindowTransitionUntilMs = 0L;
+  private long mLastCrossPkgResolveMillis = 0L;
+  private String mLastKnownBrowserPkg = "";
+  private String mLastKnownBrowserHost = "";
+  private long mLastKnownBrowserHostUpdatedMs = 0L;
   private String mLastInspectedProtectedCompanionPkg = "";
   private long mLastInspectedProtectedCompanionMs = 0L;
+  private String mActiveProtectedAppInfoPkg = "";
+  private String mActiveProtectedAppInfoLabel = "";
+  private long mTentativeAppInfoUntilMs = 0L;
+  private String mPendingSnapshotVerifyPkg = "";
+  private long mPendingSnapshotVerifyUntilMs = 0L;
+  private String mCachedDpmStatusPkg = "";
+  private long mCachedDpmStatusMs = 0L;
+  private boolean mCachedDpmUserControlDisabled = false;
+  private boolean mCachedDpmUninstallBlocked = false;
+  private long mLastInstalledA11ySubmenuMs = 0L;
+
+  // Full-screen TYPE_ACCESSIBILITY_OVERLAY shield state for Settings & high-risk anti-tamper lockout
+  private View mLockoutOverlayView = null;
+  private TextView mOverlayReasonView = null;
+  private TextView mOverlayAttemptBadgeView = null;
+  private TextView mOverlayCountdownView = null;
+  private Button mOverlayHomeBtn = null;
+  private boolean mIsLockoutOverlayShowing = false;
+  private boolean mOverlayEvacuateToHome = true;
+  private boolean mLockoutOverlayTriggeredBySettings = false;
+  private String mLockoutEvacuatePackage = "";
+  private long mOverlayUnlockAtMillis = 0L;
+  private long mLastLockoutTriggerMillis = 0L;
+  private long mLastLockoutCompletedMillis = 0L;
+  private int mConsecutiveSettingsLockouts = 0;
+  private boolean mLastLockoutWasTrapPenalty = false;
 
   // Cached compiled indexes so SharedPreferences strings are never re-split on every scroll event
   private static String sCachedUserKeywordsRaw = null;
   private static CompiledKeywordIndex sCachedUserKeywordsIndex = null;
+
+  // Cached Custom UI Element rules keyed by target package for O(1) lookup
+  private static String sCachedCustomRulesRaw = null;
+  private static Map<String, List<SelfControlManager.CustomElementRule>> sCachedCustomRulesByPkg =
+      new HashMap<>();
+  private static List<SelfControlManager.CustomElementRule> sCachedCustomWildcardRules =
+      Collections.emptyList();
+
+  private static class MicroShieldSlot {
+    View view;
+    TextView labelView;
+    GradientDrawable bgDrawable;
+    WindowManager.LayoutParams lp;
+    boolean attached;
+    boolean visible;
+    String currentRuleName = "";
+    String currentRuleId = "";
+    String currentAction = SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD;
+    boolean isSnapshotOnly = false;
+  }
+
+  private static class ShieldSnapshot {
+    final String pkg;
+    final String activity;
+    final List<Rect> rects;
+    final List<String> labels;
+    final List<String> ruleIds;
+    final List<String> actions;
+    final String appInfoPkg;
+    final String appInfoLabel;
+    final long capturedMs;
+
+    ShieldSnapshot(
+        String pkg,
+        String activity,
+        List<Rect> rects,
+        List<String> labels,
+        List<String> ruleIds,
+        List<String> actions,
+        String appInfoPkg,
+        String appInfoLabel,
+        long capturedMs) {
+      this.pkg = pkg != null ? pkg : "";
+      this.activity = activity != null ? activity : "";
+      this.rects = rects;
+      this.labels = labels;
+      this.ruleIds = ruleIds;
+      this.actions = actions;
+      this.appInfoPkg = appInfoPkg != null ? appInfoPkg : "";
+      this.appInfoLabel = appInfoLabel != null ? appInfoLabel : "";
+      this.capturedMs = capturedMs;
+    }
+  }
+
+  private final List<MicroShieldSlot> mMicroShieldSlots = new ArrayList<>();
+  private final Map<String, ShieldSnapshot> mLastShieldSnapshotByPkg =
+      new java.util.LinkedHashMap<String, ShieldSnapshot>(8, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ShieldSnapshot> eldest) {
+          return size() > 8;
+        }
+      };
+  private final Map<String, Long> mLastSwitchRevertMillis = new HashMap<>();
+  private long mLastMicroShieldToastMillis = 0L;
+
+  // Ephemeral viewport curtain during browser scroll deceleration to block fling+tap races
+  private View mScrollSyncCurtainView = null;
+  private WindowManager.LayoutParams mScrollSyncCurtainLp = null;
+  private boolean mScrollSyncCurtainAttached = false;
+  private boolean mScrollSyncCurtainActive = false;
+  private long mScrollSyncCurtainShownAtMs = 0L;
+  private long mSuppressCurtainUntilMs = 0L;
+  private float mCurtainTouchStartX = 0f;
+  private float mCurtainTouchStartY = 0f;
+  private long mCurtainTouchStartMs = 0L;
+  private float mCurtainMoveSampleX = 0f;
+  private float mCurtainMoveSampleY = 0f;
+  private long mCurtainMoveSampleMs = 0L;
+  private String mLastMatchedBrowserShieldPkg = "";
+  private String mLastMatchedBrowserShieldHost = "";
+  private long mLastMatchedBrowserShieldMs = 0L;
+  private final Rect mLastBrowserViewportRect = new Rect();
+  private String mLastBrowserViewportPkg = "";
+  private long mLastBrowserViewportCapturedMs = 0L;
+  private long mLastOutsideTouchSyncMs = 0L;
+  private long mLastScrollCurtainToastMs = 0L;
+  private final Runnable mDismissScrollCurtainRunnable =
+      () -> {
+        // Sync full shields BEFORE dropping the curtain so there is 0ms unguarded handoff gap.
+        syncActiveShieldsImmediate(false);
+        dismissBrowserScrollSyncCurtain();
+        if (!TextUtils.isEmpty(mCurrentPackage)) {
+          scheduleTrailingContentScan(mCurrentPackage);
+        }
+      };
+  private final Runnable mOutsideTouchEarlySyncRunnable =
+      () -> {
+        if (!TextUtils.isEmpty(mCurrentPackage)
+            && isBrowserPackage(mCurrentPackage)
+            && hasActiveShieldRulesForPackage(mCurrentPackage)) {
+          syncActiveShieldsImmediate();
+        }
+      };
 
   private static String sCachedUrlBlocklistSig = null;
   private static CompiledKeywordIndex sCachedUrlBlocklistIndex = null;
@@ -89,9 +284,50 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static Map<String, Set<String>> sCachedCompanionLabelsMap = new HashMap<>();
 
   private static volatile boolean sIsServiceConnected = false;
+  private static SelfControlAccessibilityService sInstance = null;
+  private SmartElementPickerOverlay mSmartPicker;
 
   public static boolean isServiceConnected() {
     return sIsServiceConnected;
+  }
+
+  /** Launches the native uBlock-style interactive element picker overlay if connected. */
+  public static boolean startSmartElementPicker() {
+    SelfControlAccessibilityService svc = sInstance;
+    if (svc == null || !sIsServiceConnected) {
+      return false;
+    }
+    svc.getLockoutHandler().post(
+        () -> {
+          if (svc.mSmartPicker == null) {
+            svc.mSmartPicker = new SmartElementPickerOverlay(svc);
+          }
+          svc.dismissMicroShieldOverlays();
+          svc.mSmartPicker.start();
+        });
+    return true;
+  }
+
+  /**
+   * Launches the Element Picker directly from the Quick Settings Tile, collapsing the notification
+   * shade on Android 12+ so the target app beneath is immediately interactive.
+   */
+  public static boolean startSmartElementPickerFromQuickTile() {
+    SelfControlAccessibilityService svc = sInstance;
+    if (svc == null || !sIsServiceConnected) {
+      return false;
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      try {
+        svc.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
+      } catch (Exception ignored) {
+      }
+      svc.getLockoutHandler()
+          .postDelayed(SelfControlAccessibilityService::startSmartElementPicker, 180L);
+    } else {
+      startSmartElementPicker();
+    }
+    return true;
   }
 
   private static final String[] YOUTUBE_SHORTS_VIEW_IDS = {
@@ -133,10 +369,26 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               "com.google.android.apps.tachyon", // Meet
               // Notes & Productivity
               "com.google.android.keep",
+              "com.google.android.apps.tasks",
               "com.microsoft.office.onenote",
+              "com.microsoft.todos",
               "notion.id",
               "md.obsidian",
               "com.evernote",
+              "net.cozic.joplin",
+              "com.automattic.simplenote",
+              "com.standardnotes",
+              "com.ticktick.task",
+              "com.todoist",
+              // OEM Notes Apps (Samsung, Xiaomi, OnePlus, OPPO, Huawei)
+              "com.samsung.android.app.notes",
+              "com.samsung.android.app.notes.addons",
+              "com.miui.notes",
+              "com.coloros.note",
+              "com.oppo.quicknote",
+              "com.oneplus.note",
+              "com.huawei.notepad",
+              "com.hihonor.notepad",
               // Documents & Storage
               "com.google.android.apps.docs",
               "com.google.android.apps.docs.editors.docs",
@@ -160,10 +412,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
    * Base64-encoded built-in adult/NSFW word-boundary tokens for the Telegram Adult Shield.
    */
   private static final String BUILTIN_NSFW_TOKENS_B64 =
-      "cG9ybixwb3Jubyx4eHgseG54eCx4dmlkZW9zLHBvcm5odWIsbnNmdyxonlyfansLG9ubHlmYW5zLGZhbnNseSxo"
-          + "ZW50YWksbnVkZSxudWRlcyxudWRpdHksY2FtZ2lybCxjYW1naXJscyxjaGF0dXJiYXRlLHJlZGdpZnMsYnJhen"
-          + "plcnMsZXJvdGljLGFkdWx0dmlkZW8sYWR1bHRjaGFubmVsLDE4KyxleHBsaWNpdCxibG93am9iLGhvb2tlcixl"
-          + "c2NvcnQsc2V4dGluZyxzZXh0YW5kLGRlZXBmYWtlLGxlYWtlZG51ZGVz";
+      "cG9ybixwb3Jubyx4bnh4LHh2aWRlb3MscG9ybmh1Yixuc2Z3LG9ubHlmYW5zLGZhbnNseSxoZW50YWks"
+          + "Y2FtZ2lybCxjaGF0dXJiYXRlLHJlZGdpZnMsYnJhenplcnMsYmxvd2pvYixidWtrYWtlLGRlZXB0"
+          + "aHJvYXQsZmxlc2hsaWdodA==";
 
   /**
    * Pre-compiled O(1) keyword & multi-word actor/phrase index.
@@ -181,11 +432,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     final Set<String> singleWords = new HashSet<>();
     final Map<String, List<String[]>> phrasesByFirstWord = new HashMap<>();
     final List<String> prefixWildcards = new ArrayList<>();
-    final List<String> specialSymbols = new ArrayList<>();
     final Set<String> exactBlockedHosts = new HashSet<>();
     final Set<String> explicitBlockedRoots = new HashSet<>();
     final List<String> highYieldSubstrings = new ArrayList<>();
     boolean isEmpty = true;
+    private boolean imageSearchGuardEnabled = false;
+    private Set<String> imageSearchExceptions = Collections.emptySet();
 
     private static final Set<String> BENIGN_EXCLUSIONS =
         new HashSet<>(
@@ -200,7 +452,92 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 "deeper", "avalon", "best10", "skype", "imgur", "comodo", "fantasti", "fantastic",
                 "fastsurf", "fastpic", "fastpics", "faithweb", "list", "nicole",
                 "artwork", "bloggers", "mainstream", "tracking", "webmasters",
-                "alisa", "angelika", "colette", "jasmin", "leanna", "sonia", "bunnie", "gratuit"));
+                "alisa", "angelika", "colette", "jasmin", "leanna", "sonia", "bunnie", "gratuit",
+                "xxx", "xxxx", "xxxxx", "xxxxxx", "cvv", "cvc", "iban", "visa", "mastercard", "nude",
+                "twisty", "mogo", "atoll"));
+
+    private static final Set<String> SENSITIVE_IMAGE_SEARCH_TERMS_SET =
+        new HashSet<>(
+            Arrays.asList(
+                "bikini", "bikinis", "lingerie", "swimsuit", "swimsuits", "swimwear",
+                "nude", "nudes", "divas", "cleavage", "babes", "underwear",
+                "thong", "thongs", "panties", "panty", "models", "glamour", "topless", "sheer"));
+
+    public void setImageSearchGuard(boolean enabled, Set<String> exceptions) {
+      this.imageSearchGuardEnabled = enabled;
+      this.imageSearchExceptions =
+          exceptions != null && !exceptions.isEmpty()
+              ? new HashSet<>(exceptions)
+              : Collections.emptySet();
+      if (enabled) {
+        this.isEmpty = false;
+      }
+    }
+
+    private static String normalizeUrlPercentEscapes(String lowerText) {
+      if (lowerText.indexOf('%') == -1) {
+        return lowerText;
+      }
+      int len = lowerText.length();
+      StringBuilder sb = new StringBuilder(len);
+      for (int i = 0; i < len; i++) {
+        char c = lowerText.charAt(i);
+        if (c == '%'
+            && i + 2 < len
+            && isHexChar(lowerText.charAt(i + 1))
+            && isHexChar(lowerText.charAt(i + 2))) {
+          sb.append(' ');
+          i += 2;
+        } else {
+          sb.append(c);
+        }
+      }
+      return sb.toString();
+    }
+
+    private static boolean isHexChar(char c) {
+      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    }
+
+    private String matchSensitiveImageSearchTerm(String cleanedUrlText) {
+      String decoded = normalizeUrlPercentEscapes(cleanedUrlText);
+      List<String> queryTokens = tokenizeWords(decoded);
+      for (int i = 0; i < queryTokens.size(); i++) {
+        String token = queryTokens.get(i);
+        if (SENSITIVE_IMAGE_SEARCH_TERMS_SET.contains(token)
+            && !imageSearchExceptions.contains(token)) {
+          return token + " (image search)";
+        }
+      }
+      return null;
+    }
+
+    private static boolean isImageSearchUrl(String text) {
+      if (text.indexOf('.') == -1) {
+        return false;
+      }
+      if (text.contains("udm=2")
+          || text.contains("tbm=isch")
+          || text.contains("/imghp")
+          || text.contains("images.google.")) {
+        return text.contains("google.") || text.contains("search");
+      }
+      if (text.contains("bing.com") && (text.contains("/images") || text.contains("form=hdrsc2"))) {
+        return true;
+      }
+      if (text.contains("duckduckgo.com")
+          && (text.contains("iar=images") || text.contains("iax=images"))) {
+        return true;
+      }
+      if (text.contains("images.search.yahoo.")
+          || (text.contains("search.yahoo.") && text.contains("images"))) {
+        return true;
+      }
+      if (text.contains("yandex.") && text.contains("/images")) {
+        return true;
+      }
+      return false;
+    }
 
     public void addDomainPack(
         Set<String> roots, Set<String> exactSubdomains, List<String> substrings) {
@@ -225,7 +562,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     public static CompiledKeywordIndex compile(String rawInput, boolean filterBenignExclusions) {
       CompiledKeywordIndex idx = new CompiledKeywordIndex();
-      if (TextUtils.isEmpty(rawInput)) {
+      if (filterBenignExclusions) {
+        idx.setImageSearchGuard(true, null);
+      }
+      if (rawInput == null || rawInput.isEmpty()) {
         return idx;
       }
       int len = rawInput.length();
@@ -242,27 +582,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return idx;
     }
 
+    private static String stripInvisibleFormatting(String s) {
+      int len = s.length();
+      StringBuilder sb = null;
+      for (int i = 0; i < len; i++) {
+        char c = s.charAt(i);
+        if (c == '\u00AD'
+            || (c >= '\u200B' && c <= '\u200F')
+            || c == '\u2060'
+            || c == '\uFEFF') {
+          if (sb == null) {
+            sb = new StringBuilder(len);
+            sb.append(s, 0, i);
+          }
+        } else if (sb != null) {
+          sb.append(c);
+        }
+      }
+      return sb != null ? sb.toString() : s;
+    }
+
     void addRule(String rawRule) {
       addRule(rawRule, false);
     }
 
     void addRule(String rawRule, boolean filterBenignExclusions) {
-      String rule =
-          rawRule
-              .replace("\u200B", "")
-              .replace("\u200C", "")
-              .replace("\u200D", "")
-              .trim()
-              .toLowerCase(Locale.ROOT);
+      String rule = stripInvisibleFormatting(rawRule).trim().toLowerCase(Locale.ROOT);
       if (rule.isEmpty()) {
         return;
       }
       isEmpty = false;
-
-      if (rule.equals("\uD83D\uDD1E") || rule.equals("18+")) {
-        specialSymbols.add(rule);
-        return;
-      }
 
       if (rule.endsWith("*") && rule.length() > 1) {
         prefixWildcards.add(rule.substring(0, rule.length() - 1));
@@ -270,7 +619,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
 
       if (rule.indexOf('.') > 0 && rule.indexOf(' ') == -1) {
-        exactBlockedHosts.add(rule);
+        String cleanHost = rule;
+        if (cleanHost.startsWith("https://")) {
+          cleanHost = cleanHost.substring(8);
+        } else if (cleanHost.startsWith("http://")) {
+          cleanHost = cleanHost.substring(7);
+        }
+        if (cleanHost.startsWith("www.")) {
+          cleanHost = cleanHost.substring(4);
+        }
+        int slashIdx = cleanHost.indexOf('/');
+        if (slashIdx > 0) {
+          cleanHost = cleanHost.substring(0, slashIdx);
+        }
+        if (cleanHost.indexOf('.') > 0) {
+          exactBlockedHosts.add(cleanHost);
+        }
       }
 
       List<String> tokens = tokenizeWords(rule);
@@ -283,9 +647,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           return;
         }
         singleWords.add(word);
-        // Pre-insert simple plural for words >= 4 chars so lookup stays O(1)
-        if (word.length() >= 4 && !word.endsWith("s")) {
-          singleWords.add(word + "s");
+        // Pre-insert simple plural & singular variants for words >= 4 chars so lookup stays O(1)
+        int wLen = word.length();
+        if (wLen >= 4) {
+          if (!word.endsWith("s")) {
+            singleWords.add(word + "s");
+            if (word.endsWith("ch")
+                || word.endsWith("sh")
+                || word.endsWith("x")
+                || word.endsWith("z")) {
+              singleWords.add(word + "es");
+            } else if (word.endsWith("y") && wLen >= 5) {
+              char prev = word.charAt(wLen - 2);
+              if (prev != 'a' && prev != 'e' && prev != 'i' && prev != 'o' && prev != 'u') {
+                singleWords.add(word.substring(0, wLen - 1) + "ies");
+              }
+            }
+          } else if (wLen >= 5
+              && !word.endsWith("ss")
+              && !word.endsWith("us")
+              && !word.endsWith("is")) {
+            String singular = word.substring(0, wLen - 1);
+            if (!filterBenignExclusions || !BENIGN_EXCLUSIONS.contains(singular)) {
+              singleWords.add(singular);
+            }
+          }
         }
       } else {
         String first = tokens.get(0);
@@ -304,32 +690,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
      * time.
      */
     public String match(String rawText) {
-      if (isEmpty || TextUtils.isEmpty(rawText)) {
+      if (isEmpty || rawText == null || rawText.isEmpty()) {
         return null;
       }
-      String cleaned =
-          rawText
-              .replace("\u200B", "")
-              .replace("\u200C", "")
-              .replace("\u200D", "")
-              .toLowerCase(Locale.ROOT);
+      String cleaned = stripInvisibleFormatting(rawText).toLowerCase(Locale.ROOT);
 
-      // 1. Check special symbols (e.g. 🔞 or 18+)
-      for (int s = 0; s < specialSymbols.size(); s++) {
-        String sym = specialSymbols.get(s);
-        if ("\uD83D\uDD1E".equals(sym)) {
-          if (cleaned.contains(sym)) {
-            return sym;
-          }
-        } else {
-          int pos = cleaned.indexOf(sym);
-          if (pos != -1 && (pos == 0 || !Character.isLetterOrDigit(cleaned.charAt(pos - 1)))) {
-            return sym;
-          }
-        }
-      }
-
-      // 1b. O(1) Exact Subdomain & Root Domain lookup when text contains a dot (URL bars, links)
+      // 1. O(1) Exact Subdomain & Root Domain lookup when text contains a dot (URL bars, links)
       if ((!exactBlockedHosts.isEmpty() || !explicitBlockedRoots.isEmpty())
           && cleaned.indexOf('.') != -1) {
         String matchedHost = matchHostCandidates(cleaned);
@@ -338,11 +704,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
 
+      // 1c. Search Engine Image Tab Guard: intercept Google/Bing/Yahoo/DDG Images for sensitive
+      // body/clothing terms using whole-word tokens (and honoring user whitelist exceptions).
+      if (imageSearchGuardEnabled && isImageSearchUrl(cleaned)) {
+        String imgHit = matchSensitiveImageSearchTerm(cleaned);
+        if (imgHit != null) {
+          return imgHit;
+        }
+      }
+
       // 2. Tokenize text once into word tokens and perform O(1) HashSet / HashMap lookups
       List<String> words = tokenizeWords(cleaned);
       int wordCount = words.size();
       for (int i = 0; i < wordCount; i++) {
         String w = words.get(i);
+        if (isMaskedPlaceholderToken(w)) {
+          continue;
+        }
 
         // O(1) single-word lookup
         if (singleWords.contains(w)) {
@@ -350,25 +728,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
 
         // O(1) first-word lookup for multi-word actor names & phrases
-        List<String[]> candidatePhrases = phrasesByFirstWord.get(w);
-        if (candidatePhrases != null) {
-          for (int p = 0; p < candidatePhrases.size(); p++) {
-            String[] phrase = candidatePhrases.get(p);
-            if (i + phrase.length <= wordCount) {
-              boolean allMatch = true;
-              for (int k = 1; k < phrase.length; k++) {
-                String screenWord = words.get(i + k);
-                String targetWord = phrase[k];
-                if (!screenWord.equals(targetWord)
-                    && !(targetWord.length() >= 4 && screenWord.equals(targetWord + "s"))) {
-                  allMatch = false;
-                  break;
-                }
-              }
-              if (allMatch) {
-                return TextUtils.join(" ", phrase);
-              }
-            }
+        String phraseHit = matchCandidatePhrases(phrasesByFirstWord.get(w), words, i, wordCount);
+        if (phraseHit != null) {
+          return phraseHit;
+        }
+        if (w.length() >= 4 && w.endsWith("s")) {
+          phraseHit =
+              matchCandidatePhrases(
+                  phrasesByFirstWord.get(w.substring(0, w.length() - 1)), words, i, wordCount);
+          if (phraseHit != null) {
+            return phraseHit;
+          }
+        } else if (w.length() >= 3 && !w.endsWith("s")) {
+          phraseHit =
+              matchCandidatePhrases(
+                  phrasesByFirstWord.get(w + "s"), words, i, wordCount);
+          if (phraseHit != null) {
+            return phraseHit;
           }
         }
 
@@ -379,14 +755,64 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             return prefix + "*";
           }
         }
+      }
+      return null;
+    }
 
-        // Check zero-false-positive high-yield substrings inside compound words
-        if (!highYieldSubstrings.isEmpty() && w.length() >= 4) {
-          for (int s = 0; s < highYieldSubstrings.size(); s++) {
-            String sub = highYieldSubstrings.get(s);
-            if (w.contains(sub)) {
-              return sub;
+    /**
+     * Returns true if the token is a masked payment/card/reference placeholder (e.g. "xxx", "xxxx",
+     * "xxxx1234", "1234xxxx" from "XXXX-XXXX-XXXX-1234" on Visa/checkout pages).
+     */
+    private static boolean isMaskedPlaceholderToken(String token) {
+      int len = token.length();
+      if (len < 2) {
+        return false;
+      }
+      int xCount = 0;
+      for (int i = 0; i < len; i++) {
+        char c = token.charAt(i);
+        if (c == 'x') {
+          xCount++;
+        } else if (c < '0' || c > '9') {
+          return false;
+        }
+      }
+      return xCount >= 2;
+    }
+
+    private static String matchCandidatePhrases(
+        List<String[]> candidatePhrases, List<String> words, int startIdx, int wordCount) {
+      if (candidatePhrases == null) {
+        return null;
+      }
+      for (int p = 0; p < candidatePhrases.size(); p++) {
+        String[] phrase = candidatePhrases.get(p);
+        if (startIdx + phrase.length <= wordCount) {
+          boolean allMatch = true;
+          for (int k = 1; k < phrase.length; k++) {
+            String screenWord = words.get(startIdx + k);
+            String targetWord = phrase[k];
+            if (!screenWord.equals(targetWord)
+                && !(targetWord.length() >= 3 && screenWord.equals(targetWord + "s"))
+                && !(screenWord.length() >= 4
+                    && screenWord.endsWith("s")
+                    && targetWord.equals(screenWord.substring(0, screenWord.length() - 1)))
+                && !(targetWord.length() >= 4
+                    && targetWord.endsWith("s")
+                    && screenWord.equals(targetWord.substring(0, targetWord.length() - 1)))) {
+              allMatch = false;
+              break;
             }
+          }
+          if (allMatch) {
+            StringBuilder sb = new StringBuilder();
+            for (int w = 0; w < phrase.length; w++) {
+              if (w > 0) {
+                sb.append(' ');
+              }
+              sb.append(phrase[w]);
+            }
+            return sb.toString();
           }
         }
       }
@@ -509,21 +935,27 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sBuiltinNsfwIndex == null || !TextUtils.equals(sig, sCachedBuiltinPackSig)) {
       try {
         String packCsv = SelfControlManager.getBuiltinAdultPackKeywordsCsv(this);
-        String fallbackCsv =
-            new String(
-                Base64.decode(BUILTIN_NSFW_TOKENS_B64, Base64.DEFAULT), StandardCharsets.UTF_8);
+        String inputCsv;
+        if (!TextUtils.isEmpty(packCsv)) {
+          inputCsv = packCsv;
+        } else {
+          String fallbackCsv =
+              new String(
+                  Base64.decode(BUILTIN_NSFW_TOKENS_B64, Base64.DEFAULT), StandardCharsets.UTF_8);
+          inputCsv = fallbackCsv;
+        }
         CompiledKeywordIndex idx =
-            CompiledKeywordIndex.compile(
-                packCsv + "," + fallbackCsv + ",\uD83D\uDD1E,18+,nsfw,onlyfans",
-                /* filterBenignExclusions= */ true);
+            CompiledKeywordIndex.compile(inputCsv, /* filterBenignExclusions= */ true);
         idx.addDomainPack(
             SelfControlManager.getBuiltinAdultPackRootDomains(this),
             SelfControlManager.getBuiltinAdultPackSubdomains(this),
             SelfControlManager.getBuiltinAdultPackSubstrings(this));
+        idx.setImageSearchGuard(true, SelfControlManager.getBuiltinPackExceptionsSet(this));
         sBuiltinNsfwIndex = idx;
         sCachedBuiltinPackSig = sig;
       } catch (Exception e) {
-        sBuiltinNsfwIndex = CompiledKeywordIndex.compile("\uD83D\uDD1E,18+,nsfw");
+        sBuiltinNsfwIndex = CompiledKeywordIndex.compile("nsfw");
+        sCachedBuiltinPackSig = sig;
       }
     }
     return sBuiltinNsfwIndex;
@@ -611,9 +1043,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             if (asKeywords) {
               String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
               int dot = hostNoWww.indexOf('.');
-              if (dot >= 3) {
+              if (dot > 0) {
                 String stem = hostNoWww.substring(0, dot);
-                if (!exceptions.contains(stem)) {
+                if (SelfControlManager.shouldIndexUrlStemAsKeyword(stem)
+                    && !exceptions.contains(stem)) {
                   idx.addRule(stem);
                 }
               }
@@ -635,9 +1068,105 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     String raw = SelfControlManager.getBlockedSettingsSectionsRaw(this);
     if (!TextUtils.equals(raw, sCachedSettingsSectionsRaw) || sCachedSettingsSectionsIndex == null) {
       sCachedSettingsSectionsRaw = raw;
-      sCachedSettingsSectionsIndex = CompiledKeywordIndex.compile(raw);
+      String expanded = expandBlockedSettingsAliases(raw);
+      sCachedSettingsSectionsIndex = CompiledKeywordIndex.compile(expanded);
     }
     return sCachedSettingsSectionsIndex;
+  }
+
+  static String expandBlockedSettingsAliases(String raw) {
+    if (raw == null || raw.isEmpty()) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(raw);
+    String lower = raw.toLowerCase(Locale.ROOT);
+    if (lower.contains("developer options") || lower.contains("developer settings")) {
+      sb.append(",developer options,developer settings,usb debugging,wireless debugging,oem unlocking");
+    }
+    if (lower.contains("date & time") || lower.contains("date and time")) {
+      sb.append(",date & time,date and time,automatic date and time,set time automatically");
+    }
+    if (lower.contains("private dns")) {
+      sb.append(",private dns,private dns provider,private dns mode");
+    }
+    if (lower.contains("vpn")) {
+      sb.append(",vpn,always-on vpn,vpn settings");
+    }
+    if (lower.contains("default apps")) {
+      sb.append(",default apps,choose default apps,browser app,home app,digital assistant app");
+    }
+    if (lower.contains("opening links")) {
+      sb.append(",opening links,open supported links,supported web addresses");
+    }
+    if (lower.contains("multiple users")) {
+      sb.append(",multiple users,guest user,add user,multi-user");
+    }
+    if (lower.contains("device admin")) {
+      sb.append(",device admin apps,device admin,device administrators,phone administrators,admin apps");
+    }
+    if (lower.contains("install unknown apps") || lower.contains("unknown apps")) {
+      sb.append(",install unknown apps,unknown apps,install other apps");
+    }
+    if (lower.contains("special app access") || lower.contains("special access")) {
+      sb.append(",special app access,special access,special app permissions");
+    }
+    if (lower.contains("language") || lower.contains("keyboard")) {
+      sb.append(",language & keyboard,languages & input,on-screen keyboard,manage keyboards,keyboard list and default,virtual keyboard,default keyboard");
+    }
+    if (lower.contains("wi-fi") || lower.contains("wifi")) {
+      sb.append(",wi-fi,wifi,internet,saved networks,wi-fi preferences,network preferences");
+    }
+    if (lower.contains("bluetooth")) {
+      sb.append(",bluetooth,pair new device,paired devices");
+    }
+    if (lower.contains("mobile network")) {
+      sb.append(",mobile network,mobile networks,sims,sim cards,sim card manager,cellular networks");
+    }
+    if (lower.contains("access point names")) {
+      sb.append(",access point names,apns");
+    }
+    if (lower.contains("data usage")) {
+      sb.append(",data usage,data saver,mobile data usage,billing cycle");
+    }
+    if (lower.contains("airplane mode")) {
+      sb.append(",airplane mode,flight mode");
+    }
+    if (lower.contains("hotspot") || lower.contains("tethering")) {
+      sb.append(",hotspot,tethering,mobile hotspot,portable hotspot,hotspot & tethering,mobile hotspot and tethering");
+    }
+    if (lower.contains("nfc")) {
+      sb.append(",nfc,contactless payments,nfc and contactless payments");
+    }
+    if (lower.contains("cast")) {
+      sb.append(",cast,smart view,wireless display,screen cast");
+    }
+    if (lower.contains("quick share")) {
+      sb.append(",quick share,nearby share,android auto");
+    }
+    if (lower.contains("manage apps")) {
+      sb.append(",manage apps,all apps,app management,app info");
+    }
+    if (lower.contains("dual apps")) {
+      sb.append(",dual apps,dual messenger,app cloner,parallel apps,clone apps");
+    }
+    if (lower.contains("lock screen & biometrics") || lower.contains("lock screen")) {
+      sb.append(",screen lock,screen lock type,lock screen,fingerprint,face recognition,face unlock,biometrics,biometrics and security");
+    }
+    if (lower.contains("passwords & accounts")) {
+      sb.append(",passwords & accounts,passwords & passkeys,passkeys & accounts,manage accounts,users & accounts,accounts and backup,autofill service,add account");
+    }
+    if (lower.contains("secure folder")
+        || lower.contains("second space")
+        || lower.contains("private space")) {
+      sb.append(",secure folder,second space,private space,private safe,app lock");
+    }
+    if (lower.contains("reset options") || lower.contains("factory reset")) {
+      sb.append(",reset options,factory reset,erase all data,reset wi-fi,reset network settings,reset all settings,reset accessibility settings,reset mobile network settings");
+    }
+    if (lower.contains("battery optimization")) {
+      sb.append(",battery optimization,app battery usage,background usage limits,never auto sleeping apps,deep sleeping apps");
+    }
+    return sb.toString();
   }
 
   private CompiledKeywordIndex getTelegramWhitelistIndex() {
@@ -686,10 +1215,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   @Override
   protected void onServiceConnected() {
     super.onServiceConnected();
+    sInstance = this;
     sIsServiceConnected = true;
     Log.i(TAG, "SelfControlAccessibilityService connected!");
     try {
+      AccessibilityServiceInfo info = getServiceInfo();
+      if (info != null) {
+        info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY;
+        info.notificationTimeout = 16L;
+        setServiceInfo(info);
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "Error configuring AccessibilityServiceInfo flags", t);
+    }
+    try {
       SelfControlManager.checkAndNotifyZeroDelay(this);
+      SelfControlManager.applyBrowserAndWebViewPolicies(this);
       // Auto-enable enforcing accessibility if not explicitly relaxing with a cooldown
       if (!SelfControlManager.isLockAccessibilityInSettingsEnabled(this)
           && !SelfControlManager.hasPendingChange(
@@ -697,6 +1238,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         SelfControlManager.setLockAccessibilityInSettingsDirect(this, true);
         Log.i(TAG, "Auto-enabled Lock Accessibility in Settings upon service connection");
       }
+
+      // Ensure private communication apps (WhatsApp, Signal, SMS) are never trapped in Full Scan tiers
+      Set<String> ugc = SelfControlManager.getHighRiskUgcPackages(this);
+      boolean modified = false;
+      java.util.Iterator<String> it = ugc.iterator();
+      while (it.hasNext()) {
+        String p = it.next();
+        if (SelfControlManager.isPrivateCommunicationApp(p)) {
+          it.remove();
+          modified = true;
+        }
+      }
+      if (modified) {
+        SelfControlManager.setHighRiskUgcPackagesDirect(this, ugc);
+      }
+      dismissSettingsLockoutOverlayImmediate();
     } catch (Throwable t) {
       Log.w(TAG, "Error in onServiceConnected", t);
     }
@@ -705,13 +1262,40 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   @Override
   public boolean onUnbind(Intent intent) {
     sIsServiceConnected = false;
+    dismissSettingsLockoutOverlayImmediate();
+    detachAllPooledOverlays();
     Log.w(TAG, "SelfControlAccessibilityService unbound!");
+    try {
+      final Context appCtx = getApplicationContext();
+      if (!SelfControlManager.isHealingAccessibility()
+          && SelfControlManager.isLockAccessibilityInSettingsEnabled(appCtx)) {
+        getLockoutHandler()
+            .postDelayed(
+                () -> {
+                  if (!sIsServiceConnected
+                      && SelfControlManager.isLockAccessibilityInSettingsEnabled(appCtx)) {
+                    SelfControlManager.healStuckAccessibilityServices(
+                        appCtx, false, "onUnbind-watchdog");
+                  }
+                },
+                1500L);
+      }
+    } catch (Throwable ignored) {
+    }
     return super.onUnbind(intent);
   }
 
   @Override
   public void onDestroy() {
     sIsServiceConnected = false;
+    if (sInstance == this) {
+      sInstance = null;
+    }
+    if (mSmartPicker != null) {
+      mSmartPicker.stop();
+    }
+    dismissSettingsLockoutOverlayImmediate();
+    detachAllPooledOverlays();
     super.onDestroy();
   }
 
@@ -729,18 +1313,104 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
   private long mLastMultiWindowScanMillis = 0L;
 
+  private static boolean isGenericLayoutClassName(String cls) {
+    if (cls == null || cls.isEmpty()) {
+      return true;
+    }
+    return cls.startsWith("android.widget.")
+        || cls.startsWith("android.view.")
+        || cls.startsWith("androidx.recyclerview.")
+        || cls.startsWith("androidx.viewpager")
+        || cls.startsWith("androidx.core.widget.")
+        || cls.equals("android.app.Dialog");
+  }
+
+  private void transitionForegroundPackage(
+      String nextPkg, String nextActivity, boolean isExplicitActivityTransition) {
+    if (TextUtils.isEmpty(nextPkg) || getPackageName().equals(nextPkg)) {
+      return;
+    }
+    String sanitizedActivity =
+        !isGenericLayoutClassName(nextActivity) ? nextActivity : "";
+    boolean pkgChanged = !TextUtils.equals(mCurrentPackage, nextPkg);
+    if (!pkgChanged) {
+      if (!sanitizedActivity.isEmpty()) {
+        mCurrentActivity = sanitizedActivity;
+      }
+      return;
+    }
+    mCachedScrollScreenTextMillis = 0L;
+    mLastSettingsContentChangeMillis = 0L;
+    mLastContentChangeScanMillis = 0L;
+    mPendingSnapshotVerifyPkg = "";
+    mPendingSnapshotVerifyUntilMs = 0L;
+    clearCachedShieldNodes();
+    if (!shouldPreserveActiveAppInfoOnPackage(nextPkg)) {
+      clearActiveProtectedAppInfo();
+    }
+    dismissBrowserScrollSyncCurtain();
+    dismissMicroShieldOverlays();
+    mCurrentPackage = nextPkg;
+    mCurrentActivity = sanitizedActivity;
+    if (isExplicitActivityTransition && !sanitizedActivity.isEmpty()) {
+      mPendingWindowTransitionPkg = nextPkg;
+      mPendingWindowTransitionUntilMs = System.currentTimeMillis() + 300L;
+    } else if (!TextUtils.equals(mPendingWindowTransitionPkg, nextPkg)) {
+      mPendingWindowTransitionPkg = "";
+      mPendingWindowTransitionUntilMs = 0L;
+    }
+    tryRestoreShieldSnapshotOnPackageReturn(nextPkg, sanitizedActivity);
+  }
+
   private void handleAccessibilityEventInternal(AccessibilityEvent event) {
     String eventPkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
     int eventType = event.getEventType();
 
-    // Instant typing guard: clear blocked words/domains from search & URL fields before submit.
+    // Ignore events originating from our own AccessibilityService overlay window
+    if (getPackageName().equals(eventPkg)) {
+      return;
+    }
+
+    // 0. Always update mCurrentActivity / mCurrentPackage FIRST on window state changes
+    //    (including launcher/SystemUI transitions) so mCurrentActivity is never stale when returning to Settings!
+    if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !TextUtils.isEmpty(eventPkg)) {
+      if (!isSettingsPackage(eventPkg)
+          && !"android".equals(eventPkg)
+          && !getPackageName().equals(eventPkg)
+          && !"com.android.systemui".equals(eventPkg)
+          && !eventPkg.contains("inputmethod")
+          && !eventPkg.contains("keyboard")) {
+        SelfControlManager.clearSafeSpecialPermissionPass();
+      }
+      CharSequence clsSeqEarly = event.getClassName();
+      String candClsEarly = clsSeqEarly != null ? clsSeqEarly.toString() : "";
+      if (!isTransientSystemOverlay(eventPkg, candClsEarly)) {
+        transitionForegroundPackage(eventPkg, candClsEarly, !isGenericLayoutClassName(candClsEarly));
+      }
+    }
+
+    // Text changes: schedule debounced trailing scan so when user types or pauses,
+    // the full window and active search input are evaluated without interrupting keystroke rendering!
     if (eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
-      try {
-        handleBlockedTyping(event, eventPkg);
-      } catch (Throwable t) {
-        Log.w(TAG, "Typing guard failed", t);
+      if (isBrowserPackage(eventPkg)) {
+        mLastMatchedBrowserShieldMs = 0L;
+        mCachedScrollScreenTextMillis = 0L;
+      }
+      if (!isSettingsPackage(eventPkg) && !isScanExemptPackage(eventPkg)) {
+        scheduleTrailingContentScan(eventPkg);
       }
       return;
+    }
+
+    // Custom UI Element Button/Switch Blocker (applies to both Settings and third-party apps)
+    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+      try {
+        if (handleCustomElementClick(event, eventPkg)) {
+          return;
+        }
+      } catch (Throwable t) {
+        Log.w(TAG, "Custom element click guard failed", t);
+      }
     }
 
     // Pre-emptive click guard for non-Settings apps (search results, links, suggestions).
@@ -766,10 +1436,143 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
-    // Fast path: obtain activeRoot once and reuse across bypass shield + window inspection (eliminating double IPC)
+    boolean isSettingsEvent = isSettingsPackage(eventPkg) || "android".equals(eventPkg);
+
+    // Debounce high-frequency content changes and scroll events BEFORE making Binder IPC calls
+    // (getRootInActiveWindow / getSource) so rapid consecutive trials or animations never backlog the main looper!
+    // Note: TYPE_WINDOW_STATE_CHANGED and TYPE_VIEW_CLICKED always execute with 0ms lag.
+    long nowEarly = System.currentTimeMillis();
+    if (isSettingsEvent) {
+      if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        if (nowEarly - mLastSettingsScrollMillis > ACTIVE_SCROLL_SHIELD_WINDOW_MS) {
+          mLastSettingsScrollY = -1;
+          mLastSettingsScrollDir = 0;
+          mLastSettingsScrollStepPx = 0;
+        }
+        mLastSettingsScrollMillis = nowEarly;
+        int scrollDeltaY = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? event.getScrollDeltaY() : 0;
+        int scrollDeltaX = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? event.getScrollDeltaX() : 0;
+        int scrollY = event.getScrollY();
+        int stepPx = computeScrollStepPx(scrollDeltaY, scrollDeltaX, scrollY, mLastSettingsScrollY);
+        if (stepPx >= 0) {
+          mLastSettingsScrollStepPx = stepPx;
+        }
+        int detectedDir =
+            detectScrollElementDirection(scrollDeltaY, scrollY, mLastSettingsScrollY, -1, -1);
+        if (detectedDir != 0) {
+          mLastSettingsScrollDir = detectedDir;
+        }
+        if (scrollY >= 0) {
+          mLastSettingsScrollY = scrollY;
+        }
+        if (hasActiveShieldRulesForPackage(eventPkg)) {
+          scheduleScrollShieldSettleSyncs(eventPkg);
+        }
+        if (nowEarly - mLastSettingsContentChangeMillis < SETTINGS_SCROLL_FULL_SCAN_DEBOUNCE_MS) {
+          if (hasActiveShieldRulesForPackage(eventPkg)) {
+            syncActiveShieldsAtFrameRate(eventPkg, nowEarly);
+          }
+          scheduleTrailingSettingsScan();
+          return;
+        }
+        mLastSettingsContentChangeMillis = nowEarly;
+      } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        boolean samePkg = TextUtils.equals(eventPkg, mCurrentPackage);
+        boolean allowCrossPkgResolve =
+            !samePkg && (nowEarly - mLastCrossPkgResolveMillis >= 50L);
+        if (allowCrossPkgResolve) {
+          mLastCrossPkgResolveMillis = nowEarly;
+        }
+        long settingsDebounceMs =
+            !TextUtils.isEmpty(mActiveProtectedAppInfoPkg)
+                ? 16L
+                : SETTINGS_CONTENT_CHANGE_DEBOUNCE_MS;
+        if (!allowCrossPkgResolve
+            && nowEarly - mLastSettingsContentChangeMillis < settingsDebounceMs) {
+          scheduleTrailingSettingsScan();
+          return;
+        }
+        mLastSettingsContentChangeMillis = nowEarly;
+      }
+    } else {
+      boolean hasShields = hasActiveShieldRulesForPackage(eventPkg);
+      if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        if (nowEarly - mLastNonSettingsScrollMillis > 450L) {
+          mLastNonSettingsScrollY = -1;
+          mLastNonSettingsScrollDir = 0;
+          mLastNonSettingsScrollStepPx = 0;
+        }
+        mLastNonSettingsScrollMillis = nowEarly;
+        int scrollDeltaY = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? event.getScrollDeltaY() : 0;
+        int scrollDeltaX = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? event.getScrollDeltaX() : 0;
+        int scrollY = event.getScrollY();
+        int stepPx = computeScrollStepPx(scrollDeltaY, scrollDeltaX, scrollY, mLastNonSettingsScrollY);
+        if (stepPx >= 0) {
+          mLastNonSettingsScrollStepPx = stepPx;
+        }
+        int detectedDir =
+            detectScrollElementDirection(scrollDeltaY, scrollY, mLastNonSettingsScrollY, -1, -1);
+        if (detectedDir != 0) {
+          mLastNonSettingsScrollDir = detectedDir;
+        }
+        if (scrollY >= 0) {
+          mLastNonSettingsScrollY = scrollY;
+        }
+        if (hasShields) {
+          boolean strictBrowserScrollLock =
+              isBrowserPackage(eventPkg)
+                  && SelfControlManager.isBrowserScrollSyncLockEnabled(this)
+                  && doesCurrentBrowserPageNeedScrollLock(eventPkg);
+          boolean fastOrUnknownFling = stepPx < 0 || stepPx >= dpToPx(12);
+          if (strictBrowserScrollLock
+              && (mScrollSyncCurtainActive
+                  || (fastOrUnknownFling && nowEarly >= mSuppressCurtainUntilMs))) {
+            captureBrowserScrollEventViewport(event, eventPkg, nowEarly);
+            showOrRefreshBrowserScrollSyncCurtain(eventPkg, scrollDeltaY, scrollDeltaX, nowEarly);
+            // Curtain protects the entire web viewport: skip 60Hz Binder walks/relayouts mid-scroll.
+            return;
+          }
+          scheduleScrollShieldSettleSyncs(eventPkg);
+        }
+        long scrollFullDebounce = hasShields ? ACTIVE_SCROLL_FULL_SCAN_DEBOUNCE_MS : SCROLL_SCAN_DEBOUNCE_MS;
+        if (nowEarly - mLastScrollScanMillis < scrollFullDebounce) {
+          if (hasShields) {
+            syncActiveShieldsAtFrameRate(eventPkg, nowEarly);
+          }
+          scheduleTrailingContentScan(eventPkg);
+          return;
+        }
+        mLastScrollScanMillis = nowEarly;
+      } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+        if (mScrollSyncCurtainActive && isBrowserPackage(eventPkg)) {
+          return;
+        }
+        boolean samePkg = TextUtils.equals(eventPkg, mCurrentPackage);
+        boolean allowCrossPkgResolve =
+            !samePkg && (nowEarly - mLastCrossPkgResolveMillis >= 50L);
+        if (allowCrossPkgResolve) {
+          mLastCrossPkgResolveMillis = nowEarly;
+        }
+        boolean inActiveScroll =
+            hasShields && (nowEarly - mLastNonSettingsScrollMillis < ACTIVE_SCROLL_SHIELD_WINDOW_MS);
+        long contentDebounce =
+            inActiveScroll ? ACTIVE_SCROLL_FULL_SCAN_DEBOUNCE_MS : CONTENT_CHANGE_DEBOUNCE_MS;
+        if (!allowCrossPkgResolve && nowEarly - mLastContentChangeScanMillis < contentDebounce) {
+          if (hasShields) {
+            syncActiveShieldsAtFrameRate(eventPkg, nowEarly);
+          }
+          scheduleTrailingContentScan(eventPkg);
+          return;
+        }
+        mLastContentChangeScanMillis = nowEarly;
+      }
+    }
+
+    // Fast path: obtain activeRoot once and only request event.getSource() if activeRoot is null or from a different package
     AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
-    AccessibilityNodeInfo eventSource = event.getSource();
+    AccessibilityNodeInfo eventSource = null;
     if (activeRoot == null) {
+      eventSource = event.getSource();
       activeRoot = eventSource;
       eventSource = null;
     }
@@ -780,30 +1583,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         CharSequence clsSeq = event.getClassName();
         if (clsSeq != null) {
           String eventCls = clsSeq.toString();
-          mCurrentActivity = eventCls;
-          mCurrentPackage = eventPkg;
           if (checkActivityBypassShield(eventPkg, eventCls, activeRoot)) {
             return;
           }
-        }
-      }
-
-      boolean isSettingsEvent = isSettingsPackage(eventPkg);
-
-      // Debounce high-frequency content changes and scroll events ONLY for non-Settings apps.
-      // Settings lock and window transitions always trigger with 0ms lag.
-      if (!isSettingsEvent) {
-        long now = System.currentTimeMillis();
-        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-          if (now - mLastScrollScanMillis < SCROLL_SCAN_DEBOUNCE_MS) {
-            return;
-          }
-          mLastScrollScanMillis = now;
-        } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-          if (now - mLastContentChangeScanMillis < CONTENT_CHANGE_DEBOUNCE_MS) {
-            return;
-          }
-          mLastContentChangeScanMillis = now;
         }
       }
 
@@ -812,17 +1594,62 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             activeRoot.getPackageName() != null
                 ? activeRoot.getPackageName().toString()
                 : eventPkg;
-        if (inspectWindowRoot(activeRoot, activePkg)) {
+        boolean holdPendingTransition =
+            !TextUtils.isEmpty(mPendingWindowTransitionPkg)
+                && !TextUtils.equals(activePkg, mPendingWindowTransitionPkg)
+                && System.currentTimeMillis() < mPendingWindowTransitionUntilMs;
+        if (!holdPendingTransition && !TextUtils.isEmpty(activePkg) && !getPackageName().equals(activePkg)) {
+          if (!TextUtils.equals(mCurrentPackage, activePkg)) {
+            String resolvedCls = "";
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && TextUtils.equals(eventPkg, activePkg)
+                && event.getClassName() != null) {
+              resolvedCls = event.getClassName().toString();
+            }
+            transitionForegroundPackage(activePkg, resolvedCls, !TextUtils.isEmpty(resolvedCls));
+          }
+          if (!TextUtils.equals(activePkg, mLastKnownBrowserPkg)) {
+            mLastKnownBrowserHost = "";
+            mLastKnownBrowserHostUpdatedMs = 0L;
+            mLastMatchedBrowserShieldMs = 0L;
+            mCachedScrollScreenTextMillis = 0L;
+          }
+        }
+        if (holdPendingTransition) {
+          if (isSettingsPackage(mPendingWindowTransitionPkg)) {
+            scheduleTrailingSettingsScan();
+          } else {
+            scheduleTrailingContentScan(mPendingWindowTransitionPkg);
+          }
           return;
         }
-      }
-      if (eventSource != null) {
-        String srcPkg =
-            eventSource.getPackageName() != null
-                ? eventSource.getPackageName().toString()
-                : eventPkg;
-        if (inspectWindowRoot(eventSource, srcPkg)) {
+        if (inspectWindowRoot(activeRoot, activePkg, true)) {
           return;
+        }
+        if (isSettingsPackage(activePkg)) {
+          scheduleTrailingSettingsScan();
+        } else {
+          scheduleTrailingContentScan(activePkg);
+        }
+        // Only inspect eventSource separately if eventPkg differs from activePkg
+        if (!TextUtils.isEmpty(eventPkg) && !TextUtils.equals(activePkg, eventPkg)) {
+          eventSource = event.getSource();
+          if (eventSource != null) {
+            String srcPkg =
+                eventSource.getPackageName() != null
+                    ? eventSource.getPackageName().toString()
+                    : eventPkg;
+            if (!TextUtils.equals(activePkg, srcPkg) && inspectWindowRoot(eventSource, srcPkg, false)) {
+              return;
+            }
+          }
+        }
+      } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+          || eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+        if (isSettingsEvent || isSettingsPackage(mCurrentPackage)) {
+          scheduleTrailingSettingsScan();
+        } else {
+          scheduleTrailingContentScan(eventPkg);
         }
       }
     } finally {
@@ -855,6 +1682,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             if (win == null || win.isActive()) {
               continue;
             }
+            int winType = win.getType();
+            if (winType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                || winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+              continue;
+            }
             AccessibilityNodeInfo winRoot = win.getRoot();
             if (winRoot != null) {
               try {
@@ -862,7 +1694,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     winRoot.getPackageName() != null
                         ? winRoot.getPackageName().toString()
                         : eventPkg;
-                if (inspectWindowRoot(winRoot, winPkg)) {
+                if (inspectWindowRoot(winRoot, winPkg, false)) {
                   return;
                 }
               } finally {
@@ -919,31 +1751,160 @@ public class SelfControlAccessibilityService extends AccessibilityService {
    * Inspects a single window's root node and returns {@code true} if a block action was triggered.
    */
   private boolean inspectWindowRoot(AccessibilityNodeInfo root, String pkg) {
+    return inspectWindowRoot(root, pkg, true);
+  }
+
+  private long mLastSafeModeDismissMs = 0L;
+
+  private boolean checkAndDismissSystemUiSafeModePrompt(AccessibilityNodeInfo root) {
+    if (root == null) {
+      return false;
+    }
+    if (hasNotificationShadeOrKeyguardNode(root, 0)) {
+      return false;
+    }
+    StringBuilder sb = new StringBuilder();
+    collectSafeModeDialogText(root, sb, 0, new int[] {0});
+    String text = sb.toString().toLowerCase(Locale.US);
+    if (text.isEmpty()) {
+      return false;
+    }
+    boolean isSafeModePrompt =
+        text.contains("reboot to safe mode")
+            || text.contains("restart in safe mode")
+            || text.contains("restart to safe mode")
+            || text.contains("boot into safe mode")
+            || (text.contains("safe mode")
+                && (text.contains("disable all third-party")
+                    || text.contains("downloaded apps")
+                    || text.contains("power off")
+                    || text.contains("restart")));
+    if (!isSafeModePrompt) {
+      return false;
+    }
+    long now = System.currentTimeMillis();
+    if (now - mLastSafeModeDismissMs < 600L) {
+      return true;
+    }
+    mLastSafeModeDismissMs = now;
+    SelfControlManager.logBlockedEvent(
+        this,
+        root.getPackageName() != null ? root.getPackageName().toString() : "com.android.systemui",
+        "Safe Mode reboot prompt blocked by Accessibility Guard",
+        "safe_mode_prompt");
+    performGlobalAction(GLOBAL_ACTION_BACK);
+    getLockoutHandler().postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 120L);
+    return true;
+  }
+
+  private static boolean hasNotificationShadeOrKeyguardNode(
+      AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 5) {
+      return false;
+    }
+    String vid = node.getViewIdResourceName();
+    if (vid != null) {
+      String lower = vid.toLowerCase(Locale.US);
+      if (lower.contains("notification_stack_scroller")
+          || lower.contains("notification_container_parent")
+          || lower.contains("qs_panel")
+          || lower.contains("quick_qs_panel")
+          || lower.contains("keyguard_bouncer")
+          || lower.contains("pinentry")
+          || lower.contains("passwordentry")) {
+        return true;
+      }
+    }
+    int count = Math.min(node.getChildCount(), 12);
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean found = hasNotificationShadeOrKeyguardNode(child, depth + 1);
+        child.recycle();
+        if (found) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static void collectSafeModeDialogText(
+      AccessibilityNodeInfo node, StringBuilder sb, int depth, int[] count) {
+    if (node == null || depth > 8 || count[0] >= 40) {
+      return;
+    }
+    count[0]++;
+    CharSequence t = node.getText();
+    if (t != null && t.length() > 0 && t.length() <= 160) {
+      sb.append(t).append(' ');
+    }
+    CharSequence cd = node.getContentDescription();
+    if (cd != null && cd.length() > 0 && cd.length() <= 160) {
+      sb.append(cd).append(' ');
+    }
+    int n = Math.min(node.getChildCount(), 16);
+    for (int i = 0; i < n; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        collectSafeModeDialogText(child, sb, depth + 1, count);
+        child.recycle();
+      }
+    }
+  }
+
+  /**
+   * Inspects a single window's root node and returns {@code true} if a block action was triggered.
+   * Inactive background windows must not clear foreground App Info / overlay state.
+   */
+  private boolean inspectWindowRoot(
+      AccessibilityNodeInfo root, String pkg, boolean isActiveWindow) {
     if (root == null || TextUtils.isEmpty(pkg)) {
       return false;
     }
 
-    // Never interfere with TestDPC itself, SystemUI/lockscreen, or input method keyboards
+    // Never interfere with TestDPC itself, keyboards, or launchers; inspect SystemUI strictly for Safe Mode prompts
+    if ("com.android.systemui".equals(pkg)) {
+      if (isActiveWindow && TextUtils.equals(pkg, mCurrentPackage)) {
+        dismissMicroShieldOverlays();
+      }
+      if (SelfControlManager.isAccessibilitySafeModeGuardEnabled(this)) {
+        return checkAndDismissSystemUiSafeModePrompt(root);
+      }
+      return false;
+    }
+
     if (getPackageName().equals(pkg)
-        || "com.android.systemui".equals(pkg)
         || pkg.contains("inputmethod")
         || pkg.contains("keyboard")
         || pkg.contains("launcher")) {
+      if (isActiveWindow && TextUtils.equals(pkg, mCurrentPackage)) {
+        dismissMicroShieldOverlays();
+      }
       return false;
     }
 
     // 1. Check Android Settings Section Guard & Anti-Tamper Hardening (0ms cooldown, multi-window hardened)
     if (isSettingsPackage(pkg) || "android".equals(pkg)) {
+      if ("android".equals(pkg)
+          && SelfControlManager.isAccessibilitySafeModeGuardEnabled(this)
+          && checkAndDismissSystemUiSafeModePrompt(root)) {
+        return true;
+      }
       boolean lockA11ySelf = SelfControlManager.isLockAccessibilityInSettingsEnabled(this);
       boolean lockSpecialAccess = SelfControlManager.isLockSpecialAccessSettingsEnabled(this);
       Set<String> companions = SelfControlManager.getExpandedProtectedCompanionPackages(this);
 
       // CoreDPC self-protection against App Info & Permissions tampering in Settings is always active
       if (true) {
-        SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root, pkg);
+        SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root, pkg, isActiveWindow);
         if (settingsInfo.isSearchScreen) {
-          // Allow searching and browsing search results within Android Settings freely
-          return false;
+          if (isActiveWindow) {
+            clearActiveProtectedAppInfo();
+          }
+          // Allow searching and browsing search results within Android Settings freely,
+          // while still shielding any specifically targeted buttons/switches rendered inline.
+          return evaluateCustomElementRulesOnWindow(root, pkg, false, isActiveWindow);
         }
         String visibleScreen = settingsInfo.visibleScreen;
 
@@ -955,27 +1916,74 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     || mCurrentActivity.contains("InstalledServiceToggle")
                     || mCurrentActivity.contains("A11yService")
                     || mCurrentActivity.contains("ToggleAccessibility")
-                    || mCurrentActivity.contains("InstalledServiceDetails"));
+                    || mCurrentActivity.contains("InstalledServiceDetails")
+                    || mCurrentActivity.contains("AccessibilityDialog"));
 
-        // Detail markers: shortcut, disclaimers, On/Off toggle, confirmation words.
-        // These NEVER appear on the main Installed Apps list, guaranteeing 0ms ejection on the detail screen!
-        boolean isA11yToggleDetailScreen =
-            settingsInfo.hasSwitch
-                || isDetailsActivity
-                || (!settingsInfo.hasInstalledA11yHeaderTitle
-                    && !TextUtils.isEmpty(settingsInfo.toolbarTitle)
-                    && !settingsInfo.toolbarTitle.equals("settings")
-                    && !settingsInfo.toolbarTitle.equals("accessibility"))
-                || visibleScreen.contains("shortcut")
+        boolean isCoreDpcToolbarTitle =
+            !settingsInfo.hasInstalledA11yHeaderTitle
+                && (settingsInfo.toolbarTitle.contains("coredpc")
+                    || settingsInfo.toolbarTitle.contains("core dpc")
+                    || settingsInfo.toolbarTitle.contains("blockerdpc")
+                    || settingsInfo.toolbarTitle.contains("aegis")
+                    || settingsInfo.toolbarTitle.contains("testdpc"));
+
+        boolean isMainAccessibilityMenu =
+            !settingsInfo.hasInstalledA11yHeaderTitle
+                && !isDetailsActivity
+                && !isCoreDpcToolbarTitle
+                && (settingsInfo.toolbarTitle.equals("accessibility")
+                    || settingsInfo.toolbarTitle.equals("إمكانية الوصول")
+                    || visibleScreen.contains("vision enhancements")
+                    || visibleScreen.contains("visibility enhancements")
+                    || visibleScreen.contains("hearing enhancements")
+                    || visibleScreen.contains("interaction and dexterity")
+                    || visibleScreen.contains("display size and text")
+                    || visibleScreen.contains("color and motion")
+                    || visibleScreen.contains("advanced settings")
+                    || visibleScreen.contains("recommended for you")
+                    || visibleScreen.contains("about accessibility")
+                    || visibleScreen.contains("spoken assistance")
+                    || (mCurrentActivity != null
+                        && (mCurrentActivity.contains("AccessibilitySettings")
+                            || mCurrentActivity.contains("SecAccessibilitySettings"))));
+
+        // Detail markers: disclaimers, On/Off toggle, confirmation words.
+        // Never triggers on the main Accessibility menu or Apps overview lists!
+        boolean isAppsListActivity =
+            mCurrentActivity != null
+                && (mCurrentActivity.contains("ManageApplications")
+                    || mCurrentActivity.contains("ManageApps"));
+        boolean isAppsListOverviewScreen =
+            isAppsListOrOverviewToolbarTitle(settingsInfo.toolbarTitle)
+                || (isAppsListActivity && !settingsInfo.hasSwitch);
+
+        boolean isA11yDetailContext =
+            isDetailsActivity
                 || visibleScreen.contains("full control")
                 || visibleScreen.contains("view and control")
                 || visibleScreen.contains("perform actions")
-                || visibleScreen.contains("turn off")
-                || visibleScreen.contains("stop")
                 || visibleScreen.contains("use service")
+                || visibleScreen.contains("accessibility shortcut")
                 || visibleScreen.contains("use coredpc")
-                || visibleScreen.contains("allow coredpc")
-                || (visibleScreen.contains("allow") && visibleScreen.contains("control"));
+                || visibleScreen.contains("allow coredpc");
+
+        boolean isA11yToggleDetailScreen =
+            !isMainAccessibilityMenu
+                && !isAppsListOverviewScreen
+                && (settingsInfo.hasSwitch
+                    || isDetailsActivity
+                    || (!settingsInfo.hasInstalledA11yHeaderTitle
+                        && !TextUtils.isEmpty(settingsInfo.toolbarTitle)
+                        && !isAppsListOrOverviewToolbarTitle(settingsInfo.toolbarTitle))
+                    || visibleScreen.contains("full control")
+                    || visibleScreen.contains("view and control")
+                    || visibleScreen.contains("perform actions")
+                    || visibleScreen.contains("turn off")
+                    || visibleScreen.contains("stop")
+                    || visibleScreen.contains("use service")
+                    || visibleScreen.contains("use coredpc")
+                    || visibleScreen.contains("allow coredpc")
+                    || (visibleScreen.contains("allow") && visibleScreen.contains("control")));
 
         if (lockA11ySelf) {
           // A. Accessibility Guard Self-Lock (Samsung One UI, Xiaomi HyperOS, Pixel & AOSP hardened)
@@ -990,17 +1998,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || visibleScreen.contains("test dpc");
 
           boolean isCoreDpcDetail =
-              (!settingsInfo.hasInstalledA11yHeaderTitle
-                  && (settingsInfo.toolbarTitle.contains("coredpc")
-                      || settingsInfo.toolbarTitle.contains("core dpc")
-                      || settingsInfo.toolbarTitle.contains("blockerdpc")
-                      || settingsInfo.toolbarTitle.contains("aegis")
-                      || settingsInfo.toolbarTitle.contains("testdpc")))
-                  || (isCoreDpcMentioned && isA11yToggleDetailScreen && !settingsInfo.hasInstalledA11yHeaderTitle);
+              !isMainAccessibilityMenu
+                  && (isCoreDpcToolbarTitle
+                      || (isCoreDpcMentioned
+                          && isA11yToggleDetailScreen
+                          && !settingsInfo.hasInstalledA11yHeaderTitle));
 
-          String selfHit =
-              findCompiledMatchInTree(root, getAccessibilitySelfLockIndex(), false, 0);
-          if (selfHit != null || isCoreDpcDetail) {
+          String selfHit = getAccessibilitySelfLockIndex().match(visibleScreen);
+          boolean isExplicitCoreDpcStopPrompt =
+              visibleScreen.contains("turn off coredpc")
+                  || visibleScreen.contains("stop coredpc")
+                  || visibleScreen.contains("turn off testdpc")
+                  || visibleScreen.contains("stop testdpc");
+          boolean allowSelfHitOnCurrentScreen =
+              selfHit != null
+                  && (!settingsInfo.hasInstalledA11yHeaderTitle || isExplicitCoreDpcStopPrompt);
+          if (allowSelfHitOnCurrentScreen || isCoreDpcDetail) {
             Log.i(
                 TAG,
                 "Instant 0ms ejection triggered for CoreDPC accessibility detail screen (hasSwitch="
@@ -1020,9 +2033,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
 
           // B1. TestDPC Usage Access Protection (prevent revoking Usage Access)
+          boolean safePassActive = SelfControlManager.isSafeSpecialPermissionPassActive(this);
           if (SelfControlManager.hasUsageStatsPermission(this)) {
             boolean isUsageScreen =
-                visibleScreen.contains("usage access")
+                settingsInfo.toolbarTitle.equals("usage data access")
+                    || settingsInfo.toolbarTitle.equals("usage access")
+                    || visibleScreen.contains("usage access")
                     || visibleScreen.contains("usage data")
                     || visibleScreen.contains("permit usage")
                     || visibleScreen.contains("allow usage")
@@ -1037,12 +2053,20 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                     || visibleScreen.contains("aegis policy")
                     || visibleScreen.contains("testdpc")
                     || visibleScreen.contains("testdpc policy");
+            boolean isTestDpcDetailHeader =
+                settingsInfo.toolbarTitle.contains("coredpc")
+                    || settingsInfo.toolbarTitle.contains("core dpc")
+                    || settingsInfo.toolbarTitle.contains("testdpc");
             boolean isUsageDetail =
                 settingsInfo.hasSwitch
                     || visibleScreen.contains("permit")
                     || visibleScreen.contains("allow")
                     || visibleScreen.contains("tracking");
-            if (isUsageScreen && isTestDpc && isUsageDetail) {
+            if (isUsageScreen
+                && isTestDpc
+                && isUsageDetail
+                && (!safePassActive || isTestDpcDetailHeader)) {
+              SelfControlManager.clearSafeSpecialPermissionPass();
               triggerHardenedSettingsLockout(
                   root, "Usage Access locked to prevent tamper", "testdpc_usage_access");
               return true;
@@ -1050,77 +2074,182 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
-        // B1.4. Optional Special App Access & Installed Apps Accessibility Submenu Lock
-        // (Blocks flat toggle lists on Samsung, Xiaomi, Pixel + the "Installed apps" Accessibility submenu)
-        if (lockSpecialAccess) {
+        // B1.4. Granular Special App Access Permissions & Installed Apps Accessibility Submenu Lock
+        // (Blocks selected flat toggle lists on Samsung, Xiaomi, Pixel + the "Installed apps" Accessibility submenu)
+        boolean safeSpecialPassActive = SelfControlManager.isSafeSpecialPermissionPassActive(this);
+        Set<String> lockedSpecialPerms = SelfControlManager.getLockedSpecialPermissions(this);
+        boolean lockSpecialHub = lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_HUB);
+        boolean lockInstalledA11y =
+            SelfControlManager.isLockAccessibilityInstalledAppsEnabled(this) || lockSpecialHub;
+        if (!lockedSpecialPerms.isEmpty() || lockInstalledA11y) {
           boolean isSpecialAccessHub =
-              (visibleScreen.contains("special app access") || visibleScreen.contains("special access"))
-                  && (visibleScreen.contains("display over other apps")
-                      || visibleScreen.contains("appear on top")
-                      || visibleScreen.contains("usage access")
-                      || visibleScreen.contains("usage data access")
-                      || visibleScreen.contains("modify system settings")
-                      || visibleScreen.contains("change system settings")
-                      || visibleScreen.contains("all files access")
-                      || visibleScreen.contains("notification access")
-                      || visibleScreen.contains("device & app notifications"));
-          boolean isSpecialAccessToggleScreen =
-              (visibleScreen.contains("usage access")
-                      || visibleScreen.contains("usage data access")
-                      || visibleScreen.contains("display over other apps")
-                      || visibleScreen.contains("appear on top")
-                      || visibleScreen.contains("modify system settings")
-                      || visibleScreen.contains("change system settings")
-                      || visibleScreen.contains("notification access")
-                      || visibleScreen.contains("device & app notifications")
-                      || visibleScreen.contains("alarms & reminders")
-                      || visibleScreen.contains("all files access")
-                      || visibleScreen.contains("device admin apps")
-                      || visibleScreen.contains("device administrators"))
-                  && (settingsInfo.hasSwitch
-                      || visibleScreen.contains("allow")
-                      || visibleScreen.contains("permit")
-                      || visibleScreen.contains("not allowed")
-                      || visibleScreen.contains("deactivate"));
-          // Also lock the "Installed apps" / "Downloaded apps" / "Installed services" Accessibility
-          // submenu on Samsung, Xiaomi, and AOSP while leaving the main Accessibility menu accessible!
-          boolean isMainAccessibilityMenu =
-              visibleScreen.contains("vision enhancements")
-                  || visibleScreen.contains("visibility enhancements")
-                  || visibleScreen.contains("hearing enhancements")
-                  || visibleScreen.contains("interaction and dexterity")
-                  || visibleScreen.contains("display size and text")
-                  || visibleScreen.contains("color and motion")
-                  || visibleScreen.contains("advanced settings")
-                  || visibleScreen.contains("recommended for you")
-                  || visibleScreen.contains("about accessibility");
+              !safeSpecialPassActive
+                  && lockSpecialHub
+                  && (settingsInfo.toolbarTitle.equals("special access")
+                      || settingsInfo.toolbarTitle.equals("special app access")
+                      || ((visibleScreen.contains("special app access")
+                              || visibleScreen.contains("special access"))
+                          && (visibleScreen.contains("display over other apps")
+                              || visibleScreen.contains("appear on top")
+                              || visibleScreen.contains("usage access")
+                              || visibleScreen.contains("usage data access")
+                              || visibleScreen.contains("modify system settings")
+                              || visibleScreen.contains("change system settings")
+                              || visibleScreen.contains("all files access")
+                              || visibleScreen.contains("notification access")
+                              || visibleScreen.contains("device & app notifications"))));
 
-          boolean hasInstalledA11yHeader =
+          String tTitle = settingsInfo.toolbarTitle;
+          boolean hasToggleContext =
+              settingsInfo.hasSwitch
+                  || !tTitle.equals("special access") && !tTitle.equals("special app access") && !tTitle.equals("apps")
+                  || visibleScreen.contains("allow")
+                  || visibleScreen.contains("permit")
+                  || visibleScreen.contains("not allowed")
+                  || visibleScreen.contains("deactivate");
+
+          boolean isLockedUsageScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_USAGE_ACCESS))
+                  && (tTitle.equals("usage data access")
+                      || tTitle.equals("usage access")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("usage access")
+                              || visibleScreen.contains("usage data access")
+                              || visibleScreen.contains("track what other apps"))));
+
+          boolean isLockedOverlayScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_OVERLAY))
+                  && (tTitle.equals("appear on top")
+                      || tTitle.equals("display over other apps")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("display over other apps")
+                              || visibleScreen.contains("appear on top"))));
+
+          boolean isLockedDeviceAdminScreen =
+              (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_DEVICE_ADMIN))
+                  && (tTitle.equals("device admin apps")
+                      || tTitle.equals("device administrators")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("device admin apps")
+                              || visibleScreen.contains("device administrators"))));
+
+          boolean isLockedAlarmsScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_ALARMS))
+                  && (tTitle.equals("alarms and reminders")
+                      || tTitle.equals("alarms & reminders")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("alarms & reminders")
+                              || visibleScreen.contains("alarms and reminders"))));
+
+          boolean isLockedModifySettingsScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_MODIFY_SETTINGS))
+                  && (tTitle.equals("change system settings")
+                      || tTitle.equals("modify system settings")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("modify system settings")
+                              || visibleScreen.contains("change system settings"))));
+
+          boolean isLockedNotifAccessScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_NOTIFICATION_ACCESS))
+                  && (tTitle.equals("notification access")
+                      || tTitle.equals("device & app notifications")
+                      || tTitle.equals("do not disturb permission")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("notification access")
+                              || visibleScreen.contains("device & app notifications"))));
+
+          boolean isLockedAllFilesOrUnknownScreen =
+              !safeSpecialPassActive
+                  && (lockSpecialHub || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_ALL_FILES_AND_UNKNOWN))
+                  && (tTitle.equals("all files access")
+                      || tTitle.equals("install unknown apps")
+                      || (!isSpecialAccessHub
+                          && hasToggleContext
+                          && (visibleScreen.contains("all files access")
+                              || visibleScreen.contains("install unknown apps"))));
+
+          boolean isSpecialAccessToggleScreen =
+              isLockedUsageScreen
+                  || isLockedOverlayScreen
+                  || isLockedDeviceAdminScreen
+                  || isLockedAlarmsScreen
+                  || isLockedModifySettingsScreen
+                  || isLockedNotifAccessScreen
+                  || isLockedAllFilesOrUnknownScreen;
+
+          // Also lock the "Installed apps" / "Downloaded apps" / "Installed services" Accessibility
+          // submenu AND any child Accessibility service toggle/detail page on Samsung, Xiaomi, and AOSP
+          // while leaving the main Accessibility menu accessible!
+          boolean isMainAppsDashboard =
+              visibleScreen.contains("default apps")
+                  || visibleScreen.contains("special app access")
+                  || visibleScreen.contains("special access")
+                  || visibleScreen.contains("unused apps");
+
+          boolean isSamsungInstalledA11yActivity =
+              mCurrentActivity != null
+                  && (mCurrentActivity.contains("InstalledAppsPreferenceFragment")
+                      || mCurrentActivity.contains("AccessibilityInstalled"));
+
+          boolean hasInstalledAppsPhrase =
               visibleScreen.contains("installed apps")
                   || visibleScreen.contains("downloaded apps")
                   || visibleScreen.contains("installed services")
-                  || visibleScreen.contains("downloaded services");
+                  || visibleScreen.contains("downloaded services")
+                  || visibleScreen.contains("التطبيقات المثبتة")
+                  || visibleScreen.contains("الخدمات التي تم تنزيلها");
 
           boolean isInstalledA11ySubmenu =
-              settingsInfo.hasInstalledA11yHeaderTitle
-                  || (!isMainAccessibilityMenu
-                      && hasInstalledA11yHeader
-                      && (visibleScreen.contains("accessibility")
-                          || visibleScreen.contains("service")
-                          || visibleScreen.contains("installed")
-                          || visibleScreen.contains("downloaded")
-                          || visibleScreen.contains("coredpc")
-                          || visibleScreen.contains("core dpc")
-                          || visibleScreen.contains("testdpc")
-                          || (mCurrentActivity != null
-                              && mCurrentActivity.toLowerCase(Locale.ROOT).contains("accessibility"))));
-          if (isSpecialAccessHub || isSpecialAccessToggleScreen || isInstalledA11ySubmenu) {
+              lockInstalledA11y
+                  && !isMainAccessibilityMenu
+                  && !isMainAppsDashboard
+                  && (settingsInfo.hasInstalledA11yHeaderTitle
+                      || isSamsungInstalledA11yActivity
+                      || (hasInstalledAppsPhrase
+                          && (System.currentTimeMillis() - mLastInstalledA11ySubmenuMs < 6000L)));
+
+          // If the user fast-tapped an app inside "Installed apps" during a transition animation,
+          // also lock the child Accessibility Service detail / toggle / stop confirmation screen!
+          boolean hasA11yServiceDetailMarkers =
+              visibleScreen.contains("full control")
+                  || visibleScreen.contains("view and control")
+                  || visibleScreen.contains("perform actions")
+                  || visibleScreen.contains("use service")
+                  || (settingsInfo.hasSwitch
+                      && visibleScreen.contains("shortcut")
+                      && (System.currentTimeMillis() - mLastInstalledA11ySubmenuMs < 15000L));
+
+          boolean isLockedInstalledA11yDetailScreen =
+              lockInstalledA11y
+                  && !isMainAccessibilityMenu
+                  && (isDetailsActivity || hasA11yServiceDetailMarkers);
+
+          if (isInstalledA11ySubmenu) {
+            mLastInstalledA11ySubmenuMs = System.currentTimeMillis();
+          }
+
+          if (isSpecialAccessHub
+              || isSpecialAccessToggleScreen
+              || isInstalledA11ySubmenu
+              || isLockedInstalledA11yDetailScreen) {
+            boolean isA11yLock = isInstalledA11ySubmenu || isLockedInstalledA11yDetailScreen;
             triggerHardenedSettingsLockout(
                 root,
-                isInstalledA11ySubmenu
+                isA11yLock
                     ? "Installed Apps Accessibility submenu locked by policy"
                     : "Special App Access locked by policy",
-                isInstalledA11ySubmenu ? "installed_a11y_submenu_lock" : "special_access_lock");
+                isA11yLock ? "installed_a11y_submenu_lock" : "special_access_lock");
             return true;
           }
         }
@@ -1176,8 +2305,55 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
-        // Storage Sub-Screen Guard (Catches App Info -> Storage subscreen where the companion app label is omitted)
+        // B1.8. Date & Time / Clock Manipulation Anti-Tamper Guard
+        // Prevents fast-forwarding the system clock to bypass pending cooldown timers or active schedules
+        boolean disallowDateTime =
+            (um != null && um.hasUserRestriction(android.os.UserManager.DISALLOW_CONFIG_DATE_TIME))
+                || SelfControlManager.isScheduleEnabled(this)
+                || !SelfControlManager.getPendingChanges(this).isEmpty();
+        if (disallowDateTime) {
+          boolean isDateTimeScreen =
+              settingsInfo.toolbarTitle.equals("date & time")
+                  || settingsInfo.toolbarTitle.equals("date and time")
+                  || ((visibleScreen.contains("automatic date and time")
+                          || visibleScreen.contains("set time automatically")
+                          || visibleScreen.contains("use network-provided time"))
+                      && (visibleScreen.contains("set date")
+                          || visibleScreen.contains("set time")
+                          || visibleScreen.contains("select time zone")
+                          || visibleScreen.contains("time zone")));
+          if (isDateTimeScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Date & Time locked to prevent cooldown/schedule tamper", "date_time_lock");
+            return true;
+          }
+        }
+
+        // B1.9. Factory Reset / Erase All Data Anti-Tamper Guard (OS restriction OR A11y fallback for PO)
+        boolean enforceFactoryResetLock =
+            (um != null && um.hasUserRestriction(android.os.UserManager.DISALLOW_FACTORY_RESET))
+                || SelfControlManager.isAccessibilityFactoryResetGuardEnabled(this);
+        if (enforceFactoryResetLock) {
+          boolean isResetScreen =
+              settingsInfo.toolbarTitle.equals("factory reset")
+                  || settingsInfo.toolbarTitle.equals("factory data reset")
+                  || settingsInfo.toolbarTitle.equals("erase all data")
+                  || settingsInfo.toolbarTitle.equals("reset options")
+                  || (visibleScreen.contains("erase all data")
+                      && visibleScreen.contains("factory reset"))
+                  || (visibleScreen.contains("factory data reset")
+                      && visibleScreen.contains("all data will be erased"));
+          if (isResetScreen) {
+            triggerHardenedSettingsLockout(
+                root, "Factory Reset / Erase Data locked by policy", "factory_reset_lock");
+            return true;
+          }
+        }
+
+        // Storage Sub-Screen Guard for CoreDPC itself (Guardian companion Storage screens allow
+        // inspection while micro-shielding Clear data / Clear cache directly).
         if (!TextUtils.isEmpty(mLastInspectedProtectedCompanionPkg)
+            && getPackageName().equals(mLastInspectedProtectedCompanionPkg)
             && (System.currentTimeMillis() - mLastInspectedProtectedCompanionMs < 5000L)) {
           boolean isStorageScreen =
               (visibleScreen.contains("clear data") || visibleScreen.contains("clear storage"))
@@ -1189,13 +2365,46 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         }
 
-        // B2. Protected Apps (Guardian Mode: universal per-app App Info, Permissions, and Accessibility lock)
-        // CoreDPC itself is always self-protected against App Info (Force stop, Clear data/cache) and Permissions revocation!
+        // B2. Protected Apps (Guardian Mode: self full lockout; companions targeted App Info +
+        // Permissions + Uninstall Dialog + Accessibility lock)
         Set<String> allProtectedTargets = new java.util.LinkedHashSet<>(companions);
         allProtectedTargets.add(getPackageName());
 
         Map<String, Set<String>> cachedLabelsMap = getCompanionLabelsCached(allProtectedTargets);
+        boolean isEffectiveAppOverview =
+            isEffectiveAppOverviewScreen(
+                settingsInfo.toolbarTitle, visibleScreen, isAppsListOverviewScreen);
+        boolean isAppInfoScreen =
+            isAppInfoScreenContent(
+                mCurrentActivity,
+                settingsInfo.toolbarTitle,
+                visibleScreen,
+                isEffectiveAppOverview);
+        boolean isStorageSubscreen =
+            isAppStorageSubscreenContent(
+                settingsInfo.toolbarTitle, visibleScreen, isEffectiveAppOverview);
+        boolean isClearDataConfirm = isClearDataConfirmationDialog(visibleScreen);
+        boolean isBatterySubscreenContext =
+            isAppBatterySubscreenContent(
+                visibleScreen, isEffectiveAppOverview, isAppInfoScreen);
+
+        DisplayMetrics screenDm = getResources().getDisplayMetrics();
+        String stickyResolvedPkg =
+            resolveAndUpdateActiveAppInfoTargetPkg(
+                root,
+                settingsInfo.toolbarTitle,
+                visibleScreen,
+                isEffectiveAppOverview,
+                isAppInfoScreen,
+                isStorageSubscreen,
+                isClearDataConfirm,
+                isBatterySubscreenContext,
+                cachedLabelsMap,
+                screenDm.heightPixels,
+                isActiveWindow);
+
         boolean isPermissionControllerPkg = pkg.contains("permissioncontroller");
+        boolean isPackageInstallerPkg = pkg.contains("packageinstaller");
 
         for (String compPkg : allProtectedTargets) {
           Set<String> companionLabels = cachedLabelsMap.get(compPkg);
@@ -1212,7 +2421,42 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               }
             }
           }
-          if (!matchesCompanion) {
+          boolean matchesStickyApp =
+              !matchesCompanion
+                  && !TextUtils.isEmpty(stickyResolvedPkg)
+                  && TextUtils.equals(compPkg, stickyResolvedPkg)
+                  && (isAppInfoScreen
+                      || isStorageSubscreen
+                      || isClearDataConfirm
+                      || isBatterySubscreenContext);
+          if (matchesStickyApp && !TextUtils.isEmpty(mActiveProtectedAppInfoLabel)) {
+            matchedLabel = mActiveProtectedAppInfoLabel;
+          }
+          if (!matchesCompanion && !matchesStickyApp) {
+            continue;
+          }
+
+          boolean isProtectedTargetToolbar =
+              !TextUtils.isEmpty(settingsInfo.toolbarTitle)
+                  && (settingsInfo.toolbarTitle.contains(matchedLabel)
+                      || settingsInfo.toolbarTitle.contains(compPkg));
+
+          // 1. App Info, Storage & Direct Launcher Uninstall Confirmation Dialog
+          boolean isInstalledAppDetails = isAppInfoActivityName(mCurrentActivity);
+
+          boolean isUninstallDialog =
+              (isPackageInstallerPkg
+                      && (visibleScreen.contains("uninstall")
+                          || visibleScreen.contains("delete")))
+                  || visibleScreen.contains("do you want to uninstall")
+                  || visibleScreen.contains("uninstall this app");
+
+          // Never lock out the whole Settings -> Apps list just because a protected app appears as a list row.
+          if (isAppsListOverviewScreen
+              && !isProtectedTargetToolbar
+              && !isInstalledAppDetails
+              && !isUninstallDialog
+              && !matchesStickyApp) {
             continue;
           }
 
@@ -1221,6 +2465,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               isSelf
                   || SelfControlManager.hasGuardianAppOption(
                       this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+          boolean lockUninstall =
+              isSelf
+                  || SelfControlManager.hasGuardianAppOption(
+                      this, compPkg, SelfControlManager.GUARDIAN_OPT_UNINSTALL);
           boolean lockPerms =
               isSelf
                   || SelfControlManager.hasGuardianAppOption(
@@ -1230,94 +2478,111 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   && SelfControlManager.hasGuardianAppOption(
                       this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
 
-            // 1. App Info & Storage Screen (Force stop, Disable, Clear storage, Clear data, Clear cache)
-            boolean isInstalledAppDetails =
-                mCurrentActivity != null
-                    && (mCurrentActivity.contains("InstalledAppDetails")
-                        || mCurrentActivity.contains("AppInfoDashboard")
-                        || mCurrentActivity.contains("InstalledAppDetailsTop"));
+          boolean isSelfAppInfoOrStorage =
+              isSelf
+                  && (isInstalledAppDetails
+                      || isAppInfoScreen
+                      || isStorageSubscreen
+                      || visibleScreen.contains("force stop")
+                      || visibleScreen.contains("clear storage")
+                      || visibleScreen.contains("clear data")
+                      || visibleScreen.contains("clear cache")
+                      || visibleScreen.contains("uninstall updates")
+                      || visibleScreen.contains("storage usage"));
 
-            boolean isAppInfoOrStorage =
-                isInstalledAppDetails
-                    || visibleScreen.contains("force stop")
-                    || visibleScreen.contains("clear storage")
-                    || visibleScreen.contains("clear data")
-                    || visibleScreen.contains("clear cache")
-                    || visibleScreen.contains("uninstall updates")
-                    || visibleScreen.contains("storage usage")
-                    || ((visibleScreen.contains("app info") || visibleScreen.contains("app details"))
-                        && (visibleScreen.contains("uninstall")
-                            || visibleScreen.contains("disable")
-                            || visibleScreen.contains("turn off")
-                            || visibleScreen.contains("permissions")
-                            || visibleScreen.contains("storage")
-                            || visibleScreen.contains("battery")));
-            if (lockAppInfo && isAppInfoOrStorage) {
-              mLastInspectedProtectedCompanionPkg = compPkg;
-              mLastInspectedProtectedCompanionMs = System.currentTimeMillis();
-              triggerHardenedSettingsLockout(
-                  root, "Protected App settings locked: " + matchedLabel, compPkg);
-              return true;
-            }
+          if (isSelfAppInfoOrStorage
+              || (lockUninstall && isUninstallDialog)
+              || (lockAppInfo && isClearDataConfirm)) {
+            mLastInspectedProtectedCompanionPkg = compPkg;
+            mLastInspectedProtectedCompanionMs = System.currentTimeMillis();
+            triggerHardenedSettingsLockout(
+                root,
+                isUninstallDialog
+                    ? "Protected App uninstall blocked: " + matchedLabel
+                    : (isClearDataConfirm
+                        ? "Protected App data clear blocked: " + matchedLabel
+                        : "Protected App settings locked: " + matchedLabel),
+                compPkg);
+            return true;
+          }
 
-            // 2. Permissions, Usage Access, Overlay, Battery & Special Access Screens
-            boolean isPermissionScreen =
-                isPermissionControllerPkg
-                    || visibleScreen.contains("app permissions")
-                    || (visibleScreen.contains("permissions")
-                        && (visibleScreen.contains("allowed")
-                            || visibleScreen.contains("not allowed")
-                            || visibleScreen.contains("don't allow")
-                            || visibleScreen.contains("remove permissions")));
-            boolean isUsageScreen =
-                visibleScreen.contains("usage access")
-                    || visibleScreen.contains("usage data")
-                    || visibleScreen.contains("permit usage")
-                    || visibleScreen.contains("allow usage")
-                    || visibleScreen.contains("track what other apps")
-                    || visibleScreen.contains("allows an app to track");
-            boolean isOverlayScreen =
-                visibleScreen.contains("display over other apps")
-                    || visibleScreen.contains("appear on top")
-                    || visibleScreen.contains("draw over other apps");
-            boolean isBatteryScreen =
-                (visibleScreen.contains("battery") || visibleScreen.contains("power"))
-                    && (visibleScreen.contains("unrestricted")
-                        || visibleScreen.contains("optimized")
-                        || visibleScreen.contains("restricted")
-                        || visibleScreen.contains("optimize battery")
-                        || visibleScreen.contains("allow background")
-                        || visibleScreen.contains("background usage")
-                        || visibleScreen.contains("put app to sleep")
-                        || visibleScreen.contains("auto-launch"));
-            boolean isOtherSpecialAccess =
-                visibleScreen.contains("modify system settings")
-                    || visibleScreen.contains("change system settings")
-                    || visibleScreen.contains("alarms & reminders")
-                    || visibleScreen.contains("all files access")
-                    || visibleScreen.contains("notification access")
-                    || visibleScreen.contains("device & app notifications");
+          // 2. Permissions, Usage Access, Overlay, Battery & Special Access Screens
+          boolean isPermissionScreen =
+              isPermissionControllerPkg
+                  || visibleScreen.contains("app permissions")
+                  || (visibleScreen.contains("permissions")
+                      && (visibleScreen.contains("allowed")
+                          || visibleScreen.contains("not allowed")
+                          || visibleScreen.contains("don't allow")
+                          || visibleScreen.contains("remove permissions")));
+          boolean isUsageScreen =
+              visibleScreen.contains("usage access")
+                  || visibleScreen.contains("usage data")
+                  || visibleScreen.contains("permit usage")
+                  || visibleScreen.contains("allow usage")
+                  || visibleScreen.contains("track what other apps")
+                  || visibleScreen.contains("allows an app to track");
+          boolean isOverlayScreen =
+              visibleScreen.contains("display over other apps")
+                  || visibleScreen.contains("appear on top")
+                  || visibleScreen.contains("draw over other apps");
+          boolean isBatteryScreen = isBatterySubscreenContext;
+          boolean isOtherSpecialAccess =
+              visibleScreen.contains("modify system settings")
+                  || visibleScreen.contains("change system settings")
+                  || visibleScreen.contains("alarms & reminders")
+                  || visibleScreen.contains("all files access")
+                  || visibleScreen.contains("notification access")
+                  || visibleScreen.contains("device & app notifications");
 
-            if (lockPerms
-                && (isPermissionScreen
-                    || isUsageScreen
-                    || isOverlayScreen
-                    || isBatteryScreen
-                    || isOtherSpecialAccess)) {
-              triggerHardenedSettingsLockout(
-                  root, "Protected App permissions locked: " + matchedLabel, compPkg);
-              return true;
-            }
+          boolean allowSubscreenSpecialLock =
+              isPermissionControllerPkg
+                  || !isAppInfoScreen
+                  || isStorageSubscreen
+                  || isBatteryScreen;
+          boolean shouldLockSpecialOrBattery =
+              allowSubscreenSpecialLock
+                  && ((isStorageSubscreen && lockAppInfo)
+                      || (isBatteryScreen && (lockAppInfo || lockPerms))
+                      || (lockPerms
+                          && (isPermissionScreen
+                              || isUsageScreen
+                              || isOverlayScreen
+                              || isOtherSpecialAccess)));
 
-            // 3. Accessibility Detail Screen (hardened across Samsung, Xiaomi & AOSP)
-            boolean isCompanionA11yDetail =
-                !settingsInfo.hasInstalledA11yHeaderTitle
-                    && ((!TextUtils.isEmpty(settingsInfo.toolbarTitle)
-                            && (settingsInfo.toolbarTitle.contains(matchedLabel)
-                                || settingsInfo.toolbarTitle.contains(compPkg)))
-                        || isA11yToggleDetailScreen);
+          if (shouldLockSpecialOrBattery
+              && (!safeSpecialPassActive
+                  || (!TextUtils.isEmpty(settingsInfo.toolbarTitle)
+                      && (settingsInfo.toolbarTitle.contains(matchedLabel)
+                          || settingsInfo.toolbarTitle.contains(compPkg))))) {
+            SelfControlManager.clearSafeSpecialPermissionPass();
+            String lockMsg =
+                isStorageSubscreen
+                    ? "Protected App storage settings locked: " + matchedLabel
+                    : (isBatteryScreen
+                        ? "Protected App battery settings locked: " + matchedLabel
+                        : "Protected App permissions locked: " + matchedLabel);
+            triggerGentleSubscreenBackLockout(lockMsg, compPkg);
+            return true;
+          }
 
-            if (lockA11y && isCompanionA11yDetail) {
+          // 3. Accessibility Detail Screen (hardened across Samsung, Xiaomi & AOSP)
+          boolean isCompanionA11yDetail =
+              !matchesStickyApp
+                  && !isAppInfoScreen
+                  && !isStorageSubscreen
+                  && !isClearDataConfirm
+                  && !settingsInfo.hasInstalledA11yHeaderTitle
+                  && !isAppsListOverviewScreen
+                  && !isPermissionScreen
+                  && !isUsageScreen
+                  && !isOverlayScreen
+                  && !isBatteryScreen
+                  && !isOtherSpecialAccess
+                  && (isProtectedTargetToolbar
+                      || (isA11yToggleDetailScreen && isA11yDetailContext));
+
+          if (lockA11y && isCompanionA11yDetail) {
               Log.i(
                   TAG,
                   "Instant 0ms ejection triggered for protected companion accessibility detail screen: "
@@ -1336,18 +2601,48 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               return true;
             }
           }
-        }
-      if (isSettingsPackage(pkg)) {
-        CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
-        if (!secIdx.isEmpty) {
-          String matchedSection = findCompiledMatchInTree(root, secIdx, false, 0);
-          if (matchedSection != null) {
-            triggerHardenedSettingsLockout(root, "Settings section locked", matchedSection);
-            return true;
+
+        if (isSettingsPackage(pkg)) {
+          CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
+          if (!secIdx.isEmpty) {
+            String tTitle = settingsInfo.toolbarTitle;
+            if (!TextUtils.isEmpty(tTitle)) {
+              String titleMatch = secIdx.match(tTitle);
+              if (titleMatch != null) {
+                triggerHardenedSettingsLockout(root, "Settings section locked", titleMatch);
+                return true;
+              }
+            }
+            boolean isRootSettingsDashboard =
+                !settingsInfo.hasSwitch
+                    && ("settings".equals(tTitle)
+                        || "connections".equals(tTitle)
+                        || "network & internet".equals(tTitle)
+                        || "system".equals(tTitle)
+                        || "general management".equals(tTitle)
+                        || "additional settings".equals(tTitle)
+                        || "apps".equals(tTitle)
+                        || "more connection settings".equals(tTitle)
+                        || "connection & sharing".equals(tTitle)
+                        || (TextUtils.isEmpty(tTitle)
+                            && visibleScreen.contains("display")
+                            && visibleScreen.contains("battery")));
+            if (!isRootSettingsDashboard) {
+              String matchedSection = secIdx.match(visibleScreen);
+              if (matchedSection != null) {
+                triggerHardenedSettingsLockout(root, "Settings section locked", matchedSection);
+                return true;
+              }
+            }
           }
+          return evaluateCustomElementRulesOnWindow(root, pkg, false, isActiveWindow);
         }
-        return false;
       }
+    }
+
+    // 1.5 Custom UI Button / Switch / Element Firewall (for any non-Settings app or system dialog)
+    if (evaluateCustomElementRulesOnWindow(root, pkg, false, isActiveWindow)) {
+      return true;
     }
 
     // 2. Check In-App YouTube Shorts & Instagram Reels Blocker (Optional, OFF by default)
@@ -1368,37 +2663,41 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (isTelegram) {
       CompiledKeywordIndex whitelistIdx = getTelegramWhitelistIndex();
       isWhitelistedTelegramChannel =
-          !whitelistIdx.isEmpty && findCompiledMatchInTree(root, whitelistIdx, false, 0) != null;
+          !whitelistIdx.isEmpty && findCompiledMatchInTree(root, whitelistIdx, false, 0, pkg) != null;
     }
 
     if (isTelegram
         && !isWhitelistedTelegramChannel
         && SelfControlManager.isTelegramAdultShieldEnabled(this)) {
       if (SelfControlManager.isTelegramGlobalSearchBlocked(this)) {
-        String gsHit = findCompiledMatchInTree(root, getTelegramGlobalSearchIndex(), true, 0);
+        String gsHit = findCompiledMatchInTree(root, getTelegramGlobalSearchIndex(), true, 0, pkg);
         if (gsHit != null) {
-          triggerSmartExit(pkg, "Telegram Public/Global Channel Search blocked", gsHit);
+          triggerSmartExit(pkg, "Telegram Public/Global Channel Search blocked", gsHit, true);
           return true;
         }
       }
-      String nsfwHit = findCompiledMatchInTree(root, getBuiltinNsfwIndex(), true, 0);
+      String nsfwHit = findCompiledMatchInTree(root, getBuiltinNsfwIndex(), true, 0, pkg);
       if (nsfwHit != null) {
-        triggerSmartExit(pkg, "Telegram Adult & NSFW Shield triggered", nsfwHit);
+        triggerSmartExit(pkg, "Telegram Adult & NSFW Shield triggered", nsfwHit, true);
         return true;
       }
     }
 
-    // Targeted Surface Scanning:
-    // Check if generic runtime WebView blocking is enabled for non-browser apps
-    if (SelfControlManager.isBlockInAppBrowsersEnabled(this) && !isExcludedFromWebViewBlock(pkg)) {
-      Set<String> targetedPkgs = SelfControlManager.getBlockedInAppWebViewPackages(this);
-      // If targeted list is empty, it acts as a global shield; otherwise it restricts only targeted apps.
-      boolean isTargeted = targetedPkgs.isEmpty() || targetedPkgs.contains(pkg);
-      if (isTargeted
-          && !DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
+    // 3. Targeted Surface Scanning & 3-Tier App Shield Evaluation:
+    // Reuse a single embedded WebView node lookup across both in-app browser blocking and Tier 2 scanning.
+    int appTier = SelfControlManager.getEffectiveAppTier(this, pkg);
+    AccessibilityNodeInfo webNode = null;
+    boolean searchedWebNode = false;
+
+    boolean blockAllInApp = SelfControlManager.isBlockInAppBrowsersEnabled(this);
+    Set<String> targetedClosePkgs = SelfControlManager.getBlockedInAppWebViewPackages(this);
+    boolean shouldCloseThisAppMiniBrowser = blockAllInApp || targetedClosePkgs.contains(pkg);
+    if (shouldCloseThisAppMiniBrowser && !isExcludedFromWebViewBlock(pkg)) {
+      if (!DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
           && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
           && !isGeminiUi(root, pkg)) {
-        AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
+        webNode = findEmbeddedWebViewNode(root, 0);
+        searchedWebNode = true;
         if (webNode != null) {
           if (webNode != root) {
             webNode.recycle();
@@ -1409,59 +2708,100 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
-    // Trusted productivity, note-taking, AI assistants, and communication apps are exempt by default
-    // UNLESS they inflate an embedded in-app browser (WebView / GeckoView).
-    boolean isTrustedApp =
-        DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
-            || isGeminiUi(root, pkg)
-            || SelfControlManager.getKeywordExemptPackages(this).contains(pkg);
+    // 4. 3-Tier App Shield Evaluation:
+    if (appTier == SelfControlManager.APP_TIER_EXEMPT) {
+      return false; // Tier 3: Whitelisted / completely exempt app
+    }
+
+    boolean isBrowser = isBrowserPackage(pkg);
+    boolean isFullScan = (appTier == SelfControlManager.APP_TIER_FULL_SCAN);
+
     AccessibilityNodeInfo scanRoot = root;
-    if (isTrustedApp) {
-      AccessibilityNodeInfo webNode = findEmbeddedWebViewNode(root, 0);
+    if (!isFullScan) {
+      // Tier 2: Web-Only Shield (Default for everyday apps & uncategorized apps).
+      // Native text (Notes, Emails, Banking, Docs) is 100% exempt from keyword scanning.
+      // However, any embedded in-app browser (WebView) is strictly filtered like a browser!
+      if (!searchedWebNode) {
+        webNode = findEmbeddedWebViewNode(root, 0);
+      }
       if (webNode == null) {
-        // Native chat, note, or document text: do not scan
+        // Pure native app UI (Notes, Emails, WhatsApp, Docs, Banking): do not scan screen text.
+        // Only auto-dismiss Settings lockouts when safely outside Settings so Web/App Block Page countdowns finish.
+        if (mIsLockoutOverlayShowing
+            && mLockoutOverlayTriggeredBySettings
+            && !isSettingsPackage(pkg)
+            && System.currentTimeMillis() >= mOverlayUnlockAtMillis) {
+          mLastLockoutCompletedMillis = System.currentTimeMillis();
+          dismissSettingsLockoutOverlayImmediate();
+        }
         return false;
       }
       scanRoot = webNode;
     }
+    boolean isSafeAppDomainOnly =
+        !isBrowser && !isFullScan && SelfControlManager.isSafeAppsDomainOnlyEnabled(this);
+    boolean forceHomeOnBlock = isBrowser || isFullScan;
 
     try {
-      // 4. Check Built-in Adult, Proxy & Keyword Pack Device-Wide
-      if (SelfControlManager.isBuiltinAdultPackEnabled(this)
-          && !(isTelegram && isWhitelistedTelegramChannel)) {
-        String builtinHit = findCompiledMatchInTree(scanRoot, getBuiltinNsfwIndex(), true, 0);
-        if (builtinHit != null) {
-          triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit, true);
+      // 4a. Check Search Engine Domain & SafeSearch Restrictions FIRST (before search-box focus check,
+      // because search engine homepages auto-focus their <input type="search"> box on page load!)
+      if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED
+          || SelfControlManager.isBrowserSafeSearchForced(this)) {
+        String seHit = findBlockedSearchEngineInTree(scanRoot, 0, isBrowser);
+        if (seHit != null) {
+          triggerSmartExit(pkg, "Search Engine / SafeSearch restriction triggered", seHit, forceHomeOnBlock);
           return true;
         }
       }
 
-      // 5. Check User-Configured On-Screen Keyword & Actor Name Blocker (O(1) HashSet/HashMap)
-      CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
-      if (!kwIdx.isEmpty) {
-        String matchedKeyword = findCompiledMatchInTree(scanRoot, kwIdx, true, 0);
-        if (matchedKeyword != null) {
-          triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword);
-          return true;
-        }
-      }
+      boolean isSearchResults = isSearchResultsWindow(scanRoot, pkg);
+      boolean isSearchEntry = !isSearchResults && isSearchEntryWindow(scanRoot, pkg);
 
-      // 5b. Check Custom Website URL Blocklist (logs browser blocks & optional on-screen keywords)
+      // 4b. Check Custom Website URL Blocklist (also checked before search-box focus exemption so
+      // blocked websites with focused search inputs are always blocked immediately)
       CompiledKeywordIndex urlIdx = getUrlBlocklistIndex();
       if (!urlIdx.isEmpty) {
-        String matchedUrl = findCompiledMatchInTree(scanRoot, urlIdx, true, 0);
+        String matchedUrl = findCompiledMatchInTree(scanRoot, urlIdx, true, 0, pkg, isSearchResults, isSearchEntry);
         if (matchedUrl != null) {
-          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, true);
+          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, forceHomeOnBlock);
           return true;
         }
       }
 
-      // 6. Check Search Engine Domain Restrictions
-      if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED) {
-        String seHit = findBlockedSearchEngineInTree(scanRoot, 0);
-        if (seHit != null) {
-          triggerSmartExit(pkg, "Search Engine restriction triggered", seHit);
-          return true;
+      // Never eject the user on an active trash/delete confirmation dialog so they can confirm deletion
+      if (isDeleteOrTrashConfirmationDialog(scanRoot)) {
+        return false;
+      }
+
+      // 5. Check Built-in Adult, Proxy & Keyword Pack Device-Wide
+      if (SelfControlManager.isBuiltinAdultPackEnabled(this)
+          && !(isTelegram && isWhitelistedTelegramChannel)) {
+        String builtinHit =
+            findCompiledMatchInTree(scanRoot, getBuiltinNsfwIndex(), true, 0, pkg, isSearchResults, isSearchEntry);
+        if (builtinHit != null) {
+          boolean isDomainHit =
+              builtinHit.contains(".")
+                  || builtinHit.contains("/")
+                  || getBuiltinNsfwIndex().exactBlockedHosts.contains(builtinHit)
+                  || getBuiltinNsfwIndex().explicitBlockedRoots.contains(builtinHit);
+          if (!isSafeAppDomainOnly || isDomainHit) {
+            triggerSmartExit(pkg, "Built-in Keyword/Domain Shield triggered", builtinHit, forceHomeOnBlock);
+            return true;
+          }
+        }
+      }
+
+      // 6. Check User-Configured On-Screen Keyword & Actor Name Blocker (O(1) HashSet/HashMap)
+      // In Safe Apps Domain-Only Mode, skip plain-text keyword scanning so saved notes/tasks are never locked out!
+      if (!isSafeAppDomainOnly) {
+        CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
+        if (!kwIdx.isEmpty) {
+          String matchedKeyword =
+              findCompiledMatchInTree(scanRoot, kwIdx, true, 0, pkg, isSearchResults, isSearchEntry);
+          if (matchedKeyword != null) {
+            triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword, forceHomeOnBlock);
+            return true;
+          }
         }
       }
 
@@ -1573,16 +2913,65 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (d != null) {
       sb.append(d).append(' ');
     }
-    for (int i = 0; i < node.getChildCount(); i++) {
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo c = node.getChild(i);
       if (c != null) {
-        appendNodeTexts(c, sb, depth + 1);
+        try {
+          appendNodeTexts(c, sb, depth + 1);
+        } finally {
+          try {
+            c.recycle();
+          } catch (Exception ignored) {
+          }
+        }
       }
     }
   }
 
+  private static boolean containsWholePhrase(String haystack, String needle) {
+    int pos = haystack.indexOf(needle);
+    while (pos != -1) {
+      boolean startOk = (pos == 0) || !Character.isLetterOrDigit(haystack.charAt(pos - 1));
+      int end = pos + needle.length();
+      boolean endOk =
+          (end == haystack.length()) || !Character.isLetterOrDigit(haystack.charAt(end));
+      if (startOk && endOk) {
+        return true;
+      }
+      pos = haystack.indexOf(needle, pos + 1);
+    }
+    return false;
+  }
+
+  static boolean isScrollableContainerClassName(String cls) {
+    if (cls == null || cls.isEmpty()) {
+      return false;
+    }
+    return cls.contains("RecyclerView")
+        || cls.contains("ListView")
+        || cls.contains("ScrollView")
+        || cls.contains("WebView")
+        || cls.contains("ContentView")
+        || cls.contains("GeckoView");
+  }
+
+  private static boolean isScrollableListContainer(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    if (node.isScrollable() || isWebViewContainerNode(node)) {
+      return true;
+    }
+    CharSequence cls = node.getClassName();
+    return cls != null && isScrollableContainerClassName(cls.toString());
+  }
+
   /** Ejects instantly when a protected app's row is tapped inside Settings. */
   private boolean handlePreemptiveProtectedClick(AccessibilityEvent event, String settingsPkg) {
+    // Only skip if the user is actively inside the Settings Search intelligence package
+    // or a dedicated Settings Search activity — and NEVER skip if they tapped the "Installed apps"
+    // Accessibility row itself!
     StringBuilder sb = new StringBuilder();
     if (event.getText() != null) {
       for (CharSequence cs : event.getText()) {
@@ -1591,18 +2980,228 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
     }
+    CharSequence eventDesc = event.getContentDescription();
+    if (eventDesc != null) {
+      sb.append(eventDesc).append(' ');
+    }
+    String clickedPrimaryLabel = "";
     AccessibilityNodeInfo src = event.getSource();
     if (src != null) {
-      appendNodeTexts(src, sb, 0);
-      AccessibilityNodeInfo parent = src.getParent();
-      if (parent != null && sb.length() < 2) {
-        appendNodeTexts(parent, sb, 2);
+      // If src is not already a clickable row container, climb up to the enclosing clickable row
+      // (stopping before RecyclerView/ListView/ScrollView) so tapping a child text/icon/switch
+      // captures the row's title without climbing above the row container into the whole screen.
+      AccessibilityNodeInfo rowRoot = src;
+      if (!src.isClickable()) {
+        for (int i = 0; i < 4; i++) {
+          AccessibilityNodeInfo parent = rowRoot.getParent();
+          if (parent == null) {
+            break;
+          }
+          if (isScrollableListContainer(parent)) {
+            parent.recycle();
+            break;
+          }
+          if (rowRoot != src) {
+            rowRoot.recycle();
+          }
+          rowRoot = parent;
+          if (rowRoot.isClickable()) {
+            break;
+          }
+        }
+      }
+      try {
+        appendNodeTexts(rowRoot, sb, 0);
+        clickedPrimaryLabel = extractCleanPrimaryLabel(rowRoot, 90).toLowerCase(Locale.ROOT);
+      } finally {
+        if (rowRoot != src) {
+          rowRoot.recycle();
+        }
+        src.recycle();
       }
     }
     String clicked = sb.toString().toLowerCase(Locale.ROOT).trim();
     if (clicked.isEmpty()) {
       return false;
     }
+
+    // Preemptively block "Installed apps" / "Installed services" submenu row tap ONLY when explicitly
+    // locking the whole Installed Apps Accessibility submenu or Special App Access Main Hub.
+    boolean lockInstalledA11yTap =
+        SelfControlManager.isLockAccessibilityInstalledAppsEnabled(this)
+            || SelfControlManager.getLockedSpecialPermissions(this)
+                .contains(SelfControlManager.SPECIAL_PERM_HUB);
+    if (lockInstalledA11yTap) {
+      if (containsWholePhrase(clicked, "installed apps")
+          || containsWholePhrase(clicked, "installed services")
+          || containsWholePhrase(clicked, "downloaded apps")
+          || containsWholePhrase(clicked, "downloaded services")
+          || containsWholePhrase(clicked, "more downloaded services")
+          || clicked.contains("التطبيقات المثبتة")
+          || clicked.contains("الخدمات التي تم تنزيلها")
+          || containsWholePhrase(clicked, "applications installées")
+          || containsWholePhrase(clicked, "installierte apps")
+          || containsWholePhrase(clicked, "aplicaciones instaladas")
+          || containsWholePhrase(clicked, "yüklü uygulamalar")
+          || clicked.contains("설치된 앱")) {
+        mLastInstalledA11ySubmenuMs = System.currentTimeMillis();
+        triggerHardenedSettingsLockout(
+            null, "Installed Apps Accessibility submenu locked by policy", "installed_a11y_submenu_lock");
+        return true;
+      }
+    }
+
+    // Never intercept general Settings search results for app names.
+    if (isSettingsSearchEnvironment(settingsPkg, mCurrentActivity)) {
+      return false;
+    }
+    Set<String> lockedSpecialPerms = SelfControlManager.getLockedSpecialPermissions(this);
+    if (!lockedSpecialPerms.isEmpty()) {
+      boolean lockHub = lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_HUB);
+      boolean hitSpecialPerm = false;
+      if (lockHub
+          && (containsWholePhrase(clicked, "special access")
+              || containsWholePhrase(clicked, "special app access"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_USAGE_ACCESS))
+          && (containsWholePhrase(clicked, "usage data access")
+              || containsWholePhrase(clicked, "usage access"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_OVERLAY))
+          && (containsWholePhrase(clicked, "appear on top")
+              || containsWholePhrase(clicked, "display over other apps"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_DEVICE_ADMIN))
+          && (containsWholePhrase(clicked, "device admin apps")
+              || containsWholePhrase(clicked, "device administrators"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_ALARMS))
+          && (containsWholePhrase(clicked, "alarms and reminders")
+              || containsWholePhrase(clicked, "alarms & reminders"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_MODIFY_SETTINGS))
+          && (containsWholePhrase(clicked, "change system settings")
+              || containsWholePhrase(clicked, "modify system settings"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(SelfControlManager.SPECIAL_PERM_NOTIFICATION_ACCESS))
+          && (containsWholePhrase(clicked, "notification access")
+              || containsWholePhrase(clicked, "device & app notifications")
+              || containsWholePhrase(clicked, "do not disturb permission"))) {
+        hitSpecialPerm = true;
+      } else if ((lockHub
+              || lockedSpecialPerms.contains(
+                  SelfControlManager.SPECIAL_PERM_ALL_FILES_AND_UNKNOWN))
+          && (containsWholePhrase(clicked, "all files access")
+              || containsWholePhrase(clicked, "install unknown apps"))) {
+        hitSpecialPerm = true;
+      }
+      if (hitSpecialPerm) {
+        triggerHardenedSettingsLockout(
+            null, "Special App Access locked by policy", "special_access_lock");
+        return true;
+      }
+    }
+
+    // Obtain active window root once for Settings header / App Info failsafe resolution.
+    AccessibilityNodeInfo rootForClick = getRootInActiveWindow();
+    String preemptToolbarLower = "";
+    if (rootForClick != null) {
+      try {
+        preemptToolbarLower = collectToolbarAndHeaderLower(rootForClick);
+        // Cold-open failsafe: if mActiveProtectedAppInfoPkg was not resolved yet during the
+        // first milliseconds of opening App Info, resolve it directly from the header right now.
+        if (TextUtils.isEmpty(mActiveProtectedAppInfoPkg)
+            && !isAppsListOrOverviewToolbarTitle(preemptToolbarLower)) {
+          DisplayMetrics dm = getResources().getDisplayMetrics();
+          Set<String> allTargets = new java.util.LinkedHashSet<>(
+              SelfControlManager.getExpandedProtectedCompanionPackages(this));
+          allTargets.add(getPackageName());
+          Map<String, Set<String>> hdrLabels = getCompanionLabelsCached(allTargets);
+          String hdrText = collectAppInfoHeaderTextLower(rootForClick, dm.heightPixels);
+          for (Map.Entry<String, Set<String>> entry : hdrLabels.entrySet()) {
+            for (String lbl : entry.getValue()) {
+              if (matchesProtectedAppLabel(hdrText, lbl)) {
+                mActiveProtectedAppInfoPkg = entry.getKey();
+                mActiveProtectedAppInfoLabel = lbl;
+                break;
+              }
+            }
+            if (!TextUtils.isEmpty(mActiveProtectedAppInfoPkg)) {
+              break;
+            }
+          }
+        }
+      } finally {
+        rootForClick.recycle();
+      }
+    }
+
+    // Failsafe behind micro-shields when inside a guarded app's App Info / Storage / Battery page.
+    if (!TextUtils.isEmpty(mActiveProtectedAppInfoPkg)) {
+      String activePkg = mActiveProtectedAppInfoPkg;
+      boolean isSelfActive = getPackageName().equals(activePkg);
+      boolean lockAppInfo =
+          isSelfActive
+              || SelfControlManager.hasGuardianAppOption(
+                  this, activePkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+      boolean lockUninstall =
+          isSelfActive
+              || SelfControlManager.hasGuardianAppOption(
+                  this, activePkg, SelfControlManager.GUARDIAN_OPT_UNINSTALL);
+      boolean lockPerms =
+          isSelfActive
+              || SelfControlManager.hasGuardianAppOption(
+                  this, activePkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS);
+      boolean osUserControlDisabled =
+          !isSelfActive
+              && SelfControlManager.isOsUserControlDisabledForPackage(this, activePkg);
+      boolean osUninstallBlocked =
+          !isSelfActive
+              && SelfControlManager.isOsUninstallBlockedForPackage(this, activePkg);
+      String controlCheckLabel =
+          !TextUtils.isEmpty(clickedPrimaryLabel) ? clickedPrimaryLabel : clicked;
+      if (shouldShieldAppPageControl(
+          controlCheckLabel,
+          isSelfActive,
+          lockAppInfo,
+          lockUninstall && !osUninstallBlocked,
+          lockPerms,
+          osUserControlDisabled)) {
+        if (isSelfActive) {
+          triggerHardenedSettingsLockout(
+              null, "Protected App control locked: " + controlCheckLabel, activePkg);
+        } else {
+          triggerGentleSubscreenBackLockout(
+              "Protected App control locked: " + controlCheckLabel, activePkg);
+        }
+        return true;
+      }
+    }
+
+    // Check active Settings header/screen to avoid blocking companion rows in Settings > Apps list.
+    boolean isA11yOrSpecialList =
+        preemptToolbarLower.contains("accessibility")
+            || preemptToolbarLower.contains("installed apps")
+            || preemptToolbarLower.contains("installed services")
+            || preemptToolbarLower.contains("downloaded")
+            || preemptToolbarLower.contains("special access")
+            || preemptToolbarLower.contains("usage")
+            || preemptToolbarLower.contains("appear on top")
+            || preemptToolbarLower.contains("display over other")
+            || preemptToolbarLower.contains("modify system settings")
+            || preemptToolbarLower.contains("change system settings")
+            || preemptToolbarLower.contains("notification access")
+            || preemptToolbarLower.contains("device admin")
+            || (mCurrentActivity != null
+                && (mCurrentActivity.contains("Accessibility")
+                    || mCurrentActivity.contains("UsageAccess")
+                    || mCurrentActivity.contains("DrawOverlay")));
 
     Set<String> targets = new java.util.LinkedHashSet<>(
         SelfControlManager.getExpandedProtectedCompanionPackages(this));
@@ -1612,28 +3211,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean isSelf = getPackageName().equals(compPkg);
       boolean locked =
           isSelf
-              || SelfControlManager.hasGuardianAppOption(
-                  this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG)
-              || SelfControlManager.hasGuardianAppOption(
-                  this, compPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO);
+              || (isA11yOrSpecialList
+                  && (SelfControlManager.hasGuardianAppOption(
+                          this, compPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG)
+                      || SelfControlManager.hasGuardianAppOption(
+                          this, compPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS)));
       if (!locked) {
         continue;
-      }
-      if (isSelf && !SelfControlManager.isLockAccessibilityInSettingsEnabled(this)) {
-        // Accessibility self-lock toggle governs only the a11y rows; App Info is always locked.
       }
       Set<String> labels = labelsMap.get(compPkg);
       if (labels == null) {
         continue;
       }
       for (String label : labels) {
-        // Exact-ish match on the tapped row to avoid ejecting on unrelated rows.
-        if (label.length() >= 3 && (clicked.equals(label) || clicked.startsWith(label + " "))) {
-          // Never intercept Settings search results.
-          if (mCurrentActivity != null && mCurrentActivity.contains("Search")) {
-            return false;
-          }
+        // Word-boundary match on the tapped row so leading status/icon text on Samsung One UI never misses
+        if (label.length() >= 3 && containsWholePhrase(clicked, label)) {
           Log.i(TAG, "Preemptive click ejection for protected row: " + label);
+          SelfControlManager.clearSafeSpecialPermissionPass();
           mLastInspectedProtectedCompanionPkg = compPkg;
           mLastInspectedProtectedCompanionMs = System.currentTimeMillis();
           triggerHardenedSettingsLockout(null, "Protected App locked: " + label, compPkg);
@@ -1641,50 +3235,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
     }
+
+    // Also preemptively block tapping a row that matches a user-configured Blocked Settings Section
+    CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
+    if (!secIdx.isEmpty) {
+      String matchedSection = secIdx.match(clicked);
+      if (matchedSection != null) {
+        triggerHardenedSettingsLockout(null, "Settings section locked", matchedSection);
+        return true;
+      }
+    }
     return false;
   }
 
-  private void triggerHardenedSettingsLockout(
-      AccessibilityNodeInfo root, String reasonToast, String matchedRule) {
-    // 1. If a "Stop / Turn off Accessibility?" dialog is open, programmatically click its Cancel button immediately
-    clickCancelButtonIfPresent(root);
+  /**
+   * Gentle lockout for guarded companion-app sub-screens (e.g. Appear on top, Battery, Permissions):
+   * pops back once to App Info without booting to Home or killing Settings.
+   */
+  private void triggerGentleSubscreenBackLockout(String reasonToast, String matchedRule) {
+    triggerGentleSubscreenBackLockout(reasonToast, matchedRule, /* isTrapPenalty= */ false);
+  }
 
-    // 2. Immediately bring Home launcher to front with 0ms lag
-    performGlobalAction(GLOBAL_ACTION_HOME);
-    try {
-      Intent homeIntent = new Intent(Intent.ACTION_MAIN);
-      homeIntent.addCategory(Intent.CATEGORY_HOME);
-      homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-      startActivity(homeIntent);
-    } catch (Exception e) {
-      Log.w(TAG, "Failed launching home intent", e);
-    }
+  private void triggerGentleSubscreenBackLockout(
+      String reasonToast, String matchedRule, boolean isTrapPenalty) {
+    showSettingsLockoutOverlay(
+        reasonToast, /* evacuateToHome= */ true, /* firstAttemptCooldownMs= */ 0L, isTrapPenalty);
+    performGlobalAction(GLOBAL_ACTION_BACK);
+    recordAndToastSettingsBlock(reasonToast, matchedRule);
+  }
 
-    // 3. Post background Settings reset and process termination to avoid Binder IPC deadlock during window transitions
-    try {
-      getLockoutHandler().postDelayed(() -> {
-        try {
-          Intent resetSettingsIntent = new Intent(android.provider.Settings.ACTION_SETTINGS);
-          resetSettingsIntent.addFlags(
-              Intent.FLAG_ACTIVITY_NEW_TASK
-                  | Intent.FLAG_ACTIVITY_CLEAR_TASK
-                  | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                  | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-          startActivity(resetSettingsIntent);
-        } catch (Exception ignored) {
-        }
-        try {
-          ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-          if (am != null) {
-            am.killBackgroundProcesses("com.android.settings");
-          }
-        } catch (Exception ignored) {
-        }
-      }, 250L);
-    } catch (Throwable t) {
-      Log.w(TAG, "Failed scheduling background settings purge", t);
-    }
-
+  private void recordAndToastSettingsBlock(String reasonToast, String matchedRule) {
     long now = System.currentTimeMillis();
     if (now - mLastBackActionMillis >= 800L) {
       mLastBackActionMillis = now;
@@ -1694,12 +3274,486 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
   }
 
+  private void triggerHardenedSettingsLockout(
+      AccessibilityNodeInfo root, String reasonToast, String matchedRule) {
+    triggerHardenedSettingsLockout(root, reasonToast, matchedRule, /* isTrapPenalty= */ false);
+  }
+
+  private void triggerHardenedSettingsLockout(
+      AccessibilityNodeInfo root, String reasonToast, String matchedRule, boolean isTrapPenalty) {
+    // 0. Immediately attach the full-screen touch-consuming TYPE_ACCESSIBILITY_OVERLAY shield (<1ms)
+    //    so rapid consecutive taps physically cannot reach any app row or toggle switch underneath!
+    showSettingsLockoutOverlay(
+        reasonToast, /* evacuateToHome= */ true, /* firstAttemptCooldownMs= */ 0L, isTrapPenalty);
+
+    // 1. If a "Stop / Turn off Accessibility?" dialog is open, programmatically click its Cancel button
+    if (root != null) {
+      clickCancelButtonIfPresent(root);
+    }
+
+    // 2. Send user to Home cleanly (avoiding BACK+HOME in the same tick which can drop HOME),
+    //    then follow up if Settings remains active underneath.
+    performGlobalAction(GLOBAL_ACTION_HOME);
+
+    // 3. Multi-stage follow-up while the overlay shield covers the screen to crush any late SubSettings
+    //    transition queued by RecyclerView clicks and purge the Settings task stack in the background.
+    try {
+      Handler h = getLockoutHandler();
+      h.postDelayed(() -> {
+        if (isSettingsPackage(mCurrentPackage) || isSettingsWindowActiveUnderneath()) {
+          performGlobalAction(GLOBAL_ACTION_BACK);
+          performGlobalAction(GLOBAL_ACTION_HOME);
+        }
+      }, 45L);
+      h.postDelayed(() -> {
+        if (isSettingsWindowActiveUnderneath()) {
+          performGlobalAction(GLOBAL_ACTION_BACK);
+          performGlobalAction(GLOBAL_ACTION_HOME);
+        }
+        try {
+          ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+          if (am != null) {
+            am.killBackgroundProcesses("com.android.settings");
+            am.killBackgroundProcesses("com.samsung.accessibility");
+          }
+        } catch (Exception ignored) {
+        }
+      }, 150L);
+    } catch (Throwable t) {
+      Log.w(TAG, "Failed scheduling background settings purge", t);
+    }
+
+    recordAndToastSettingsBlock(reasonToast, matchedRule);
+  }
+
+  private boolean isSettingsWindowActiveUnderneath() {
+    try {
+      AccessibilityNodeInfo root = getRootInActiveWindow();
+      if (root != null) {
+        try {
+          String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+          if (isSettingsPackage(pkg)) {
+            return true;
+          }
+        } finally {
+          try {
+            root.recycle();
+          } catch (Exception ignored) {
+          }
+        }
+      }
+      List<AccessibilityWindowInfo> windows = getWindows();
+      if (windows != null) {
+        for (int i = 0; i < windows.size(); i++) {
+          AccessibilityWindowInfo win = windows.get(i);
+          if (win == null) {
+            continue;
+          }
+          AccessibilityNodeInfo winRoot = win.getRoot();
+          if (winRoot != null) {
+            try {
+              String wPkg =
+                  winRoot.getPackageName() != null ? winRoot.getPackageName().toString() : "";
+              if (isSettingsPackage(wPkg)) {
+                return true;
+              }
+            } finally {
+              try {
+                winRoot.recycle();
+              } catch (Exception ignored) {
+              }
+            }
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    return false;
+  }
+
+  /**
+   * Computes mandatory Block Page wait duration in ms. Standard block pages escalate linearly
+   * (1x..6x base), while Orange Trap Box taps apply a stricter floor and steeper penalty (2x..12x base).
+   */
+  static long computeBlockPageLockoutDelayMs(
+      int baseDelaySeconds, int consecutiveAttempts, boolean isTrapPenalty) {
+    long baseMs = SelfControlManager.clampBlockPageBaseDelaySeconds(baseDelaySeconds) * 1000L;
+    int attempt = Math.max(1, consecutiveAttempts);
+    int mult = Math.min(6, attempt);
+    if (isTrapPenalty) {
+      long trapBaseMs = Math.max(baseMs * 2L, 5000L);
+      return Math.min(180_000L, trapBaseMs * mult);
+    }
+    return Math.min(120_000L, baseMs * mult);
+  }
+
+  private void updateLockoutCountdownUi(long remMs) {
+    if (remMs > 0L) {
+      int secs = (int) Math.max(1L, (remMs + 999L) / 1000L);
+      if (mOverlayCountdownView != null) {
+        mOverlayCountdownView.setText("Mandatory wait: " + secs + "s...");
+      }
+      if (mOverlayHomeBtn != null) {
+        mOverlayHomeBtn.setEnabled(false);
+        mOverlayHomeBtn.setAlpha(0.5f);
+        if (mLastLockoutWasTrapPenalty) {
+          mOverlayHomeBtn.setText("\uD83D\uDFE0 Trap Penalty (" + secs + "s)");
+        } else if (!mOverlayEvacuateToHome && mConsecutiveSettingsLockouts <= 1) {
+          mOverlayHomeBtn.setText("Returning to app (" + secs + "s)");
+        } else {
+          mOverlayHomeBtn.setText("\u23F3 Mandatory Wait (" + secs + "s)");
+        }
+      }
+      return;
+    }
+    if (mOverlayCountdownView != null) {
+      mOverlayCountdownView.setText("Wait complete — returning Home");
+    }
+    if (mOverlayHomeBtn != null) {
+      mOverlayHomeBtn.setEnabled(true);
+      mOverlayHomeBtn.setAlpha(1.0f);
+      mOverlayHomeBtn.setText("Return to Home");
+    }
+  }
+
+  private final Runnable mOverlayTickRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          if (!mIsLockoutOverlayShowing) {
+            return;
+          }
+          long now = System.currentTimeMillis();
+          long remMs = mOverlayUnlockAtMillis - now;
+
+          // Continuously ensure Settings (or a hard-locked package during active countdown) is evacuated
+          boolean settingsActive = isSettingsWindowActiveUnderneath();
+          boolean lockedPkgActive =
+              !settingsActive
+                  && remMs > 0
+                  && !TextUtils.isEmpty(mLockoutEvacuatePackage)
+                  && TextUtils.equals(mLockoutEvacuatePackage, mCurrentPackage);
+          if (mOverlayEvacuateToHome && (settingsActive || lockedPkgActive)) {
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            performGlobalAction(GLOBAL_ACTION_HOME);
+          }
+
+          if (remMs > 0) {
+            updateLockoutCountdownUi(remMs);
+            getLockoutHandler().postDelayed(this, 200L);
+          } else {
+            // Never lift the shield if Settings is still visible underneath (e.g. split screen or slow transition)
+            if (mOverlayEvacuateToHome && isSettingsWindowActiveUnderneath()) {
+              performGlobalAction(GLOBAL_ACTION_BACK);
+              performGlobalAction(GLOBAL_ACTION_HOME);
+              mOverlayUnlockAtMillis = now + 700L;
+              updateLockoutCountdownUi(700L);
+              getLockoutHandler().postDelayed(this, 200L);
+              return;
+            }
+            updateLockoutCountdownUi(0L);
+            mLastLockoutCompletedMillis = now;
+            dismissSettingsLockoutOverlayImmediate();
+          }
+        }
+      };
+
+  private void showSettingsLockoutOverlay(String reasonToast) {
+    showSettingsLockoutOverlay(
+        reasonToast,
+        /* evacuateToHome= */ true,
+        /* firstAttemptCooldownMs= */ 0L,
+        /* isTrapPenalty= */ false);
+  }
+
+  private void showSettingsLockoutOverlay(
+      String reasonToast, boolean evacuateToHome, long firstAttemptCooldownMs) {
+    showSettingsLockoutOverlay(
+        reasonToast, evacuateToHome, firstAttemptCooldownMs, /* isTrapPenalty= */ false);
+  }
+
+  private void showSettingsLockoutOverlay(
+      String reasonToast,
+      boolean evacuateToHome,
+      long firstAttemptCooldownMs,
+      boolean isTrapPenalty) {
+    if (!SelfControlManager.isLockoutOverlayEnabled(this)) {
+      return;
+    }
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      getLockoutHandler()
+          .post(
+              () ->
+                  showSettingsLockoutOverlay(
+                      reasonToast, evacuateToHome, firstAttemptCooldownMs, isTrapPenalty));
+      return;
+    }
+    try {
+      long now = System.currentTimeMillis();
+      boolean withinPostDismissEcho =
+          mLastLockoutCompletedMillis >= mLastLockoutTriggerMillis
+              && (now - mLastLockoutCompletedMillis < 450L);
+      boolean withinActiveEcho =
+          mLastLockoutCompletedMillis < mLastLockoutTriggerMillis
+              && (now - mLastLockoutTriggerMillis < SAME_LOCKOUT_ECHO_WINDOW_MS);
+      boolean isSameLockoutEcho =
+          mIsLockoutOverlayShowing || withinPostDismissEcho || withinActiveEcho;
+
+      int baseDelaySec = SelfControlManager.getBlockPageBaseDelaySeconds(this);
+      if (!isSameLockoutEcho) {
+        if (mLastLockoutCompletedMillis > 0L
+            && (now - mLastLockoutCompletedMillis < CONSECUTIVE_LOCKOUT_WINDOW_MS)) {
+          mConsecutiveSettingsLockouts = Math.min(mConsecutiveSettingsLockouts + 1, 6);
+        } else {
+          mConsecutiveSettingsLockouts = 1;
+        }
+        mLastLockoutWasTrapPenalty = isTrapPenalty;
+        long calculatedMs =
+            computeBlockPageLockoutDelayMs(
+                baseDelaySec, mConsecutiveSettingsLockouts, isTrapPenalty);
+        long effectiveCooldownMs = Math.max(calculatedMs, Math.max(1000L, firstAttemptCooldownMs));
+        if (mConsecutiveSettingsLockouts >= 2 || isTrapPenalty) {
+          mOverlayEvacuateToHome = true;
+          if (!evacuateToHome) {
+            performGlobalAction(GLOBAL_ACTION_HOME);
+          }
+        } else {
+          mOverlayEvacuateToHome = evacuateToHome;
+        }
+        mOverlayUnlockAtMillis = now + effectiveCooldownMs;
+      } else {
+        if (evacuateToHome) {
+          mOverlayEvacuateToHome = true;
+        }
+        if (isTrapPenalty && !mLastLockoutWasTrapPenalty) {
+          mLastLockoutWasTrapPenalty = true;
+          mOverlayEvacuateToHome = true;
+          long trapMs =
+              computeBlockPageLockoutDelayMs(
+                  baseDelaySec, Math.max(1, mConsecutiveSettingsLockouts), true);
+          mOverlayUnlockAtMillis = Math.max(mOverlayUnlockAtMillis, now + trapMs);
+        }
+      }
+      mLockoutOverlayTriggeredBySettings = isSettingsPackage(mCurrentPackage);
+      if (!mOverlayEvacuateToHome || mLockoutOverlayTriggeredBySettings) {
+        mLockoutEvacuatePackage = "";
+      }
+      mLastLockoutTriggerMillis = now;
+
+      if (mLockoutOverlayView == null) {
+        mLockoutOverlayView = buildSettingsLockoutOverlayView();
+      }
+
+      if (mOverlayReasonView != null) {
+        String cleanReason =
+            !TextUtils.isEmpty(reasonToast)
+                ? reasonToast
+                : "This screen is restricted by CoreDPC policy.";
+        mOverlayReasonView.setText(cleanReason);
+      }
+
+      if (mOverlayAttemptBadgeView != null) {
+        if (mLastLockoutWasTrapPenalty) {
+          mOverlayAttemptBadgeView.setVisibility(View.VISIBLE);
+          mOverlayAttemptBadgeView.setText(
+              "\uD83D\uDFE0 Trap Box Penalty — Attempt #"
+                  + mConsecutiveSettingsLockouts
+                  + " (Increasing mandatory wait)");
+        } else if (mConsecutiveSettingsLockouts >= 2) {
+          mOverlayAttemptBadgeView.setVisibility(View.VISIBLE);
+          mOverlayAttemptBadgeView.setText(
+              "Repeated attempt #"
+                  + mConsecutiveSettingsLockouts
+                  + " — Extended mandatory wait enforced");
+        } else {
+          mOverlayAttemptBadgeView.setVisibility(View.GONE);
+        }
+      }
+
+      updateLockoutCountdownUi(Math.max(1000L, mOverlayUnlockAtMillis - now));
+
+      if (!mIsLockoutOverlayShowing) {
+        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        if (wm != null) {
+          WindowManager.LayoutParams lp =
+              new WindowManager.LayoutParams(
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.MATCH_PARENT,
+                  WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
+                      | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                  PixelFormat.TRANSLUCENT);
+          lp.gravity = Gravity.CENTER;
+          wm.addView(mLockoutOverlayView, lp);
+          mIsLockoutOverlayShowing = true;
+        }
+      }
+
+      Handler h = getLockoutHandler();
+      h.removeCallbacks(mOverlayTickRunnable);
+      h.postDelayed(mOverlayTickRunnable, 200L);
+    } catch (Throwable t) {
+      Log.w(TAG, "Failed showing settings lockout overlay", t);
+      mLockoutOverlayView = null;
+      mIsLockoutOverlayShowing = false;
+    }
+  }
+
+  private void dismissSettingsLockoutOverlayImmediate() {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      getLockoutHandler().post(this::dismissSettingsLockoutOverlayImmediate);
+      return;
+    }
+    try {
+      getLockoutHandler().removeCallbacks(mOverlayTickRunnable);
+      if (mIsLockoutOverlayShowing && mLockoutOverlayView != null) {
+        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        if (wm != null) {
+          wm.removeViewImmediate(mLockoutOverlayView);
+        }
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      mIsLockoutOverlayShowing = false;
+      mLockoutOverlayTriggeredBySettings = false;
+      mLastLockoutWasTrapPenalty = false;
+      mLockoutEvacuatePackage = "";
+    }
+  }
+
+  private int dpToPx(int dp) {
+    return (int)
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics());
+  }
+
+  private View buildSettingsLockoutOverlayView() {
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setGravity(Gravity.CENTER);
+    root.setBackgroundColor(Color.parseColor("#F50B1120"));
+    int padOuter = dpToPx(24);
+    root.setPadding(padOuter, padOuter, padOuter, padOuter);
+    // Consume 100% of touch events so taps cannot pass through to Settings
+    root.setClickable(true);
+    root.setFocusable(false);
+    root.setOnTouchListener((v, event) -> true);
+
+    LinearLayout card = new LinearLayout(this);
+    card.setOrientation(LinearLayout.VERTICAL);
+    card.setGravity(Gravity.CENTER_HORIZONTAL);
+    int padCard = dpToPx(24);
+    card.setPadding(padCard, padCard, padCard, padCard);
+    GradientDrawable cardBg = new GradientDrawable();
+    cardBg.setColor(Color.parseColor("#1E293B"));
+    cardBg.setCornerRadius(dpToPx(20));
+    cardBg.setStroke(dpToPx(1), Color.parseColor("#334155"));
+    card.setBackground(cardBg);
+
+    TextView iconView = new TextView(this);
+    iconView.setText("\uD83D\uDEE1\uFE0F");
+    iconView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 40);
+    iconView.setGravity(Gravity.CENTER);
+    card.addView(iconView);
+
+    TextView titleView = new TextView(this);
+    titleView.setText("Protected by CoreDPC Policy");
+    titleView.setTextColor(Color.WHITE);
+    titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+    titleView.setTypeface(Typeface.DEFAULT_BOLD);
+    titleView.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams titleLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    titleLp.topMargin = dpToPx(12);
+    card.addView(titleView, titleLp);
+
+    mOverlayReasonView = new TextView(this);
+    mOverlayReasonView.setTextColor(Color.parseColor("#CBD5E1"));
+    mOverlayReasonView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    mOverlayReasonView.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams reasonLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    reasonLp.topMargin = dpToPx(8);
+    card.addView(mOverlayReasonView, reasonLp);
+
+    mOverlayAttemptBadgeView = new TextView(this);
+    mOverlayAttemptBadgeView.setTextColor(Color.parseColor("#FCA5A5"));
+    mOverlayAttemptBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+    mOverlayAttemptBadgeView.setTypeface(Typeface.DEFAULT_BOLD);
+    mOverlayAttemptBadgeView.setGravity(Gravity.CENTER);
+    GradientDrawable badgeBg = new GradientDrawable();
+    badgeBg.setColor(Color.parseColor("#450A0A"));
+    badgeBg.setCornerRadius(dpToPx(8));
+    badgeBg.setStroke(dpToPx(1), Color.parseColor("#7F1D1D"));
+    mOverlayAttemptBadgeView.setBackground(badgeBg);
+    int padH = dpToPx(12);
+    int padV = dpToPx(6);
+    mOverlayAttemptBadgeView.setPadding(padH, padV, padH, padV);
+    mOverlayAttemptBadgeView.setVisibility(View.GONE);
+    LinearLayout.LayoutParams badgeLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    badgeLp.topMargin = dpToPx(12);
+    card.addView(mOverlayAttemptBadgeView, badgeLp);
+
+    mOverlayCountdownView = new TextView(this);
+    mOverlayCountdownView.setTextColor(Color.parseColor("#38BDF8"));
+    mOverlayCountdownView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+    mOverlayCountdownView.setTypeface(Typeface.DEFAULT_BOLD);
+    mOverlayCountdownView.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams cdLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    cdLp.topMargin = dpToPx(16);
+    card.addView(mOverlayCountdownView, cdLp);
+
+    mOverlayHomeBtn = new Button(this);
+    mOverlayHomeBtn.setText("Return to Home");
+    mOverlayHomeBtn.setAllCaps(false);
+    mOverlayHomeBtn.setTextColor(Color.WHITE);
+    mOverlayHomeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+    GradientDrawable btnBg = new GradientDrawable();
+    btnBg.setColor(Color.parseColor("#2563EB"));
+    btnBg.setCornerRadius(dpToPx(12));
+    mOverlayHomeBtn.setBackground(btnBg);
+    mOverlayHomeBtn.setPadding(dpToPx(24), dpToPx(10), dpToPx(24), dpToPx(10));
+    mOverlayHomeBtn.setOnClickListener(
+        v -> {
+          long now = System.currentTimeMillis();
+          if (now < mOverlayUnlockAtMillis) {
+            return;
+          }
+          performGlobalAction(GLOBAL_ACTION_BACK);
+          performGlobalAction(GLOBAL_ACTION_HOME);
+          if (!isSettingsWindowActiveUnderneath()) {
+            mLastLockoutCompletedMillis = now;
+            dismissSettingsLockoutOverlayImmediate();
+          }
+        });
+    LinearLayout.LayoutParams btnLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    btnLp.topMargin = dpToPx(18);
+    card.addView(mOverlayHomeBtn, btnLp);
+
+    LinearLayout.LayoutParams cardLp =
+        new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    root.addView(card, cardLp);
+    return root;
+  }
+
   private void clickCancelButtonIfPresent(AccessibilityNodeInfo root) {
     if (root == null) {
       return;
     }
     try {
       // Standard Android AlertDialog negative ("Cancel" / "Keep on") button ID
+      boolean clicked = false;
       List<AccessibilityNodeInfo> cancelBtns =
           root.findAccessibilityNodeInfosByViewId("android:id/button2");
       if (cancelBtns != null) {
@@ -1707,12 +3761,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           if (btn != null) {
             if (btn.isClickable()) {
               btn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+              clicked = true;
             }
             btn.recycle();
           }
         }
       }
-      // Also look for button text "Cancel" or "Keep on" in case OEM altered button IDs
+      if (clicked) {
+        return;
+      }
+      // Fallback: look for button text "Cancel" or "Keep on" in case OEM altered button IDs
       List<AccessibilityNodeInfo> byText = root.findAccessibilityNodeInfosByText("Keep on");
       if (byText != null) {
         for (AccessibilityNodeInfo node : byText) {
@@ -1738,6 +3796,30 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     } catch (Exception e) {
       Log.w(TAG, "Error inspecting accessibility window hierarchy", e);
     }
+  }
+
+  private boolean isDeleteOrTrashConfirmationDialog(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    StringBuilder sb = new StringBuilder(128);
+    collectVisibleTextInTree(node, sb, 0);
+    String lower = sb.toString().toLowerCase(Locale.ROOT);
+    boolean hasDeleteWord =
+        lower.contains("delete")
+            || lower.contains("trash")
+            || lower.contains("remove")
+            || lower.contains("discard")
+            || lower.contains("حذف")
+            || lower.contains("إزالة")
+            || lower.contains("مهملات");
+    boolean hasConfirmButton =
+        lower.contains("cancel")
+            || lower.contains("confirm")
+            || lower.contains("ok")
+            || lower.contains("yes")
+            || lower.contains("discard");
+    return hasDeleteWord && hasConfirmButton && lower.length() < 350;
   }
 
   private boolean isGeminiUi(AccessibilityNodeInfo root, String pkg) {
@@ -1841,22 +3923,64 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return false;
   }
 
-  private SettingsScreenInfo collectSettingsScreenInfo(AccessibilityNodeInfo root, String pkg) {
+  static boolean isGenericSearchToolbarTitle(String toolbarTitleLower) {
+    if (toolbarTitleLower == null) {
+      return true;
+    }
+    String trimmed = toolbarTitleLower.trim();
+    return trimmed.isEmpty()
+        || "settings".equals(trimmed)
+        || "search".equals(trimmed)
+        || "search settings".equals(trimmed)
+        || "find".equals(trimmed)
+        || "find settings".equals(trimmed)
+        || "البحث".equals(trimmed);
+  }
+
+  /**
+   * Returns true only when the window represents an actual Settings Search screen rather than an
+   * OEM sub-screen / two-pane screen embedding a search bar or a stale search activity name.
+   */
+  static boolean isTrueSettingsSearchScreen(
+      boolean isSearchEnvPkgOrAct,
+      boolean hasSearchWidget,
+      boolean hasSwitch,
+      boolean hasInstalledA11yTitle,
+      String toolbarTitleLower) {
+    if (hasSwitch || hasInstalledA11yTitle || !isGenericSearchToolbarTitle(toolbarTitleLower)) {
+      return false;
+    }
+    return isSearchEnvPkgOrAct || hasSearchWidget;
+  }
+
+  private SettingsScreenInfo collectSettingsScreenInfo(
+      AccessibilityNodeInfo root, String pkg, boolean canMutateActivityState) {
     StringBuilder sb = new StringBuilder(512);
     boolean[] hasSwitch = new boolean[1];
-    boolean[] isSearch = new boolean[1];
+    boolean[] hasSearchWidget = new boolean[1];
     boolean[] hasInstalledA11yTitle = new boolean[1];
     String[] toolbarTitle = new String[1];
-    if (isSettingsSearchEnvironment(pkg, mCurrentActivity)) {
-      isSearch[0] = true;
+    collectSettingsTree(
+        root, sb, hasSwitch, hasSearchWidget, hasInstalledA11yTitle, toolbarTitle, false, 0);
+    String titleLower =
+        toolbarTitle[0] != null ? toolbarTitle[0].toLowerCase(Locale.ROOT).trim() : "";
+    boolean isEnvSearch = isSettingsSearchEnvironment(pkg, mCurrentActivity);
+    boolean trueSearch =
+        isTrueSettingsSearchScreen(
+            isEnvSearch, hasSearchWidget[0], hasSwitch[0], hasInstalledA11yTitle[0], titleLower);
+    if (canMutateActivityState
+        && !trueSearch
+        && isEnvSearch
+        && (pkg == null || !pkg.contains("settings.intelligence"))) {
+      // Clear stale Settings search activity left over after fragment navigation.
+      mCurrentActivity = "";
     }
-    collectSettingsTree(root, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, false, 0);
     return new SettingsScreenInfo(
         sb.toString().toLowerCase(Locale.ROOT),
         hasSwitch[0],
-        isSearch[0],
+        trueSearch,
         hasInstalledA11yTitle[0],
-        toolbarTitle[0] != null ? toolbarTitle[0].toLowerCase(Locale.ROOT) : "");
+        titleLower);
   }
 
   private void collectSettingsTree(
@@ -1884,44 +4008,70 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     CharSequence vid = node.getViewIdResourceName();
     String vidStr = vid != null ? vid.toString().toLowerCase(Locale.ROOT) : "";
 
+    Rect nodeBounds = new Rect();
+    node.getBoundsInScreen(nodeBounds);
+    boolean inTopHeaderRegion = nodeBounds.top >= 0 && nodeBounds.top < 550;
+
     boolean isToolbar = inToolbar
-        || vidStr.contains("action_bar")
-        || vidStr.contains("toolbar")
-        || vidStr.contains("app_bar")
-        || vidStr.contains("collapsing")
-        || clsStr.contains("Toolbar")
-        || clsStr.contains("ActionBar");
+        || (inTopHeaderRegion
+            && !isScrollableListContainer(node)
+            && !vidStr.contains("recycler")
+            && !vidStr.contains("list")
+            && (vidStr.contains("action_bar")
+                || vidStr.contains("toolbar")
+                || vidStr.contains("app_bar")
+                || vidStr.contains("collapsing")
+                || vidStr.contains("sub_action_bar")
+                || clsStr.contains("Toolbar")
+                || clsStr.contains("ActionBar")
+                || clsStr.contains("AppBarLayout")));
 
-    if (toolbarTitle[0] == null && isToolbar) {
-      if (clsStr.endsWith("TextView") && !TextUtils.isEmpty(text)) {
-        String t = text.toString().trim();
-        if (!t.isEmpty()) {
-          toolbarTitle[0] = t;
-          String tLower = t.toLowerCase(Locale.ROOT);
-          if (tLower.equals("installed apps")
-              || tLower.equals("downloaded apps")
-              || tLower.equals("installed services")
-              || tLower.equals("downloaded services")) {
-            hasInstalledA11yTitle[0] = true;
+    if (isToolbar) {
+      String t = text != null ? text.toString().toLowerCase(Locale.ROOT).trim() : "";
+      String d = desc != null ? desc.toString().toLowerCase(Locale.ROOT).trim() : "";
+      boolean isInstalledTitleNode =
+          inTopHeaderRegion
+              && (t.equals("installed apps")
+                  || t.equals("downloaded apps")
+                  || t.equals("installed services")
+                  || t.equals("downloaded services")
+                  || t.equals("more downloaded services")
+                  || t.equals("التطبيقات المثبتة")
+                  || t.equals("الخدمات التي تم تنزيلها")
+                  || t.equals("applications installées")
+                  || t.equals("installierte apps")
+                  || t.equals("aplicaciones instaladas")
+                  || t.equals("yüklü uygulamalar")
+                  || t.equals("설치된 앱")
+                  || d.equals("installed apps")
+                  || d.equals("downloaded apps")
+                  || d.equals("installed services")
+                  || d.equals("التطبيقات المثبتة")
+                  || d.startsWith("installed apps,")
+                  || d.startsWith("installed apps "));
+      if (isInstalledTitleNode) {
+        hasInstalledA11yTitle[0] = true;
+        toolbarTitle[0] = !t.isEmpty() ? t : "installed apps";
+      } else if ((t.equals("accessibility") || d.equals("accessibility"))
+          && !hasInstalledA11yTitle[0]) {
+        toolbarTitle[0] = "accessibility";
+      } else if (!hasInstalledA11yTitle[0] && !"accessibility".equals(toolbarTitle[0])) {
+        if (toolbarTitle[0] == null
+            && inTopHeaderRegion
+            && (clsStr.endsWith("TextView")
+                || clsStr.contains("CollapsingToolbar")
+                || vidStr.contains("collapsing")
+                || vidStr.contains("action_bar")
+                || vidStr.contains("toolbar"))) {
+          String cand = !t.isEmpty() ? t : d;
+          if (!cand.isEmpty()
+              && !cand.equals("navigate up")
+              && !cand.equals("back")
+              && !cand.equals("search")
+              && !cand.equals("search settings")
+              && !cand.equals("more options")) {
+            toolbarTitle[0] = cand;
           }
-        }
-      }
-    }
-
-    if (!hasInstalledA11yTitle[0]) {
-      if (vidStr.contains("action_bar")
-          || vidStr.contains("title")
-          || vidStr.contains("toolbar")
-          || vidStr.contains("collapsing")) {
-        String t = text != null ? text.toString().toLowerCase(Locale.ROOT).trim() : "";
-        String d = desc != null ? desc.toString().toLowerCase(Locale.ROOT).trim() : "";
-        if (t.equals("installed apps")
-            || t.equals("downloaded apps")
-            || t.equals("installed services")
-            || t.equals("downloaded services")
-            || d.equals("installed apps")
-            || d.equals("downloaded apps")) {
-          hasInstalledA11yTitle[0] = true;
         }
       }
     }
@@ -1959,20 +4109,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
     }
+    boolean isList = isScrollableListContainer(node);
+    boolean nextInToolbar = isToolbar && !isList;
     int count = node.getChildCount();
     for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, isToolbar, depth + 1);
-        child.recycle();
+        try {
+          collectSettingsTree(child, sb, hasSwitch, isSearch, hasInstalledA11yTitle, toolbarTitle, nextInToolbar, depth + 1);
+        } finally {
+          child.recycle();
+        }
       }
     }
   }
 
   private void collectVisibleTextInTree(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
-    if (node == null || depth > 25) {
+    collectVisibleTextInTree(node, sb, depth, new int[] {0}, 25, 600);
+  }
+
+  private void collectVisibleTextInTree(
+      AccessibilityNodeInfo node,
+      StringBuilder sb,
+      int depth,
+      int[] visited,
+      int maxDepth,
+      int maxVisited) {
+    if (node == null || depth > maxDepth || visited[0] >= maxVisited) {
       return;
     }
+    visited[0]++;
     CharSequence text = node.getText();
     if (!TextUtils.isEmpty(text)) {
       sb.append(text).append(' ');
@@ -1983,9 +4149,1304 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     int count = node.getChildCount();
     for (int i = 0; i < count; i++) {
+      if (visited[0] >= maxVisited) {
+        break;
+      }
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        collectVisibleTextInTree(child, sb, depth + 1);
+        collectVisibleTextInTree(child, sb, depth + 1, visited, maxDepth, maxVisited);
+        child.recycle();
+      }
+    }
+  }
+
+  private void runTrailingActiveWindowScan(boolean settingsOnly) {
+    try {
+      AccessibilityNodeInfo root = getRootInActiveWindow();
+      if (root == null) {
+        return;
+      }
+      try {
+        String pkg =
+            root.getPackageName() != null
+                ? root.getPackageName().toString()
+                : mCurrentPackage;
+        if (TextUtils.isEmpty(pkg) || getPackageName().equals(pkg)) {
+          return;
+        }
+        if (!TextUtils.equals(mCurrentPackage, pkg)) {
+          transitionForegroundPackage(pkg, "", false);
+        }
+        if (isSettingsPackage(pkg) || "android".equals(pkg)) {
+          inspectWindowRoot(root, pkg, true);
+        } else if (!settingsOnly) {
+          int tier =
+              SelfControlManager.getEffectiveAppTier(SelfControlAccessibilityService.this, pkg);
+          if (tier == SelfControlManager.APP_TIER_FULL_SCAN
+              || isBrowserPackage(pkg)
+              || !getActiveCustomRulesForPackage(pkg).isEmpty()) {
+            inspectWindowRoot(root, pkg, true);
+          }
+        }
+      } finally {
+        try {
+          root.recycle();
+        } catch (Exception ignored) {
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private final Runnable mTrailingSettingsScanRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          runTrailingActiveWindowScan(true);
+        }
+      };
+
+  private final Runnable mTrailingSettingsBurstScanRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          mHasPendingSettingsBurstScan = false;
+          runTrailingActiveWindowScan(false);
+        }
+      };
+
+  private void scheduleTrailingSettingsScan() {
+    Handler h = getLockoutHandler();
+    // Non-starving fast burst tick: never push back the 20ms verification check during transitions.
+    if (!mHasPendingSettingsBurstScan) {
+      mHasPendingSettingsBurstScan = true;
+      h.postDelayed(mTrailingSettingsBurstScanRunnable, 20L);
+    }
+    h.removeCallbacks(mTrailingSettingsScanRunnable);
+    h.postDelayed(mTrailingSettingsScanRunnable, 110L);
+    h.postDelayed(mTrailingSettingsScanRunnable, 280L);
+  }
+
+  private final Runnable mTrailingContentScanRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          runTrailingActiveWindowScan(false);
+        }
+      };
+
+  private final Runnable mTrailingShieldSyncRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          mHasPendingTrailingShieldSync = false;
+          long lastScrollMs =
+              isSettingsPackage(mCurrentPackage)
+                  ? mLastSettingsScrollMillis
+                  : mLastNonSettingsScrollMillis;
+          boolean fullSync =
+              shouldRunFullSyncOnContentUpdate(
+                  System.currentTimeMillis(), lastScrollMs, ACTIVE_SCROLL_SHIELD_WINDOW_MS);
+          syncActiveShieldsImmediate(!fullSync);
+        }
+      };
+
+  private final Runnable mLoadingBurstScanRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          mHasPendingLoadingBurstScan = false;
+          mTrailingContentScanRunnable.run();
+        }
+      };
+
+  private final Runnable mScrollSettleShieldSyncRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          syncActiveShieldsImmediate();
+        }
+      };
+
+  private void syncActiveShieldsImmediate() {
+    syncActiveShieldsImmediate(true);
+  }
+
+  private void syncActiveShieldsImmediate(boolean lightweightScrollSync) {
+    try {
+      AccessibilityNodeInfo root = getRootInActiveWindow();
+      if (root == null) {
+        return;
+      }
+      try {
+        String pkg =
+            root.getPackageName() != null ? root.getPackageName().toString() : mCurrentPackage;
+        if (!TextUtils.isEmpty(pkg) && !getPackageName().equals(pkg)) {
+          mCurrentPackage = pkg;
+          if (hasActiveShieldRulesForPackage(pkg)) {
+            evaluateCustomElementRulesOnWindow(root, pkg, lightweightScrollSync);
+          }
+        }
+      } finally {
+        try {
+          root.recycle();
+        } catch (Exception ignored) {
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  static boolean isAppsListOrOverviewToolbarTitle(String toolbarTitleLower) {
+    if (toolbarTitleLower == null || toolbarTitleLower.isEmpty()) {
+      return false;
+    }
+    String t = toolbarTitleLower.trim().toLowerCase(Locale.ROOT);
+    return t.equals("settings")
+        || t.equals("accessibility")
+        || t.equals("apps")
+        || t.equals("all apps")
+        || t.equals("your apps")
+        || t.equals("manage apps")
+        || t.equals("app management")
+        || t.equals("installed apps")
+        || t.equals("default apps")
+        || t.equals("choose default apps")
+        || t.equals("special access")
+        || t.equals("special app access")
+        || t.equals("permissions")
+        || t.equals("permission manager")
+        || t.equals("notifications")
+        || t.equals("battery")
+        || t.equals("storage")
+        || t.equals("search");
+  }
+
+  static boolean isEffectiveAppOverviewScreen(
+      String toolbarTitleLower,
+      String visibleScreenLower,
+      boolean baseIsAppsListOverview) {
+    if (!baseIsAppsListOverview) {
+      return false;
+    }
+    String t = toolbarTitleLower != null ? toolbarTitleLower.trim().toLowerCase(Locale.ROOT) : "";
+    if ("storage".equals(t)
+        || "storage & cache".equals(t)
+        || "storage usage".equals(t)
+        || "battery".equals(t)
+        || "battery usage".equals(t)
+        || "app battery usage".equals(t)) {
+      return false;
+    }
+    String v = visibleScreenLower != null ? visibleScreenLower : "";
+    if (v.contains("force stop")
+        || v.contains("clear cache")
+        || v.contains("clear data")
+        || v.contains("clear storage")
+        || v.contains("open by default")) {
+      return false;
+    }
+    return true;
+  }
+
+  static boolean isAppBatterySubscreenContent(
+      String visibleScreenLower, boolean isOverviewScreen, boolean isAppInfoScreen) {
+    if (isOverviewScreen || visibleScreenLower == null) {
+      return false;
+    }
+    if (!visibleScreenLower.contains("battery") && !visibleScreenLower.contains("power")) {
+      return false;
+    }
+    boolean hasBatteryModes =
+        (visibleScreenLower.contains("unrestricted")
+                && (visibleScreenLower.contains("optimized")
+                    || visibleScreenLower.contains("optimised")))
+            || (visibleScreenLower.contains("restricted")
+                && (visibleScreenLower.contains("optimized")
+                    || visibleScreenLower.contains("optimised")))
+            || visibleScreenLower.contains("optimize battery")
+            || visibleScreenLower.contains("optimise battery")
+            || visibleScreenLower.contains("allow background")
+            || visibleScreenLower.contains("allow auto launch")
+            || visibleScreenLower.contains("no restrictions")
+            || visibleScreenLower.contains("restrict background")
+            || visibleScreenLower.contains("background usage")
+            || visibleScreenLower.contains("put app to sleep")
+            || visibleScreenLower.contains("auto-launch")
+            || visibleScreenLower.contains("autostart");
+    if (!hasBatteryModes) {
+      return false;
+    }
+    // Samsung One UI pins "Force stop" & "Uninstall" at the bottom of Battery subscreen too,
+    // which triggers isAppInfoScreen=true. Only suppress when main App Info sections appear.
+    if (isAppInfoScreen
+        && (visibleScreenLower.contains("permissions") || visibleScreenLower.contains("mobile data"))) {
+      return false;
+    }
+    return true;
+  }
+
+  static boolean isAppInfoActivityName(String activityName) {
+    if (activityName == null || activityName.isEmpty()) {
+      return false;
+    }
+    return activityName.contains("InstalledAppDetails")
+        || activityName.contains("AppInfoDashboard")
+        || activityName.contains("InstalledAppDetailsTop")
+        || activityName.contains("SecAppInfo")
+        || activityName.contains("AppInfoActivity")
+        || activityName.contains("ApplicationsDetailsActivity");
+  }
+
+  static boolean isAppInfoScreenContent(
+      String activityName,
+      String toolbarTitleLower,
+      String visibleScreenLower,
+      boolean isOverviewScreen) {
+    if (isOverviewScreen) {
+      return false;
+    }
+    if (isAppInfoActivityName(activityName)) {
+      return true;
+    }
+    String t = toolbarTitleLower != null ? toolbarTitleLower.trim().toLowerCase(Locale.ROOT) : "";
+    String v = visibleScreenLower != null ? visibleScreenLower : "";
+    if (v.contains("force stop")
+        || v.contains("open by default")
+        || v.contains("app details in store")) {
+      return true;
+    }
+    boolean hasAppInfoHdr =
+        t.equals("app info")
+            || t.equals("app details")
+            || v.contains("app info")
+            || v.contains("app details");
+    boolean hasAppInfoSection =
+        v.contains("uninstall")
+            || v.contains("disable")
+            || v.contains("permissions")
+            || v.contains("storage")
+            || v.contains("battery")
+            || v.contains("notifications");
+    if (hasAppInfoHdr && hasAppInfoSection) {
+      return true;
+    }
+    return v.contains("permissions")
+        && v.contains("notifications")
+        && v.contains("storage")
+        && v.contains("battery");
+  }
+
+  /**
+   * Returns true only when an explicit overview/hub toolbar title indicates the user returned to
+   * Settings home, Apps list, Accessibility overview, Special access, or Search. App Info
+   * sub-screens (e.g. Mobile data, Notifications, Permissions) and empty collapsing toolbars do NOT
+   * clear the active target package.
+   */
+  static boolean shouldClearProtectedAppInfoForToolbarTitle(String toolbarTitleLower) {
+    if (toolbarTitleLower == null) {
+      return false;
+    }
+    String t = toolbarTitleLower.trim().toLowerCase(Locale.ROOT);
+    if (t.isEmpty()
+        || "notifications".equals(t)
+        || "permissions".equals(t)
+        || "battery".equals(t)
+        || "storage".equals(t)) {
+      return false;
+    }
+    return isAppsListOrOverviewToolbarTitle(t)
+        || "search settings".equals(t)
+        || "installed services".equals(t)
+        || "downloaded services".equals(t)
+        || "downloaded apps".equals(t);
+  }
+
+  static boolean isAppStorageSubscreenContent(
+      String toolbarTitleLower, String visibleScreenLower, boolean isOverviewScreen) {
+    if (isOverviewScreen) {
+      return false;
+    }
+    String t = toolbarTitleLower != null ? toolbarTitleLower.trim().toLowerCase(Locale.ROOT) : "";
+    String v = visibleScreenLower != null ? visibleScreenLower : "";
+    boolean hasStorageActions =
+        v.contains("clear data") || v.contains("clear storage") || v.contains("clear cache");
+    boolean hasStorageContext =
+        t.equals("storage")
+            || t.equals("storage & cache")
+            || t.equals("storage usage")
+            || v.contains("user data")
+            || v.contains("total")
+            || v.contains("cache");
+    return hasStorageActions && hasStorageContext;
+  }
+
+  static boolean isClearDataConfirmationDialog(String visibleScreenLower) {
+    if (visibleScreenLower == null || visibleScreenLower.isEmpty()) {
+      return false;
+    }
+    return (visibleScreenLower.contains("delete app data")
+            || visibleScreenLower.contains("clear all data")
+            || visibleScreenLower.contains("all of this app's data"))
+        && (visibleScreenLower.contains("delete")
+            || visibleScreenLower.contains("ok")
+            || visibleScreenLower.contains("clear"));
+  }
+
+  static boolean shouldShieldAppPageControl(
+      String primaryLower,
+      boolean isSelf,
+      boolean lockAppInfo,
+      boolean lockUninstall,
+      boolean lockPerms) {
+    return shouldShieldAppPageControl(
+        primaryLower, isSelf, lockAppInfo, lockUninstall, lockPerms, false);
+  }
+
+  static boolean shouldShieldAppPageControl(
+      String primaryLower,
+      boolean isSelf,
+      boolean lockAppInfo,
+      boolean lockUninstall,
+      boolean lockPerms,
+      boolean skipOsUserControlledButtons) {
+    if (primaryLower == null) {
+      return false;
+    }
+    String p = primaryLower.replace('\n', ' ').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    if (p.isEmpty()) {
+      return false;
+    }
+    if ((isSelf || lockUninstall) && p.contains("uninstall")) {
+      return true;
+    }
+    if (isSelf || lockAppInfo) {
+      if (!skipOsUserControlledButtons
+          && (p.contains("force stop")
+              || p.equals("disable")
+              || p.startsWith("disable ")
+              || p.contains("deactivate")
+              || p.equals("turn off")
+              || p.startsWith("turn off "))) {
+        return true;
+      }
+      if (p.equals("storage")
+          || p.startsWith("storage ")
+          || p.contains("storage usage")
+          || p.contains("storage & cache")
+          || p.contains("battery")
+          || p.contains("autostart")
+          || p.contains("auto-start")
+          || p.contains("auto launch")
+          || p.contains("clear data")
+          || p.contains("clear storage")
+          || p.contains("clear user data")
+          || p.contains("clear cache")
+          || p.contains("manage space")
+          || p.contains("manage storage")
+          || p.contains("unrestricted")
+          || p.equals("no restrictions")
+          || p.equals("optimized")
+          || p.equals("optimised")
+          || p.equals("restricted")
+          || p.contains("restrict background")
+          || p.contains("allow background")
+          || p.contains("allow auto launch")) {
+        return true;
+      }
+    }
+    if (isSelf || lockPerms) {
+      if (p.contains("pause app activity")
+          || p.contains("remove permissions")
+          || p.contains("put app to sleep")
+          || p.contains("manage permissions if unused")
+          || p.contains("appear on top")
+          || p.contains("display over other apps")
+          || p.contains("change system settings")
+          || p.contains("modify system settings")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static int computeScrollStepPx(int scrollDeltaY, int scrollDeltaX, int scrollY, int prevScrollY) {
+    int absY = Math.abs(scrollDeltaY);
+    int absX = Math.abs(scrollDeltaX);
+    if (absY > 0 || absX > 0) {
+      return Math.max(absY, absX);
+    }
+    if (prevScrollY >= 0 && scrollY >= 0) {
+      return Math.abs(scrollY - prevScrollY);
+    }
+    return -1;
+  }
+
+  static int computeDynamicScrollLeadDp(
+      int baseLeadDp, int stepPx, int fastThresholdPx, int maxLeadDp) {
+    if (stepPx <= 0 || fastThresholdPx <= 0) {
+      return baseLeadDp;
+    }
+    if (stepPx < fastThresholdPx) {
+      return baseLeadDp;
+    }
+    int extraDp = (stepPx - fastThresholdPx) / 4;
+    return Math.min(maxLeadDp, baseLeadDp + Math.max(0, extraDp));
+  }
+
+  static int detectScrollElementDirection(
+      int scrollDeltaY, int scrollY, int prevScrollY, int nodeCenterY, int prevNodeCenterY) {
+    if (scrollDeltaY > 0) {
+      return -1;
+    }
+    if (scrollDeltaY < 0) {
+      return 1;
+    }
+    if (prevScrollY >= 0 && scrollY >= 0 && scrollY != prevScrollY) {
+      return scrollY > prevScrollY ? -1 : 1;
+    }
+    if (prevNodeCenterY >= 0 && nodeCenterY >= 0 && Math.abs(nodeCenterY - prevNodeCenterY) >= 4) {
+      return nodeCenterY < prevNodeCenterY ? -1 : 1;
+    }
+    return 0;
+  }
+
+  static boolean shouldRunFullSyncOnContentUpdate(
+      long nowMs, long lastNonSettingsScrollMs, long activeScrollWindowMs) {
+    return lastNonSettingsScrollMs <= 0L
+        || nowMs < lastNonSettingsScrollMs
+        || (nowMs - lastNonSettingsScrollMs) >= activeScrollWindowMs;
+  }
+
+  static long computeShieldSyncMinIntervalMs(boolean fullSyncOnLoad, boolean hasCachedNodes) {
+    if (fullSyncOnLoad) {
+      return 28L;
+    }
+    return hasCachedNodes ? 28L : 140L;
+  }
+
+  static long computeShieldSyncDelayMs(boolean fullSyncOnLoad, boolean hasCachedNodes) {
+    if (fullSyncOnLoad) {
+      return 30L;
+    }
+    return hasCachedNodes ? 30L : 150L;
+  }
+
+  private void syncActiveShieldsAtFrameRate(String eventPkg, long nowMs) {
+    boolean hasCachedNodes = !mCachedShieldNodes.isEmpty();
+    long lastScrollMs =
+        isSettingsPackage(eventPkg) ? mLastSettingsScrollMillis : mLastNonSettingsScrollMillis;
+    boolean fullSyncOnLoad =
+        shouldRunFullSyncOnContentUpdate(nowMs, lastScrollMs, ACTIVE_SCROLL_SHIELD_WINDOW_MS);
+    long minInterval = computeShieldSyncMinIntervalMs(fullSyncOnLoad, hasCachedNodes);
+    long delayMs = computeShieldSyncDelayMs(fullSyncOnLoad, hasCachedNodes);
+    if (nowMs - mLastShieldSyncMillis >= minInterval) {
+      mLastShieldSyncMillis = nowMs;
+      syncActiveShieldsImmediate(!fullSyncOnLoad);
+    } else if (!mHasPendingTrailingShieldSync) {
+      mHasPendingTrailingShieldSync = true;
+      getLockoutHandler().postDelayed(mTrailingShieldSyncRunnable, delayMs);
+    }
+  }
+
+  private void scheduleScrollShieldSettleSyncs(String pkg) {
+    Handler h = getLockoutHandler();
+    h.removeCallbacks(mScrollSettleShieldSyncRunnable);
+    if (!hasActiveShieldRulesForPackage(pkg)) {
+      return;
+    }
+    h.postDelayed(mScrollSettleShieldSyncRunnable, 60L);
+    h.postDelayed(mScrollSettleShieldSyncRunnable, 160L);
+    h.postDelayed(mScrollSettleShieldSyncRunnable, 415L);
+  }
+
+  private final Runnable mContentBurstScanRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          mHasPendingContentBurstScan = false;
+          mTrailingContentScanRunnable.run();
+        }
+      };
+
+  private void scheduleTrailingContentScan(String pkg) {
+    Handler h = getLockoutHandler();
+    if (!mHasPendingLoadingBurstScan && hasActiveShieldRulesForPackage(pkg)) {
+      mHasPendingLoadingBurstScan = true;
+      h.postDelayed(mLoadingBurstScanRunnable, 45L);
+    }
+    if (!mHasPendingContentBurstScan) {
+      mHasPendingContentBurstScan = true;
+      h.postDelayed(mContentBurstScanRunnable, 90L);
+    }
+    h.removeCallbacks(mTrailingContentScanRunnable);
+    h.postDelayed(mTrailingContentScanRunnable, 180L);
+    h.postDelayed(mTrailingContentScanRunnable, 420L);
+  }
+
+  private boolean isInputMethodWindowVisible() {
+    try {
+      List<AccessibilityWindowInfo> windows = getWindows();
+      if (windows != null) {
+        for (int i = 0; i < windows.size(); i++) {
+          AccessibilityWindowInfo win = windows.get(i);
+          if (win != null && win.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+            return true;
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return false;
+  }
+
+  /**
+   * Returns {@code true} when the user is actively viewing an exclusive "Recent searches" /
+   * "Search history" deletion screen (e.g. tapping 'X' to clear search history).
+   * Note: Actively focused search input boxes are already exempt individually from passive
+   * keyword scans by findCompiledMatchInTreeInternal so typing never causes screen ejections.
+   */
+  private boolean isActivelyInSearchEntryOrRecentSearches(AccessibilityNodeInfo root) {
+    if (root == null) {
+      return false;
+    }
+    boolean[] flags = new boolean[4]; // [0]=unused, [1]=unused, [2]=isSearchBox, [3]=recentHdr
+    int[] budget = new int[] {700};
+    scanSearchEntryState(root, 0, false, flags, budget);
+    return flags[2] && flags[3];
+  }
+
+  private void scanSearchEntryState(
+      AccessibilityNodeInfo node,
+      int depth,
+      boolean inWebView,
+      boolean[] flags,
+      int[] budget) {
+    if (node == null || depth > 48 || budget[0] <= 0 || (flags[2] && flags[3])) {
+      return;
+    }
+    budget[0]--;
+
+    boolean currentInWebView = inWebView;
+    String chromeRole = null;
+    Bundle extras = node.getExtras();
+    if (extras != null) {
+      CharSequence roleCs = extras.getCharSequence("AccessibilityNodeInfo.chromeRole");
+      if (roleCs != null) {
+        chromeRole = roleCs.toString().toLowerCase(Locale.ROOT);
+        currentInWebView = true;
+      }
+    }
+    if (!currentInWebView) {
+      CharSequence cls = node.getClassName();
+      if (cls != null) {
+        String cStr = cls.toString();
+        if (cStr.contains("WebView")
+            || cStr.contains("ContentView")
+            || cStr.contains("GeckoView")) {
+          currentInWebView = true;
+        }
+      }
+    }
+
+    if (!flags[2]) {
+      boolean isSearchBox =
+          (chromeRole != null && (chromeRole.equals("searchbox") || chromeRole.contains("search")))
+              || isSearchIdentifierOrHint(node);
+      if (isSearchBox) {
+        flags[2] = true;
+      }
+    }
+
+    if (!flags[3]) {
+      CharSequence t = node.getText();
+      CharSequence d = node.getContentDescription();
+      String s =
+          (!TextUtils.isEmpty(t) ? t.toString() : (!TextUtils.isEmpty(d) ? d.toString() : ""))
+              .trim()
+              .toLowerCase(Locale.ROOT);
+      if (!s.isEmpty() && s.length() <= 40) {
+        if (s.equals("recent searches")
+            || s.equals("search history")
+            || s.equals("clear recent searches")
+            || s.equals("clear search history")
+            || s.startsWith("recent searches")
+            || s.startsWith("search history")
+            || s.equals("عمليات البحث الأخيرة")
+            || s.equals("سجل البحث")) {
+          flags[3] = true;
+        }
+      }
+    }
+
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      if (budget[0] <= 0 || (flags[2] && flags[3])) {
+        break;
+      }
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        scanSearchEntryState(child, depth + 1, currentInWebView, flags, budget);
+        child.recycle();
+      }
+    }
+  }
+
+  private static boolean isSearchIdentifierOrHint(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lower = id.toLowerCase(Locale.ROOT);
+      if (lower.contains("search") || lower.contains("query") || lower.contains("find")) {
+        return true;
+      }
+    }
+    CharSequence hint = node.getHintText();
+    if (hint != null) {
+      String hStr = hint.toString().toLowerCase(Locale.ROOT);
+      if (hStr.contains("search") || hStr.contains("بحث")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isNodeScannable(AccessibilityNodeInfo node, boolean inWebView) {
+    if (node == null) {
+      return false;
+    }
+    if (inWebView || node.isVisibleToUser()) {
+      return true;
+    }
+    Rect bounds = new Rect();
+    node.getBoundsInScreen(bounds);
+    // If explicit screen bounds exist, ensure they are not scrolled completely off-screen
+    if (bounds.width() > 0 && bounds.height() > 0) {
+      return bounds.bottom > 0 && bounds.right > 0 && bounds.top < 3500 && bounds.left < 2500;
+    }
+    // Fallback for custom virtual view hierarchies (Litho ComponentHost in Facebook/Instagram, React Native, Compose):
+    // If sub-node bounds are [0,0][0,0], allow scanning if the node carries text or content description.
+    return !TextUtils.isEmpty(node.getText()) || !TextUtils.isEmpty(node.getContentDescription());
+  }
+
+  private boolean isSearchResultsWindow(AccessibilityNodeInfo root, String pkg) {
+    if (root == null) {
+      return false;
+    }
+    if (isBrowserPackage(pkg) && hasUnfocusedSearchResultsUrlBar(root, pkg)) {
+      return true;
+    }
+    int[] budget = new int[] {320};
+    return scanSearchResultsIndicators(root, 0, budget);
+  }
+
+  static boolean isSearchResultsUrlText(String urlTextLower) {
+    if (urlTextLower == null || urlTextLower.isEmpty()) {
+      return false;
+    }
+    return urlTextLower.contains("/search")
+        || urlTextLower.contains("search?")
+        || urlTextLower.contains("?q=")
+        || urlTextLower.contains("&q=")
+        || urlTextLower.contains("?p=")
+        || urlTextLower.contains("bing.com/images")
+        || urlTextLower.contains("bing.com/videos")
+        || urlTextLower.contains("google.com/search");
+  }
+
+  private boolean hasUnfocusedSearchResultsUrlBar(AccessibilityNodeInfo root, String pkg) {
+    for (String idSuffix : BROWSER_URL_VIEW_IDS) {
+      List<AccessibilityNodeInfo> urlNodes =
+          root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + idSuffix);
+      if (urlNodes == null || urlNodes.isEmpty()) {
+        continue;
+      }
+      boolean matched = false;
+      for (AccessibilityNodeInfo u : urlNodes) {
+        if (u != null) {
+          try {
+            if (!matched && !u.isFocused()) {
+              CharSequence t = u.getText();
+              if (!TextUtils.isEmpty(t)
+                  && isSearchResultsUrlText(t.toString().toLowerCase(Locale.ROOT))) {
+                matched = true;
+              }
+            }
+          } finally {
+            u.recycle();
+          }
+        }
+      }
+      if (matched) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean scanSearchResultsIndicators(AccessibilityNodeInfo node, int depth, int[] budget) {
+    if (node == null || depth > 14 || budget[0] <= 0) {
+      return false;
+    }
+    budget[0]--;
+
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lowerId = id.toLowerCase(Locale.ROOT);
+      if (lowerId.contains("search_results")
+          || lowerId.contains("search_result")
+          || lowerId.contains("search_feed")
+          || lowerId.contains("results_list")) {
+        return true;
+      }
+    }
+
+    CharSequence desc = node.getContentDescription();
+    if (desc != null) {
+      String d = desc.toString().trim().toLowerCase(Locale.ROOT);
+      if (d.contains("search results")
+          || d.contains("نتائج البحث")
+          || d.contains("results for")
+          || d.contains("related searches")
+          || d.contains("visual search")
+          || d.startsWith("filter ")
+          || d.contains("filter all")
+          || d.contains("see all people")
+          || d.contains("search filter")
+          || d.contains("search filters")
+          || (d.contains("tab")
+              && (d.contains("all")
+                  || d.contains("images")
+                  || d.contains("posts")
+                  || d.contains("groups")
+                  || d.contains("reels")
+                  || d.contains("people")
+                  || d.contains("photos")
+                  || d.contains("videos")
+                  || d.contains("news")
+                  || d.contains("shopping")
+                  || d.contains("pages")
+                  || d.contains("الكل")
+                  || d.contains("منشورات")
+                  || d.contains("مجموعات")))) {
+        return true;
+      }
+    }
+
+    CharSequence cls = node.getClassName();
+    if (cls != null) {
+      String c = cls.toString();
+      if (c.contains("TabWidget")
+          || c.contains("TabLayout")
+          || c.contains("HorizontalScrollView")
+          || c.contains("RecyclerView")
+          || c.contains("ComponentHost")) {
+        if (hasSearchResultTabChildren(node)) {
+          return true;
+        }
+      }
+    }
+
+    CharSequence text = node.getText();
+    if (text != null) {
+      String t = text.toString().trim().toLowerCase(Locale.ROOT);
+      if (t.startsWith("results for ")
+          || t.startsWith("showing results for ")
+          || t.startsWith("نتائج عن ")
+          || t.startsWith("نتائج البحث عن ")) {
+        return true;
+      }
+      if (desc != null) {
+        String d = desc.toString().trim().toLowerCase(Locale.ROOT);
+        if ((t.equals("all")
+                || t.equals("posts")
+                || t.equals("groups")
+                || t.equals("reels")
+                || t.equals("people")
+                || t.equals("photos")
+                || t.equals("videos")
+                || t.equals("pages")
+                || t.equals("الكل")
+                || t.equals("مجموعات")
+                || t.equals("منشورات"))
+            && (d.contains("tab")
+                || d.contains("search")
+                || d.contains("filter")
+                || d.contains("1 of")
+                || d.contains("selected"))) {
+          return true;
+        }
+      }
+    }
+
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 12; i++) {
+      if (budget[0] <= 0) {
+        break;
+      }
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean res = scanSearchResultsIndicators(child, depth + 1, budget);
+        child.recycle();
+        if (res) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean hasSearchResultTabChildren(AccessibilityNodeInfo tabContainer) {
+    if (tabContainer == null) {
+      return false;
+    }
+    int count = tabContainer.getChildCount();
+    for (int i = 0; i < count && i < 10; i++) {
+      AccessibilityNodeInfo child = tabContainer.getChild(i);
+      if (child != null) {
+        CharSequence d = child.getContentDescription();
+        CharSequence t = child.getText();
+        String s =
+            ((d != null ? d.toString() : "") + " " + (t != null ? t.toString() : ""))
+                .toLowerCase(Locale.ROOT);
+        child.recycle();
+        if (s.contains("search results")
+            || s.contains("filter all")
+            || s.contains("images")
+            || s.contains("posts")
+            || s.contains("groups")
+            || s.contains("reels")
+            || s.contains("people")
+            || s.contains("photos")
+            || s.contains("videos")
+            || s.contains("news")
+            || s.contains("shopping")
+            || s.contains("pages")
+            || s.contains("channels")
+            || s.contains("shorts")
+            || s.contains("accounts")
+            || s.contains("الكل")
+            || s.contains("منشورات")
+            || s.contains("أشخاص")
+            || s.contains("مجموعات")
+            || s.contains("ريلز")
+            || s.contains("صفحات")
+            || s.contains("فيديوهات")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean isSearchEntryWindow(AccessibilityNodeInfo root, String pkg) {
+    if (root == null) {
+      return false;
+    }
+    // Only treat the window as active query-entry mode when a search/URL bar is actually focused;
+    // otherwise unfocused URL bars or page search boxes on results pages would suppress blocking.
+    try {
+      AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+      if (focused != null) {
+        boolean isSearch = isSearchInputNode(focused);
+        focused.recycle();
+        return isSearch;
+      }
+    } catch (Exception ignored) {
+    }
+    return false;
+  }
+
+  private static boolean isSearchInputNode(AccessibilityNodeInfo node) {
+    if (node == null || !node.isEditable()) {
+      return false;
+    }
+    if (isSearchIdentifierOrHint(node)) {
+      return true;
+    }
+    CharSequence desc = node.getContentDescription();
+    if (desc != null) {
+      String d = desc.toString().toLowerCase(Locale.ROOT);
+      if (d.contains("search") || d.contains("بحث") || d.contains("query") || d.contains("find")) {
+        return true;
+      }
+    }
+    CharSequence text = node.getText();
+    if (text != null) {
+      String t = text.toString().toLowerCase(Locale.ROOT);
+      if (t.contains("search") || t.contains("بحث")) {
+        return true;
+      }
+    }
+    CharSequence hint = node.getHintText();
+    if (hint != null) {
+      String h = hint.toString().toLowerCase(Locale.ROOT);
+      if (h.contains("search") || h.contains("بحث")) {
+        return true;
+      }
+    }
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lowerId = id.toLowerCase(Locale.ROOT);
+      if (lowerId.contains("search")
+          || lowerId.contains("query")
+          || lowerId.contains("find")
+          || lowerId.contains("url")
+          || lowerId.contains("omnibox")
+          || lowerId.contains("location_bar")) {
+        return true;
+      }
+    }
+    AccessibilityNodeInfo parent = node.getParent();
+    if (parent != null) {
+      boolean parentSearch = isSearchIdentifierOrHint(parent);
+      parent.recycle();
+      if (parentSearch) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isSearchHistoryRowWithClearAction(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    // Social feed posts have like/comment/share actions; they are never search history rows!
+    if (hasSocialPostActionChildren(node)) {
+      return false;
+    }
+    Rect bounds = new Rect();
+    node.getBoundsInScreen(bounds);
+    int h = bounds.height();
+    int w = bounds.width();
+    // Compact single row (height <= 450px, width >= 200px)
+    if (!node.isScrollable() && h > 0 && h <= 450 && w >= 200) {
+      if (hasDeleteOrClearActionDescendant(node, 0)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isRecentSearchOrSuggestionContainer(AccessibilityNodeInfo node, String pkg) {
+    if (node == null) {
+      return false;
+    }
+    // Active search/URL input bars are NEVER suggestion dropdown rows!
+    if (node.isEditable() || hasEditableChild(node, 0)) {
+      return false;
+    }
+    // Social feed posts with like/comment/share actions are NEVER suggestions!
+    if (hasSocialPostActionChildren(node)) {
+      return false;
+    }
+    // Compact history row with clear/delete button is always a valid history item
+    if (isSearchHistoryRowWithClearAction(node)) {
+      return true;
+    }
+    if (isBrowserOmniboxSuggestionNode(node)) {
+      return true;
+    }
+    // Check autocomplete / search suggestion / recent search containers across all apps
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lowerId = id.toLowerCase(Locale.ROOT);
+      if (lowerId.contains("search_suggestions")
+          || lowerId.contains("recent_searches")
+          || lowerId.contains("search_history")
+          || lowerId.contains("typeahead")
+          || lowerId.contains("search_query_item")
+          || lowerId.equals("sa_ul")
+          || lowerId.equals("sb_form_q")) {
+        return true;
+      }
+    }
+    CharSequence cls = node.getClassName();
+    if (cls != null) {
+      String c = cls.toString();
+      if (c.contains("Suggestion") || c.contains("Typeahead")) {
+        return true;
+      }
+    }
+    CharSequence desc = node.getContentDescription();
+    if (desc != null) {
+      String d = desc.toString().toLowerCase(Locale.ROOT);
+      if (d.contains("search suggestion")
+          || d.contains("recent search")
+          || d.contains("search for ")
+          || d.contains("بحث عن")
+          || d.contains("search history")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean hasDeleteOrClearActionDescendant(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 2) {
+      return false;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 8; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean del =
+            !child.isEditable()
+                && (isDeleteOrClearActionButton(child)
+                    || hasDeleteOrClearActionDescendant(child, depth + 1));
+        child.recycle();
+        if (del) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean isInsideSearchSuggestionOrHistoryRow(AccessibilityNodeInfo node, String pkg) {
+    if (node == null) {
+      return false;
+    }
+    if (hasSocialPostActionChildren(node)) {
+      return false;
+    }
+    if (isSearchHistoryRowWithClearAction(node)) {
+      return true;
+    }
+    AccessibilityNodeInfo parent = node.getParent();
+    for (int i = 0; i < 3 && parent != null; i++) {
+      if (hasSocialPostActionChildren(parent)) {
+        parent.recycle();
+        return false;
+      }
+      if (isSearchHistoryRowWithClearAction(parent)) {
+        parent.recycle();
+        return true;
+      }
+      if (isRecentSearchOrSuggestionContainer(parent, pkg)) {
+        parent.recycle();
+        return true;
+      }
+      AccessibilityNodeInfo next = parent.getParent();
+      parent.recycle();
+      parent = next;
+    }
+    return isRecentSearchOrSuggestionContainer(node, pkg);
+  }
+
+  private static boolean matchesSocialOrResultKeywords(CharSequence cs) {
+    if (cs == null) {
+      return false;
+    }
+    String s = cs.toString().toLowerCase(Locale.ROOT);
+    return s.contains("members")
+        || s.contains("member")
+        || s.contains("public ·")
+        || s.contains("group")
+        || s.contains("groups")
+        || s.contains("join")
+        || s.contains("follow")
+        || s.contains("followers")
+        || s.contains("friend")
+        || s.contains("friends")
+        || s.contains("likes")
+        || s.contains("posts")
+        || s.contains("people")
+        || s.contains("photos")
+        || s.contains("videos")
+        || s.contains("reels")
+        || s.contains("مجموعة")
+        || s.contains("مجموعات")
+        || s.contains("أعضاء")
+        || s.contains("عضو")
+        || s.contains("انضمام")
+        || s.contains("متابعة")
+        || s.contains("صديق")
+        || s.contains("أصدقاء")
+        || s.contains("منشورات")
+        || s.contains("أشخاص")
+        || s.contains("فيديوهات");
+  }
+
+  private static boolean hasSearchResultOrSocialContentCharacteristics(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    if (matchesSocialOrResultKeywords(node.getContentDescription())
+        || matchesSocialOrResultKeywords(node.getText())) {
+      return true;
+    }
+    if (hasSocialPostActionChildren(node)) {
+      return true;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 14; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean match =
+            matchesSocialOrResultKeywords(child.getContentDescription())
+                || matchesSocialOrResultKeywords(child.getText());
+        child.recycle();
+        if (match) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean hasSocialPostActionChildren(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 10; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        CharSequence desc = child.getContentDescription();
+        CharSequence text = child.getText();
+        String s = ((desc != null ? desc.toString() : "") + " " + (text != null ? text.toString() : "")).toLowerCase(Locale.ROOT);
+        child.recycle();
+        if (s.contains("like")
+            || s.contains("comment")
+            || s.contains("share")
+            || s.contains("follow")
+            || s.contains("إعجاب")
+            || s.contains("تعليق")
+            || s.contains("مشاركة")
+            || s.contains("متابعة")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean hasEditableChild(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 3) {
+      return false;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 8; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean ed = child.isEditable() || hasEditableChild(child, depth + 1);
+        child.recycle();
+        if (ed) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean isBrowserOmniboxSuggestionNode(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lower = id.toLowerCase(Locale.ROOT);
+      // Only match native Android resource IDs (containing ":id/"), never HTML DOM element IDs.
+      if (lower.contains(":id/")
+          && (lower.contains("omnibox_suggestions")
+              || lower.contains("omnibox_results")
+              || lower.contains("suggestion")
+              || lower.contains("search_plate")
+              || lower.contains("zero_suggest")
+              || lower.endsWith(":id/line_1")
+              || lower.endsWith(":id/line_2"))) {
+        return true;
+      }
+    }
+    CharSequence cls = node.getClassName();
+    if (cls != null) {
+      String c = cls.toString();
+      if (c.contains("OmniboxSuggestions") || c.contains("SuggestionView")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean hasFocusedEditableInBar(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 5) {
+      return false;
+    }
+    if (node.isEditable() && (node.isFocused() || node.isAccessibilityFocused())) {
+      return true;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 8; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean found = hasFocusedEditableInBar(child, depth + 1);
+        child.recycle();
+        if (found) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean isWebBlockBoundaryNode(AccessibilityNodeInfo node) {
+    if (node.isScrollable()) {
+      return true;
+    }
+    Bundle extras = node.getExtras();
+    if (extras != null) {
+      CharSequence roleCs = extras.getCharSequence("AccessibilityNodeInfo.chromeRole");
+      if (roleCs != null) {
+        String r = roleCs.toString().toLowerCase(Locale.ROOT);
+        if (r.equals("strong")
+            || r.equals("emphasis")
+            || r.equals("statictext")
+            || r.equals("inlinetextbox")
+            || r.equals("link")
+            || r.equals("mark")) {
+          return false;
+        }
+        if (r.equals("listitem")
+            || r.equals("paragraph")
+            || r.equals("heading")
+            || r.equals("article")
+            || r.equals("region")
+            || r.equals("row")
+            || r.equals("cell")) {
+          return true;
+        }
+      }
+      CharSequence displayCs = extras.getCharSequence("AccessibilityNodeInfo.cssDisplay");
+      if (displayCs != null) {
+        String d = displayCs.toString().toLowerCase(Locale.ROOT);
+        if (d.equals("block")
+            || d.equals("list-item")
+            || d.equals("table")
+            || d.equals("table-row")
+            || d.equals("table-cell")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private void clearUnfocusedEditablesInTree(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 12) {
+      return;
+    }
+    if (node.isEditable() && !node.isFocused() && !node.isAccessibilityFocused()) {
+      clearEditableNodeText(node);
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 10; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        clearUnfocusedEditablesInTree(child, depth + 1);
         child.recycle();
       }
     }
@@ -1996,56 +5457,312 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CompiledKeywordIndex index,
       boolean clearEditableOnMatch,
       int depth) {
-    if (node == null || depth > 20) {
+    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, mCurrentPackage, false);
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      String pkg) {
+    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, pkg, false);
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      String pkg,
+      boolean isSearchResults) {
+    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, pkg, isSearchResults, false);
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      String pkg,
+      boolean isSearchResults,
+      boolean isSearchEntry) {
+    int[] budget = new int[] {3000};
+    StringBuilder inlineFlowSb = new StringBuilder(512);
+    String directHit =
+        findCompiledMatchInTreeInternal(
+            node,
+            index,
+            clearEditableOnMatch,
+            depth,
+            false,
+            budget,
+            inlineFlowSb,
+            pkg,
+            isSearchResults,
+            isSearchEntry);
+    if (directHit != null) {
+      return directHit;
+    }
+    if (!isSearchEntry && inlineFlowSb.length() >= 4) {
+      String flowHit = index.match(inlineFlowSb.toString());
+      if (flowHit != null) {
+        if (clearEditableOnMatch) {
+          clearUnfocusedEditablesInTree(node, 0);
+        }
+        return flowHit;
+      }
+    }
+    return null;
+  }
+
+  private String findCompiledMatchInTreeInternal(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      boolean inWebView,
+      int[] budget,
+      StringBuilder inlineFlowSb,
+      String windowPkg,
+      boolean isSearchResults,
+      boolean isSearchEntry) {
+    if (node == null || depth > 64 || budget[0] <= 0) {
       return null;
     }
-    if (node.isVisibleToUser()) {
+    budget[0]--;
+
+    // Skip passive screen-ejection on browser autocomplete/history suggestion dropdowns
+    // (if the user actually taps a blocked suggestion, handleBlockedClick blocks it).
+    // Never skips content on a search results page!
+    if (!isSearchResults && isRecentSearchOrSuggestionContainer(node, windowPkg)) {
+      return null;
+    }
+    // If the user is actively typing/editing inside a browser URL bar container, skip scanning
+    // the bar subtree to prevent Edge/Chrome inline-autocomplete phantom overlays.
+    if (isBrowserPackage(windowPkg) && !isSearchResults) {
+      String nodeViewId = node.getViewIdResourceName();
+      if (nodeViewId != null) {
+        String lowerId = nodeViewId.toLowerCase(Locale.ROOT);
+        if (lowerId.contains(":id/")
+            && (lowerId.contains("location_bar")
+                || lowerId.contains("url_bar")
+                || lowerId.contains("omnibox"))
+            && hasFocusedEditableInBar(node, 0)) {
+          return null;
+        }
+      }
+    }
+
+    boolean currentInWebView = inWebView;
+    if (!currentInWebView) {
+      CharSequence cls = node.getClassName();
+      if (cls != null) {
+        String cStr = cls.toString();
+        if (cStr.contains("WebView")
+            || cStr.contains("ContentView")
+            || cStr.contains("GeckoView")) {
+          currentInWebView = true;
+        }
+      }
+      if (!currentInWebView) {
+        Bundle extras = node.getExtras();
+        if (extras != null && extras.containsKey("AccessibilityNodeInfo.chromeRole")) {
+          currentInWebView = true;
+        }
+      }
+    }
+
+    boolean isBlock = isWebBlockBoundaryNode(node);
+    if (isBlock && inlineFlowSb.length() > 0 && inlineFlowSb.length() < 8000) {
+      inlineFlowSb.append(" zzzblock ");
+    }
+
+    if (isNodeScannable(node, currentInWebView)) {
       CharSequence text = node.getText();
       if (!TextUtils.isEmpty(text)) {
-        String matched = index.match(text.toString());
+        String textStr = text.toString();
+        String matched = index.match(textStr);
         if (matched != null) {
-          if (clearEditableOnMatch && node.isEditable()) {
-            clearEditableNodeText(node);
+          Rect matchBounds = new Rect();
+          node.getBoundsInScreen(matchBounds);
+          Log.i(
+              TAG,
+              "MATCH_HIT_TEXT: matched="
+                  + matched
+                  + ", text="
+                  + textStr
+                  + ", class="
+                  + node.getClassName()
+                  + ", bounds="
+                  + matchBounds
+                  + ", isSearchResults="
+                  + isSearchResults
+                  + ", isSearchEntry="
+                  + isSearchEntry
+                  + ", isFocused="
+                  + node.isFocused()
+                  + ", isEditable="
+                  + node.isEditable());
+          // Strategy B: While actively focused in an editable search box or browsing a suggestion
+          // row before submission, do not auto-clear input text. Non-editable page cards always block.
+          if (!isSearchResults
+              && ((node.isEditable() && (isSearchEntry || node.isFocused()))
+                  || isInsideSearchSuggestionOrHistoryRow(node, windowPkg))) {
+            return null;
           }
           return matched;
+        }
+        if (!node.isEditable() && inlineFlowSb.length() < 8000) {
+          inlineFlowSb.append(textStr).append(' ');
         }
       }
       CharSequence desc = node.getContentDescription();
       if (!TextUtils.isEmpty(desc)) {
-        String matched = index.match(desc.toString());
+        String descStr = desc.toString();
+        String matched = index.match(descStr);
         if (matched != null) {
+          Rect matchBounds = new Rect();
+          node.getBoundsInScreen(matchBounds);
+          Log.i(
+              TAG,
+              "MATCH_HIT_DESC: matched="
+                  + matched
+                  + ", desc="
+                  + descStr
+                  + ", class="
+                  + node.getClassName()
+                  + ", bounds="
+                  + matchBounds
+                  + ", isSearchResults="
+                  + isSearchResults
+                  + ", isSearchEntry="
+                  + isSearchEntry
+                  + ", isFocused="
+                  + node.isFocused());
+          if (!isSearchResults && isInsideSearchSuggestionOrHistoryRow(node, windowPkg)) {
+            return null;
+          }
           return matched;
+        }
+        if (TextUtils.isEmpty(text) && !node.isEditable() && inlineFlowSb.length() < 8000) {
+          inlineFlowSb.append(descStr).append(' ');
+        }
+      }
+      CharSequence hint = node.getHintText();
+      if (!TextUtils.isEmpty(hint)) {
+        String hintStr = hint.toString();
+        String matched = index.match(hintStr);
+        if (matched != null) {
+          if (!isSearchResults
+              && ((node.isEditable() && (isSearchEntry || node.isFocused()))
+                  || isInsideSearchSuggestionOrHistoryRow(node, windowPkg))) {
+            return null;
+          }
+          return matched;
+        }
+      }
+      if (currentInWebView) {
+        Bundle extras = node.getExtras();
+        if (extras != null) {
+          CharSequence targetUrl = extras.getCharSequence("AccessibilityNodeInfo.targetUrl");
+          if (!TextUtils.isEmpty(targetUrl)) {
+            String matched = index.match(targetUrl.toString());
+            if (matched != null) {
+              return matched;
+            }
+          }
+          CharSequence pageUrl = extras.getCharSequence("url");
+          if (!TextUtils.isEmpty(pageUrl)) {
+            String matched = index.match(pageUrl.toString());
+            if (matched != null) {
+              return matched;
+            }
+          }
         }
       }
     }
 
     int count = node.getChildCount();
     for (int i = 0; i < count; i++) {
+      if (budget[0] <= 0) {
+        break;
+      }
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        String found = findCompiledMatchInTree(child, index, clearEditableOnMatch, depth + 1);
+        String found =
+            findCompiledMatchInTreeInternal(
+                child,
+                index,
+                clearEditableOnMatch,
+                depth + 1,
+                currentInWebView,
+                budget,
+                inlineFlowSb,
+                windowPkg,
+                isSearchResults,
+                isSearchEntry);
         child.recycle();
         if (found != null) {
           return found;
         }
       }
     }
+
+    if (isBlock && inlineFlowSb.length() > 0 && inlineFlowSb.length() < 8000) {
+      inlineFlowSb.append(" zzzblock ");
+    }
     return null;
   }
 
-  private String findBlockedSearchEngineInTree(AccessibilityNodeInfo node, int depth) {
-    if (node == null || depth > 15) {
+  private String findBlockedSearchEngineInTree(
+      AccessibilityNodeInfo node, int depth, boolean skipWebViewDom) {
+    if (node == null || depth > 28) {
       return null;
     }
-    if (node.isVisibleToUser()) {
+    if (isBrowserOmniboxSuggestionNode(node)) {
+      return null;
+    }
+    // Inside dedicated browsers, inspect native URL/address bars instead of HTML DOM search result
+    // cards (so Google results citing links like finance.yahoo.com don't falsely close Google).
+    if (skipWebViewDom) {
+      if (isWebViewContainerNode(node)) {
+        return null;
+      }
+      Bundle extras = node.getExtras();
+      if (extras != null && extras.containsKey("AccessibilityNodeInfo.chromeRole")) {
+        return null;
+      }
+    }
+    if (isNodeScannable(node, false)) {
       CharSequence text = node.getText();
       if (!TextUtils.isEmpty(text)) {
         String str = text.toString().trim();
-        if (str.contains(".") && SearchEngineCatalog.isSearchEngineDomainBlocked(this, str)) {
-          if (node.isEditable()) {
-            clearEditableNodeText(node);
+        if (str.contains(".")) {
+          String seHit = SearchEngineCatalog.findBlockedSearchEngineDomainInText(this, str);
+          if (seHit != null) {
+            if (node.isEditable()) {
+              clearEditableNodeText(node);
+            }
+            return seHit;
           }
-          return str;
+          if (SelfControlManager.isBrowserSafeSearchForced(this)) {
+            String lower = str.toLowerCase(Locale.ROOT);
+            if (lower.contains("safe=off")
+                || lower.contains("safe=images")
+                || lower.contains("adlt=off")
+                || lower.contains("adlt=demote")
+                || lower.contains("kp=-2")
+                || lower.contains("safesearch=off")
+                || lower.contains("safesearch=0")
+                || lower.contains("google.com/safesearch")
+                || lower.contains("duckduckgo.com/settings")) {
+              if (node.isEditable()) {
+                clearEditableNodeText(node);
+              }
+              return "safesearch_bypass_url";
+            }
+          }
         }
       }
     }
@@ -2053,7 +5770,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     for (int i = 0; i < count; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        String found = findBlockedSearchEngineInTree(child, depth + 1);
+        String found = findBlockedSearchEngineInTree(child, depth + 1, skipWebViewDom);
         child.recycle();
         if (found != null) {
           return found;
@@ -2119,7 +5836,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
   }
 
-  private boolean isBrowserPackage(String pkg) {
+  private boolean isTier1Package(String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    return SelfControlManager.getEffectiveAppTier(this, pkg) == SelfControlManager.APP_TIER_FULL_SCAN;
+  }
+
+  boolean isBrowserPackage(String pkg) {
     if (pkg == null) {
       return false;
     }
@@ -2207,16 +5931,18 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   }
 
   private boolean isScanExemptPackage(String pkg) {
-    return TextUtils.isEmpty(pkg)
+    if (TextUtils.isEmpty(pkg)
         || getPackageName().equals(pkg)
         || "com.android.systemui".equals(pkg)
         || pkg.contains("inputmethod")
         || pkg.contains("keyboard")
         || pkg.contains("launcher")
         || isSettingsPackage(pkg)
-        || isTelegramPackage(pkg)
-        || DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
-        || SelfControlManager.getKeywordExemptPackages(this).contains(pkg);
+        || isTelegramPackage(pkg)) {
+      return true;
+    }
+    int tier = SelfControlManager.getEffectiveAppTier(this, pkg);
+    return tier != SelfControlManager.APP_TIER_FULL_SCAN;
   }
 
   /** Returns {rule, kind} for the first blocked match in text (kind: domain|keyword|search), or null. */
@@ -2244,10 +5970,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         return new String[] {hit, "keyword"};
       }
     }
-    if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED) {
-      String t = text.trim();
-      if (t.contains(".") && SearchEngineCatalog.isSearchEngineDomainBlocked(this, t)) {
-        return new String[] {t, "search"};
+    if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED
+        || SelfControlManager.isBrowserSafeSearchForced(this)) {
+      String seHit = SearchEngineCatalog.findBlockedSearchEngineDomainInText(this, text);
+      if (seHit != null) {
+        return new String[] {seHit, "search"};
       }
     }
     return null;
@@ -2280,6 +6007,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         clearEditableNodeText(src);
       }
       src.recycle();
+    } else {
+      AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+      if (focused != null) {
+        if (focused.isEditable()) {
+          clearEditableNodeText(focused);
+        }
+        focused.recycle();
+      }
     }
     long now = System.currentTimeMillis();
     if (now - mLastTypingBlockMillis > 1500L) {
@@ -2289,10 +6024,155 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
   }
 
+  private boolean isSearchOrUrlBar(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    if (node.isEditable()) {
+      return true;
+    }
+    String viewId = node.getViewIdResourceName();
+    if (viewId != null) {
+      String lower = viewId.toLowerCase(Locale.ROOT);
+      if (lower.contains("url_bar")
+          || lower.contains("location_bar")
+          || lower.contains("search_box")
+          || lower.contains("search_src_text")
+          || lower.contains("search_edit_frame")) {
+        return true;
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 6; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        boolean ed = child.isEditable();
+        child.recycle();
+        if (ed) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private void clearIfBlockedEditable(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return;
+    }
+    if (node.isEditable()) {
+      CharSequence text = node.getText();
+      if (!TextUtils.isEmpty(text) && matchBlockedText(text.toString()) != null) {
+        clearEditableNodeText(node);
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 6; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        if (child.isEditable()) {
+          CharSequence text = child.getText();
+          if (!TextUtils.isEmpty(text) && matchBlockedText(text.toString()) != null) {
+            clearEditableNodeText(child);
+          }
+        }
+        child.recycle();
+      }
+    }
+  }
+
+  private boolean isDeleteOrClearActionButton(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    CharSequence desc = node.getContentDescription();
+    if (desc != null) {
+      String d = desc.toString().trim().toLowerCase(Locale.ROOT);
+      if (d.contains("clear")
+          || d.contains("delete")
+          || d.contains("remove")
+          || d.contains("dismiss")
+          || d.contains("trash")
+          || d.contains("discard")
+          || d.contains("bin")
+          || d.contains("recycle")
+          || d.contains("more options about")
+          || d.contains("options about")
+          || d.equals("×")
+          || d.equals("✕")
+          || d.equals("✖")
+          || d.contains("حذف")
+          || d.contains("إزالة")
+          || d.contains("مهملات")
+          || d.contains("مسح")) {
+        return true;
+      }
+    }
+    CharSequence txt = node.getText();
+    if (txt != null) {
+      String t = txt.toString().trim().toLowerCase(Locale.ROOT);
+      if (t.equals("×")
+          || t.equals("✕")
+          || t.equals("✖")
+          || t.equals("x")
+          || t.equals("remove")
+          || t.equals("delete")
+          || t.equals("trash")
+          || t.equals("discard")
+          || t.equals("clear")) {
+        return true;
+      }
+    }
+    String id = node.getViewIdResourceName();
+    if (id != null) {
+      String lower = id.toLowerCase(Locale.ROOT);
+      if (lower.contains("delete")
+          || (lower.contains("remove") && !lower.contains("name removed"))
+          || lower.contains("clear")
+          || lower.contains("trash")
+          || lower.contains("discard")
+          || lower.contains("bin")
+          || lower.contains("close_btn")
+          || lower.contains("dismiss")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isDeleteOrClearActionNodeOrAncestor(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    if (isDeleteOrClearActionButton(node)) {
+      return true;
+    }
+    AccessibilityNodeInfo parent = node.getParent();
+    for (int i = 0; i < 3 && parent != null; i++) {
+      if (isDeleteOrClearActionButton(parent)) {
+        parent.recycle();
+        return true;
+      }
+      AccessibilityNodeInfo next = parent.getParent();
+      parent.recycle();
+      parent = next;
+    }
+    return false;
+  }
+
   /** Ejects before a blocked result/link finishes loading when its row text is tapped. */
   private boolean handleBlockedClick(AccessibilityEvent event, String pkg) {
     if (isScanExemptPackage(pkg)) {
       return false;
+    }
+    AccessibilityNodeInfo src = event.getSource();
+    if (src != null) {
+      if (src.isEditable() || isSearchOrUrlBar(src) || isDeleteOrClearActionNodeOrAncestor(src)) {
+        // User tapped the search bar / URL input to edit, or tapped Clear/Remove/Delete.
+        // Never eject to Home on editable or clear/delete clicks!
+        src.recycle();
+        return false;
+      }
     }
     StringBuilder sb = new StringBuilder();
     if (event.getText() != null) {
@@ -2302,7 +6182,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
     }
-    AccessibilityNodeInfo src = event.getSource();
     if (src != null) {
       appendNodeTexts(src, sb, 0);
       AccessibilityNodeInfo p = src.getParent();
@@ -2315,10 +6194,29 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (d != null) {
           sb.append(d).append(' ');
         }
-        p = p.getParent();
+        AccessibilityNodeInfo nextP = p.getParent();
+        p.recycle();
+        p = nextP;
+      }
+      if (p != null) {
+        p.recycle();
+      }
+      src.recycle();
+    }
+    String clickedText = sb.toString();
+    String[] hit = matchBlockedText(clickedText);
+    if (hit == null
+        && isBrowserPackage(pkg)
+        && mCurrentActivity != null
+        && (mCurrentActivity.contains("Settings") || mCurrentActivity.contains("Preference"))) {
+      String lowerClicked = clickedText.toLowerCase(Locale.ROOT);
+      for (String blockedEngineName : SearchEngineCatalog.getBlockedEnginePickerNames(this)) {
+        if (containsWholePhrase(lowerClicked, blockedEngineName)) {
+          hit = new String[] {blockedEngineName, "search"};
+          break;
+        }
       }
     }
-    String[] hit = matchBlockedText(sb.toString());
     if (hit == null) {
       return false;
     }
@@ -2327,13 +6225,68 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return true;
   }
 
+  private static boolean isRestrictedInAppFeatureRule(String matchedRule) {
+    if (TextUtils.isEmpty(matchedRule)) {
+      return false;
+    }
+    return "shorts".equals(matchedRule)
+        || "reels".equals(matchedRule)
+        || "in_app_webview".equals(matchedRule)
+        || "in_app_browser".equals(matchedRule)
+        || "assistant_search".equals(matchedRule)
+        || "instant_app".equals(matchedRule)
+        || "youtube_settings".equals(matchedRule);
+  }
+
   private void triggerSmartExit(String pkg, String reasonToast, String matchedRule) {
     triggerSmartExit(pkg, reasonToast, matchedRule, false);
   }
 
   private void triggerSmartExit(
       String pkg, String reasonToast, String matchedRule, boolean forceHome) {
+    triggerSmartExit(pkg, reasonToast, matchedRule, forceHome, /* isTrapPenalty= */ false);
+  }
+
+  private void triggerSmartExit(
+      String pkg,
+      String reasonToast,
+      String matchedRule,
+      boolean forceHome,
+      boolean isTrapPenalty) {
+    Log.i(
+        TAG,
+        "TRIGGER_SMART_EXIT: pkg="
+            + pkg
+            + ", reason="
+            + reasonToast
+            + ", matchedRule="
+            + matchedRule
+            + ", forceHome="
+            + forceHome
+            + ", isTrapPenalty="
+            + isTrapPenalty);
     long now = System.currentTimeMillis();
+    boolean isBrowser = isBrowserPackage(pkg);
+    boolean isInAppFeature = isRestrictedInAppFeatureRule(matchedRule);
+
+    // Non-browser immediate overlay protection for in-app features (Reels, Shorts, Assistant)
+    // or anti-tamper / trap box enforcement requiring immediate ejection:
+    if (!isBrowser) {
+      if (forceHome || isTrapPenalty) {
+        if (!TextUtils.isEmpty(pkg) && !isSettingsPackage(pkg)) {
+          mLockoutEvacuatePackage = pkg;
+        }
+        showSettingsLockoutOverlay(
+            reasonToast, /* evacuateToHome= */ true, /* firstAttemptCooldownMs= */ 0L, isTrapPenalty);
+      } else if (isInAppFeature) {
+        showSettingsLockoutOverlay(
+            reasonToast,
+            /* evacuateToHome= */ false,
+            /* firstAttemptCooldownMs= */ 0L,
+            /* isTrapPenalty= */ false);
+      }
+    }
+
     if (now - mLastBackActionMillis < MIN_BACK_ACTION_INTERVAL_MS) {
       return;
     }
@@ -2345,21 +6298,43 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     mLastBackActionMillis = now;
 
-    if (isBrowserPackage(pkg)) {
-      // Browser Tab Sanitation: replace dirty URL with about:blank to break infinite restore loops
-      try {
-        Intent cleanTab = new Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"));
-        cleanTab.setPackage(pkg);
-        cleanTab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        startActivity(cleanTab);
-      } catch (Exception e) {
-        Log.w(TAG, "Failed launching clean tab in " + pkg, e);
+    if (isBrowser) {
+      // Browser Webpage Shield:
+      // 1st hit: step Back out of the dirty history entry and replace tab with about:blank while
+      // holding the mandatory Block Page countdown so fast Back-taps cannot slip straight back onto it.
+      // 2nd+ hit within ESCALATE_TO_HOME_WINDOW_MS (20s) OR an Orange Trap tap: evacuate straight to Home + mandatory increasing wait!
+      if (mConsecutiveBlocksInPackage >= 2 || isTrapPenalty) {
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        performGlobalAction(GLOBAL_ACTION_HOME);
+        mLockoutEvacuatePackage = pkg != null ? pkg : "";
+        showSettingsLockoutOverlay(
+            reasonToast,
+            /* evacuateToHome= */ true,
+            /* firstAttemptCooldownMs= */ 0L,
+            isTrapPenalty);
+      } else {
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        redirectToCleanTab(pkg);
+        showSettingsLockoutOverlay(
+            reasonToast,
+            /* evacuateToHome= */ false,
+            /* firstAttemptCooldownMs= */ 0L,
+            /* isTrapPenalty= */ false);
       }
-      performGlobalAction(GLOBAL_ACTION_HOME);
-    } else if (forceHome) {
+    } else if (forceHome || isTrapPenalty) {
+      performGlobalAction(GLOBAL_ACTION_BACK);
       performGlobalAction(GLOBAL_ACTION_HOME);
       mConsecutiveBlocksInPackage = 0;
     } else if (mConsecutiveBlocksInPackage >= 2) {
+      // Tier 3 Escalation: 2nd+ consecutive keyword block activates the full-screen overlay + Home evacuation
+      if (!TextUtils.isEmpty(pkg) && !isSettingsPackage(pkg)) {
+        mLockoutEvacuatePackage = pkg;
+      }
+      showSettingsLockoutOverlay(
+          reasonToast,
+          /* evacuateToHome= */ true,
+          /* firstAttemptCooldownMs= */ 0L,
+          /* isTrapPenalty= */ false);
       performGlobalAction(GLOBAL_ACTION_BACK);
       performGlobalAction(GLOBAL_ACTION_HOME);
       mConsecutiveBlocksInPackage = 0;
@@ -2369,6 +6344,24 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     SelfControlManager.logBlockedEvent(this, pkg, reasonToast, matchedRule);
     showBlockToast(reasonToast, matchedRule);
+  }
+
+  private void redirectToCleanTab(String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return;
+    }
+    try {
+      Intent cleanTab = new Intent(Intent.ACTION_VIEW, Uri.parse("about:blank"));
+      cleanTab.setPackage(pkg);
+      cleanTab.putExtra("com.android.browser.application_id", pkg);
+      cleanTab.putExtra("create_new_tab", false);
+      cleanTab.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      startActivity(cleanTab);
+      Log.i(TAG, "Redirected blocked browser tab to about:blank in " + pkg);
+    } catch (Exception e) {
+      Log.w(TAG, "Failed launching clean tab in " + pkg + ", falling back to BACK", e);
+      performGlobalAction(GLOBAL_ACTION_BACK);
+    }
   }
 
   private void showBlockToast(String reasonToast, String matchedRule) {
@@ -2398,6 +6391,3736 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return rule;
     }
     return rule.substring(0, 2) + "***";
+  }
+
+  // =========================================================================
+  // Custom UI Button / Switch / Element Blocker Engine & Tap Capture
+  // =========================================================================
+
+  private List<SelfControlManager.CustomElementRule> getActiveCustomRulesForPackage(String pkg) {
+    if (TextUtils.isEmpty(pkg)) {
+      return Collections.emptyList();
+    }
+    String raw = SelfControlManager.getCustomElementRulesRaw(this);
+    if (!TextUtils.equals(raw, sCachedCustomRulesRaw)) {
+      sCachedCustomRulesRaw = raw;
+      Map<String, List<SelfControlManager.CustomElementRule>> byPkg = new HashMap<>();
+      List<SelfControlManager.CustomElementRule> wildcards = new ArrayList<>();
+      for (SelfControlManager.CustomElementRule r :
+          SelfControlManager.parseCustomElementRulesJson(raw)) {
+        if (!r.enabled || !r.isSafeAndValid()) {
+          continue;
+        }
+        if ("*".equals(r.targetPackage)) {
+          wildcards.add(r);
+        } else {
+          List<SelfControlManager.CustomElementRule> list = byPkg.get(r.targetPackage);
+          if (list == null) {
+            list = new ArrayList<>();
+            byPkg.put(r.targetPackage, list);
+          }
+          list.add(r);
+        }
+      }
+      sCachedCustomRulesByPkg = byPkg;
+      sCachedCustomWildcardRules = wildcards;
+    }
+    String lowerPkg = pkg.toLowerCase(Locale.ROOT);
+    List<SelfControlManager.CustomElementRule> pkgList = sCachedCustomRulesByPkg.get(lowerPkg);
+    if ((pkgList == null || pkgList.isEmpty()) && sCachedCustomWildcardRules.isEmpty()) {
+      return Collections.emptyList();
+    }
+    long now = System.currentTimeMillis();
+    List<SelfControlManager.CustomElementRule> active = new ArrayList<>();
+    if (pkgList != null) {
+      for (SelfControlManager.CustomElementRule r : pkgList) {
+        if (r.isEffectiveNow(now)) {
+          active.add(r);
+        }
+      }
+    }
+    for (SelfControlManager.CustomElementRule r : sCachedCustomWildcardRules) {
+      if (r.isEffectiveNow(now)) {
+        active.add(r);
+      }
+    }
+    return active;
+  }
+
+  private boolean hasActiveShieldRulesForPackage(String pkg) {
+    if (isProtectedSettingsOrSystemUiPackage(pkg)) {
+      return true;
+    }
+    for (SelfControlManager.CustomElementRule r : getActiveCustomRulesForPackage(pkg)) {
+      if (shouldOverlayElementRule(r)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean shouldOverlayElementRule(SelfControlManager.CustomElementRule rule) {
+    if (rule == null) {
+      return false;
+    }
+    return SelfControlManager.isElementShieldAction(rule.action)
+        || SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH.equals(rule.action);
+  }
+
+  JSONObject buildCapturedElementJson(
+      AccessibilityNodeInfo src, String eventPkg, String browserHost) {
+    JSONObject captured = new JSONObject();
+    if (src == null) {
+      return captured;
+    }
+    try {
+      String vid = src.getViewIdResourceName() != null ? src.getViewIdResourceName().trim() : "";
+      String text =
+          src.getText() != null ? collapseWhitespacePreservingCase(src.getText()) : "";
+      String desc =
+          src.getContentDescription() != null
+              ? collapseWhitespacePreservingCase(src.getContentDescription())
+              : "";
+      if (text.isEmpty() && desc.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        CharSequence tip = src.getTooltipText();
+        if (tip != null) {
+          desc = collapseWhitespacePreservingCase(tip);
+        }
+      }
+      String cls = src.getClassName() != null ? src.getClassName().toString() : "";
+
+      boolean isCheckable = src.isCheckable();
+      boolean isChecked = src.isChecked();
+      String switchVid = isCheckable ? vid : "";
+      if (!isCheckable) {
+        AccessibilityNodeInfo switchChild = findFirstCheckableDescendant(src, 0);
+        if (switchChild != null) {
+          isCheckable = true;
+          isChecked = switchChild.isChecked();
+          if (switchChild.getViewIdResourceName() != null) {
+            switchVid = switchChild.getViewIdResourceName().trim();
+          }
+          switchChild.recycle();
+        }
+      }
+
+      AccessibilityNodeInfo rowContainer = findEnclosingListRowNode(src);
+      String directClean;
+      String rowPrimaryLabel = "";
+      String effectiveVid = !switchVid.isEmpty() ? switchVid : vid;
+      try {
+        directClean = !text.isEmpty() ? text : desc;
+        if (directClean.isEmpty()) {
+          directClean = extractCleanPrimaryLabel(src, 80);
+        } else {
+          directClean = truncateAtWordBoundary(directClean, 80);
+        }
+        if (rowContainer != null) {
+          rowPrimaryLabel = extractCleanPrimaryLabel(rowContainer, 80);
+        }
+      } finally {
+        if (rowContainer != null) {
+          rowContainer.recycle();
+        }
+      }
+
+      String finalTextMatch;
+      String finalRowContextText;
+      if (isCheckable || cls.contains("Switch") || cls.contains("CheckBox")) {
+        // Checkable controls (like Settings Switch rows) often leave text/desc empty on Switch itself
+        // or duplicate the title across TextView + Switch.contentDescription. Anchor on rowContextText.
+        String anchor = !rowPrimaryLabel.isEmpty() ? rowPrimaryLabel : directClean;
+        if (!anchor.isEmpty() || effectiveVid.isEmpty()) {
+          finalTextMatch = "";
+          finalRowContextText = anchor;
+        } else {
+          finalTextMatch = directClean;
+          finalRowContextText = "";
+        }
+      } else {
+        finalTextMatch = directClean;
+        // On webpages, surrounding clickable <div>s hold changing sibling text/ads; screenText
+        // (host) + textMatch/viewId is more resilient than fragile rowContextText wrappers.
+        if (!isWebContentNode(src, vid)
+            && !rowPrimaryLabel.isEmpty()
+            && !rowPrimaryLabel.equalsIgnoreCase(directClean)
+            && !directClean
+                .toLowerCase(Locale.ROOT)
+                .contains(rowPrimaryLabel.toLowerCase(Locale.ROOT))) {
+          finalRowContextText = rowPrimaryLabel;
+        } else {
+          finalRowContextText = "";
+        }
+      }
+
+      boolean isWebNode = isWebContentNode(src, vid);
+      String storedVid = effectiveVid;
+      String droppedDynamicDomId = "";
+      if (isWebNode
+          && !storedVid.isEmpty()
+          && !finalTextMatch.isEmpty()
+          && isLikelyEphemeralDomId(storedVid)) {
+        droppedDynamicDomId = storedVid;
+        storedVid = "";
+      }
+
+      String suggestedAction =
+          isCheckable
+              ? (isChecked
+                  ? SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON
+                  : SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF)
+              : SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH;
+      String labelSource =
+          !rowPrimaryLabel.isEmpty()
+              ? rowPrimaryLabel
+              : (!finalTextMatch.isEmpty()
+                  ? finalTextMatch
+                  : (!storedVid.isEmpty() ? storedVid : cls));
+      String label = truncateAtWordBoundary(labelSource, 60);
+
+      captured.put("name", label);
+      captured.put("targetPackage", eventPkg != null ? eventPkg : "");
+      captured.put("viewId", storedVid);
+      captured.put("textMatch", finalTextMatch);
+      captured.put("rowContextText", finalRowContextText);
+      if (!droppedDynamicDomId.isEmpty()) {
+        captured.put("droppedDynamicDomId", droppedDynamicDomId);
+      }
+      if (browserHost != null && !browserHost.isEmpty() && isWebNode) {
+        captured.put("screenText", browserHost);
+      }
+      captured.put("action", suggestedAction);
+      captured.put("checkable", isCheckable);
+      captured.put("checked", isChecked);
+      captured.put("className", cls);
+    } catch (Throwable t) {
+      Log.w(TAG, "Error building captured JSON", t);
+    }
+    return captured;
+  }
+
+  boolean applyPickerPreviewRuleAndRefresh(SelfControlManager.CustomElementRule previewRule) {
+    if (previewRule == null || !previewRule.isSafeAndValid()) {
+      return false;
+    }
+    List<SelfControlManager.CustomElementRule> list =
+        new ArrayList<>(SelfControlManager.getCustomElementRules(this));
+    list.add(previewRule);
+    String json = SelfControlManager.serializeCustomElementRules(list);
+    SelfControlManager.setCustomElementRulesDirect(this, json);
+    if (!TextUtils.isEmpty(previewRule.targetPackage)) {
+      mCurrentPackage = previewRule.targetPackage;
+      if (!previewRule.screenText.isEmpty() && isBrowserPackage(previewRule.targetPackage)) {
+        mLastKnownBrowserPkg = previewRule.targetPackage;
+        mLastKnownBrowserHost = previewRule.screenText;
+        mLastKnownBrowserHostUpdatedMs = System.currentTimeMillis();
+      }
+    }
+    Toast.makeText(
+            getApplicationContext(),
+            "🧪 5-min test active for \"" + previewRule.name + "\"!",
+            Toast.LENGTH_SHORT)
+        .show();
+    Runnable refreshPreview =
+        () -> {
+          AccessibilityNodeInfo root = getRootInActiveWindow();
+          if (root != null) {
+            try {
+              String rootPkg =
+                  root.getPackageName() != null ? root.getPackageName().toString() : "";
+              if (!TextUtils.isEmpty(rootPkg)) {
+                evaluateCustomElementRulesOnWindow(root, rootPkg);
+              }
+            } finally {
+              root.recycle();
+            }
+          }
+        };
+    Handler h = getLockoutHandler();
+    h.postDelayed(refreshPreview, 50L);
+    h.postDelayed(refreshPreview, 220L);
+    return true;
+  }
+
+  void openCoreDpcElementReview(JSONObject captured) {
+    if (captured != null) {
+      SelfControlManager.setLastCapturedElementJson(this, captured.toString());
+    }
+    Intent i = new Intent(this, com.afwsamples.testdpc.PolicyManagementActivity.class);
+    i.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    i.putExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW, true);
+    try {
+      startActivity(i);
+    } catch (Throwable t) {
+      Log.w(TAG, "Failed launching CoreDPC review screen", t);
+    }
+  }
+
+  private static String extractEventTextLower(AccessibilityEvent event) {
+    if (event == null) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder();
+    if (event.getText() != null) {
+      for (CharSequence cs : event.getText()) {
+        if (!TextUtils.isEmpty(cs)) {
+          if (sb.length() > 0) {
+            sb.append(' ');
+          }
+          sb.append(cs);
+        }
+      }
+    }
+    CharSequence desc = event.getContentDescription();
+    if (!TextUtils.isEmpty(desc)) {
+      if (sb.length() > 0) {
+        sb.append(' ');
+      }
+      sb.append(desc);
+    }
+    return sb.toString().toLowerCase(Locale.ROOT).trim();
+  }
+
+  private boolean handleCustomElementClick(AccessibilityEvent event, String pkg) {
+    List<SelfControlManager.CustomElementRule> rules = getActiveCustomRulesForPackage(pkg);
+    if (rules.isEmpty()) {
+      return false;
+    }
+    String eventText = extractEventTextLower(event);
+    AccessibilityNodeInfo src = event.getSource();
+    if (src == null && eventText.isEmpty()) {
+      return false;
+    }
+    try {
+      String rowContext = src != null ? extractRowContextText(src) : "";
+      String directAndChildText = src != null ? extractNodeAndChildTextsLower(src) : "";
+      if (directAndChildText.isEmpty()) {
+        directAndChildText = eventText;
+      }
+      String vid =
+          (src != null && src.getViewIdResourceName() != null)
+              ? src.getViewIdResourceName().toLowerCase(Locale.ROOT).trim()
+              : "";
+      String parentVid = "";
+      if (src != null) {
+        AccessibilityNodeInfo parentNode = src.getParent();
+        if (parentNode != null) {
+          try {
+            if (parentNode.getViewIdResourceName() != null) {
+              parentVid = parentNode.getViewIdResourceName().toLowerCase(Locale.ROOT).trim();
+            }
+          } finally {
+            parentNode.recycle();
+          }
+        }
+      }
+
+      // Also check child checkable node's viewId if a row container wrapping a switch was tapped
+      String childCheckableVid = "";
+      AccessibilityNodeInfo childCheckable =
+          (src == null || src.isCheckable()) ? null : findFirstCheckableDescendant(src, 0);
+      if (childCheckable != null) {
+        if (childCheckable.getViewIdResourceName() != null) {
+          childCheckableVid = childCheckable.getViewIdResourceName().toLowerCase(Locale.ROOT).trim();
+        }
+        childCheckable.recycle();
+      }
+
+      String lazyScreenText = null;
+      for (SelfControlManager.CustomElementRule rule : rules) {
+        if (!rule.screenText.isEmpty() && lazyScreenText == null) {
+          AccessibilityNodeInfo root = getRootInActiveWindow();
+          if (root != null) {
+            try {
+              lazyScreenText = buildScreenTextLowerIfNeeded(root, rules, pkg);
+            } finally {
+              root.recycle();
+            }
+          } else if (TextUtils.equals(pkg, mCachedScrollScreenTextPkg)) {
+            lazyScreenText = mCachedScrollScreenText;
+          } else {
+            lazyScreenText = "";
+          }
+        }
+        if (!rule.screenText.isEmpty()
+            && (lazyScreenText == null || !lazyScreenText.contains(rule.screenText))) {
+          continue;
+        }
+
+        if (src == null && (!rule.viewId.isEmpty() || !rule.rowContextText.isEmpty() || rule.textMatch.isEmpty())) {
+          continue;
+        }
+
+        boolean matchedVid =
+            rule.viewId.isEmpty()
+                || matchesViewIdSpec(vid, rule.viewId)
+                || (!parentVid.isEmpty() && matchesViewIdSpec(parentVid, rule.viewId))
+                || (!childCheckableVid.isEmpty()
+                    && matchesViewIdSpec(childCheckableVid, rule.viewId))
+                || (src != null && subtreeHasMatchingViewId(src, rule.viewId, dmMaxRowHeightPx()));
+        if (!matchedVid) {
+          continue;
+        }
+        String collapsedDirect = collapseWhitespaceLower(directAndChildText);
+        String collapsedRow = collapseWhitespaceLower(rowContext);
+        if (!rule.textMatch.isEmpty()
+            && !collapsedDirect.contains(rule.textMatch)
+            && !collapsedRow.contains(rule.textMatch)) {
+          continue;
+        }
+        if (!rule.rowContextText.isEmpty()
+            && !collapsedRow.contains(rule.rowContextText)
+            && !collapsedDirect.contains(rule.rowContextText)) {
+          continue;
+        }
+
+        // Match confirmed!
+        Boolean wantOn = SelfControlManager.getElementDesiredSwitchState(rule.action);
+        if (wantOn != null) {
+          scheduleCustomSwitchCheckAndRevert(pkg, rule, wantOn);
+          return false;
+        }
+
+        boolean isTrapPenalty =
+            SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH.equals(rule.action);
+        String msgPrefix =
+            isTrapPenalty ? "\uD83D\uDFE0 Trap Box triggered: " : "Protected control: ";
+        Log.i(TAG, "Custom element click blocked: " + rule.name + " in " + pkg);
+        SelfControlManager.logBlockedEvent(
+            this,
+            pkg,
+            (isTrapPenalty ? "Orange Trap Box triggered: " : "Protected control blocked: ")
+                + rule.name,
+            rule.id);
+        if (isSettingsPackage(pkg)) {
+          triggerHardenedSettingsLockout(null, msgPrefix + rule.name, rule.id, isTrapPenalty);
+        } else {
+          triggerSmartExit(pkg, msgPrefix + rule.name, rule.id, true, isTrapPenalty);
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      if (src != null) {
+        src.recycle();
+      }
+    }
+  }
+
+  private void scheduleCustomSwitchCheckAndRevert(
+      String pkg, SelfControlManager.CustomElementRule rule, boolean wantOn) {
+    final List<SelfControlManager.CustomElementRule> singleRuleList =
+        java.util.Collections.singletonList(rule);
+    Runnable revertCheck =
+        () -> {
+          AccessibilityNodeInfo root = getRootInActiveWindow();
+          if (root == null) {
+            return;
+          }
+          try {
+            String rootPkg =
+                root.getPackageName() != null ? root.getPackageName().toString() : "";
+            if (!TextUtils.equals(pkg, rootPkg)) {
+              return;
+            }
+            if (!rule.screenText.isEmpty()) {
+              String scrText = buildScreenTextLowerIfNeeded(root, singleRuleList, pkg);
+              if (scrText == null || !scrText.contains(rule.screenText)) {
+                return;
+              }
+            }
+            List<AccessibilityNodeInfo> matches = findMatchingNodesForRule(root, rule, null);
+            try {
+              for (AccessibilityNodeInfo m : matches) {
+                if (m.isCheckable()) {
+                  if (m.isChecked() != wantOn) {
+                    enforceSwitchStateIfNeeded(m, pkg, rule, wantOn);
+                  }
+                } else {
+                  AccessibilityNodeInfo childSw = findFirstCheckableDescendant(m, 0);
+                  if (childSw != null) {
+                    try {
+                      if (childSw.isChecked() != wantOn) {
+                        enforceSwitchStateIfNeeded(childSw, pkg, rule, wantOn);
+                      }
+                    } finally {
+                      childSw.recycle();
+                    }
+                  }
+                }
+              }
+            } finally {
+              recycleNodeList(matches, null);
+            }
+          } finally {
+            root.recycle();
+          }
+        };
+    Handler h = getLockoutHandler();
+    h.postDelayed(revertCheck, 45L);
+    h.postDelayed(revertCheck, 160L);
+    h.postDelayed(revertCheck, 380L);
+  }
+
+  private int dmMaxRowHeightPx() {
+    return dpToPx(160);
+  }
+
+  private static boolean subtreeHasMatchingViewId(
+      AccessibilityNodeInfo node, String specLower, int maxHeightPx) {
+    if (node == null || TextUtils.isEmpty(specLower)) {
+      return false;
+    }
+    Rect bounds = new Rect();
+    node.getBoundsInScreen(bounds);
+    if (bounds.height() > maxHeightPx) {
+      return false;
+    }
+    return subtreeHasMatchingViewIdDfs(node, specLower, 0, new int[] {0});
+  }
+
+  private static boolean subtreeHasMatchingViewIdDfs(
+      AccessibilityNodeInfo node, String specLower, int depth, int[] visited) {
+    if (node == null || depth > 3 || visited[0] > 14) {
+      return false;
+    }
+    visited[0]++;
+    if (depth > 0) {
+      String childVid =
+          node.getViewIdResourceName() != null
+              ? node.getViewIdResourceName().toLowerCase(Locale.ROOT).trim()
+              : "";
+      if (!childVid.isEmpty() && matchesViewIdSpec(childVid, specLower)) {
+        return true;
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 8; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          if (subtreeHasMatchingViewIdDfs(c, specLower, depth + 1, visited)) {
+            return true;
+          }
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+    return false;
+  }
+
+  private boolean evaluateCustomElementRulesOnWindow(AccessibilityNodeInfo root, String pkg) {
+    return evaluateCustomElementRulesOnWindow(root, pkg, false, true);
+  }
+
+  private boolean evaluateCustomElementRulesOnWindow(
+      AccessibilityNodeInfo root, String pkg, boolean lightweightScrollSync) {
+    return evaluateCustomElementRulesOnWindow(root, pkg, lightweightScrollSync, true);
+  }
+
+  private boolean evaluateCustomElementRulesOnWindow(
+      AccessibilityNodeInfo root,
+      String pkg,
+      boolean lightweightScrollSync,
+      boolean isActiveWindow) {
+    if (mSmartPicker != null && mSmartPicker.isActive()) {
+      dismissBrowserScrollSyncCurtain();
+      dismissMicroShieldOverlays();
+      return false;
+    }
+    List<SelfControlManager.CustomElementRule> rules = getActiveCustomRulesForPackage(pkg);
+    boolean isProtectedSurface = isProtectedSettingsOrSystemUiPackage(pkg);
+    if (rules.isEmpty() && !isProtectedSurface) {
+      if (isActiveWindow && TextUtils.equals(pkg, mCurrentPackage)) {
+        dismissBrowserScrollSyncCurtain();
+        dismissMicroShieldOverlays();
+      }
+      return false;
+    }
+
+    long nowMs = System.currentTimeMillis();
+    if (isBrowserPackage(pkg)) {
+      if (!SelfControlManager.isBrowserScrollSyncLockEnabled(this)) {
+        dismissBrowserScrollSyncCurtain();
+      } else if (!lightweightScrollSync) {
+        updateBrowserViewportBoundsIfNeeded(root, pkg, nowMs);
+      }
+    }
+    String lazyScreenText = null;
+    if (!rules.isEmpty()) {
+      boolean inActiveScroll =
+          !shouldRunFullSyncOnContentUpdate(
+              nowMs, mLastNonSettingsScrollMillis, ACTIVE_SCROLL_SHIELD_WINDOW_MS);
+      if (lightweightScrollSync
+          && inActiveScroll
+          && TextUtils.equals(pkg, mCachedScrollScreenTextPkg)
+          && (nowMs - mCachedScrollScreenTextMillis) < 600L) {
+        lazyScreenText = mCachedScrollScreenText;
+      } else {
+        lazyScreenText = buildScreenTextLowerIfNeeded(root, rules, pkg);
+        if (lazyScreenText != null) {
+          mCachedScrollScreenTextPkg = pkg != null ? pkg : "";
+          mCachedScrollScreenText = lazyScreenText;
+          mCachedScrollScreenTextMillis = nowMs;
+        }
+      }
+    }
+
+    List<Rect> shieldRects = new ArrayList<>();
+    List<String> shieldLabels = new ArrayList<>();
+    List<String> shieldRuleIds = new ArrayList<>();
+    List<String> shieldActions = new ArrayList<>();
+
+    Rect windowBounds = new Rect();
+    root.getBoundsInScreen(windowBounds);
+    DisplayMetrics dm = getResources().getDisplayMetrics();
+    int screenW = dm.widthPixels;
+    int screenH = dm.heightPixels;
+
+    // Fast O(1) active-scroll tracking: refresh already-matched AccessibilityNodeInfos in place
+    // (<1ms Binder call per slot, 0 tree walk) across both apps and Settings so overlays stay
+    // pinned smoothly during scrolls and flings.
+    boolean settingsSafePassActive =
+        isProtectedSurface && SelfControlManager.isSafeSpecialPermissionPassActive(this);
+    if (lightweightScrollSync
+        && !settingsSafePassActive
+        && !mCachedShieldNodes.isEmpty()
+        && TextUtils.equals(pkg, mCachedShieldPkg)
+        && TextUtils.equals(pkg, mCurrentPackage)) {
+      boolean anyRefreshFailed = false;
+      Rect prevNodeRect = new Rect();
+      Rect newNodeRect = new Rect();
+      for (int i = 0; i < mCachedShieldNodes.size(); i++) {
+        AccessibilityNodeInfo cached = mCachedShieldNodes.get(i);
+        SelfControlManager.CustomElementRule cRule = mCachedShieldRules.get(i);
+        if (cached == null) {
+          anyRefreshFailed = true;
+          continue;
+        }
+        if (i == 0) {
+          cached.getBoundsInScreen(prevNodeRect);
+        }
+        if (!cached.refresh()) {
+          anyRefreshFailed = true;
+          continue;
+        }
+        if (i == 0) {
+          cached.getBoundsInScreen(newNodeRect);
+          if (!prevNodeRect.isEmpty() && !newNodeRect.isEmpty()) {
+            int movedDir =
+                detectScrollElementDirection(
+                    0, -1, -1, newNodeRect.centerY(), prevNodeRect.centerY());
+            if (movedDir != 0) {
+              if (isProtectedSurface) {
+                mLastSettingsScrollDir = movedDir;
+              } else {
+                mLastNonSettingsScrollDir = movedDir;
+              }
+            }
+          }
+        }
+        if (!cRule.screenText.isEmpty()
+            && (lazyScreenText == null || !lazyScreenText.contains(cRule.screenText))) {
+          continue;
+        }
+        if (!cached.isVisibleToUser()) {
+          continue;
+        }
+        Rect r = computeShieldRectForNode(cached, cRule, windowBounds, screenW, screenH);
+        if (r != null) {
+          shieldRects.add(r);
+          String lbl = i < mCachedShieldLabels.size() ? mCachedShieldLabels.get(i) : cRule.name;
+          String rId = i < mCachedShieldRuleIds.size() ? mCachedShieldRuleIds.get(i) : cRule.id;
+          shieldLabels.add(lbl);
+          shieldRuleIds.add(rId);
+          shieldActions.add(cRule.action);
+        }
+      }
+      if (!anyRefreshFailed && !shieldRects.isEmpty()) {
+        long nowSyncMs = System.currentTimeMillis();
+        mLastShieldSyncMillis = nowSyncMs;
+        mPendingSnapshotVerifyPkg = "";
+        mPendingSnapshotVerifyUntilMs = 0L;
+        if (isBrowserPackage(pkg)) {
+          mLastMatchedBrowserShieldPkg = pkg;
+          mLastMatchedBrowserShieldHost = mLastKnownBrowserHost != null ? mLastKnownBrowserHost : "";
+          mLastMatchedBrowserShieldMs = nowSyncMs;
+        }
+        syncMicroShieldOverlays(shieldRects, shieldLabels, shieldRuleIds, shieldActions, false);
+        return false;
+      }
+      // If cached nodes disappeared or moved offscreen, fall through to re-scan newly visible nodes.
+      clearCachedShieldNodes();
+    }
+
+    List<AccessibilityNodeInfo> freshCachedNodes =
+        lightweightScrollSync ? null : new ArrayList<>(MAX_MICRO_SHIELD_SLOTS);
+    List<SelfControlManager.CustomElementRule> freshCachedRules =
+        lightweightScrollSync ? null : new ArrayList<>(MAX_MICRO_SHIELD_SLOTS);
+    List<String> freshCachedRuleIds =
+        lightweightScrollSync ? null : new ArrayList<>(MAX_MICRO_SHIELD_SLOTS);
+    List<String> freshCachedLabels =
+        lightweightScrollSync ? null : new ArrayList<>(MAX_MICRO_SHIELD_SLOTS);
+
+    for (SelfControlManager.CustomElementRule rule : rules) {
+      if (!rule.screenText.isEmpty()
+          && (lazyScreenText == null || !lazyScreenText.contains(rule.screenText))) {
+        continue;
+      }
+
+      List<AccessibilityNodeInfo> matches =
+          findMatchingNodesForRule(root, rule, lazyScreenText, !lightweightScrollSync);
+      try {
+        boolean isAutoPageBlock =
+            SelfControlManager.isElementAutoPageBlockAction(rule.action);
+        if (isAutoPageBlock
+            && !matches.isEmpty()
+            && !(isProtectedSurface && settingsSafePassActive)) {
+          triggerAutoWholePageBlockFromElement(root, pkg, rule);
+          return true;
+        }
+        Boolean wantOn = SelfControlManager.getElementDesiredSwitchState(rule.action);
+        boolean wantShield = shouldOverlayElementRule(rule);
+        for (AccessibilityNodeInfo match : matches) {
+          if (wantOn != null) {
+            enforceSwitchOnMatchedNodeOrChild(match, pkg, rule, wantOn);
+          }
+          if (wantShield && shieldRects.size() < MAX_MICRO_SHIELD_SLOTS) {
+            Rect r = computeShieldRectForNode(match, rule, windowBounds, screenW, screenH);
+            if (r != null) {
+              shieldRects.add(r);
+              shieldLabels.add(rule.name);
+              shieldRuleIds.add(rule.id);
+              shieldActions.add(rule.action);
+              if (freshCachedNodes != null && freshCachedNodes.size() < MAX_MICRO_SHIELD_SLOTS) {
+                freshCachedNodes.add(AccessibilityNodeInfo.obtain(match));
+                freshCachedRules.add(rule);
+                freshCachedRuleIds.add(rule.id);
+                freshCachedLabels.add(rule.name);
+              }
+            }
+          }
+        }
+      } finally {
+        recycleNodeList(matches, null);
+      }
+    }
+
+    if (isProtectedSurface && shieldRects.size() < MAX_MICRO_SHIELD_SLOTS) {
+      collectProtectedAppsSettingsShieldsAndLocks(
+          root,
+          pkg,
+          isActiveWindow,
+          shieldRects,
+          shieldLabels,
+          shieldRuleIds,
+          shieldActions,
+          freshCachedNodes,
+          freshCachedRules,
+          freshCachedRuleIds,
+          freshCachedLabels,
+          windowBounds,
+          screenW,
+          screenH);
+    }
+
+    if (isActiveWindow && TextUtils.equals(pkg, mCurrentPackage)) {
+      long nowDoneMs = System.currentTimeMillis();
+      mLastShieldSyncMillis = nowDoneMs;
+      if (!lightweightScrollSync && freshCachedNodes != null) {
+        clearCachedShieldNodes();
+        if (!freshCachedNodes.isEmpty()) {
+          mCachedShieldNodes.addAll(freshCachedNodes);
+          mCachedShieldRules.addAll(freshCachedRules);
+          mCachedShieldRuleIds.addAll(freshCachedRuleIds);
+          mCachedShieldLabels.addAll(freshCachedLabels);
+          mCachedShieldPkg = pkg != null ? pkg : "";
+        }
+      }
+      if (shieldRects.isEmpty()) {
+        boolean holdPendingSnapshot =
+            TextUtils.equals(pkg, mPendingSnapshotVerifyPkg)
+                && nowDoneMs < mPendingSnapshotVerifyUntilMs
+                && (!isProtectedSurface || !TextUtils.isEmpty(mActiveProtectedAppInfoPkg))
+                && hasAttachedMicroShields();
+        // Do not wipe currently visible overlays during a mid-scroll lightweight scan or a
+        // mid-animation window switch restore before the full pass finishes.
+        if (!holdPendingSnapshot && (!lightweightScrollSync || !hasAttachedMicroShields())) {
+          mPendingSnapshotVerifyPkg = "";
+          mPendingSnapshotVerifyUntilMs = 0L;
+          dismissMicroShieldOverlays();
+        }
+      } else {
+        mPendingSnapshotVerifyPkg = "";
+        mPendingSnapshotVerifyUntilMs = 0L;
+        if (isBrowserPackage(pkg)) {
+          mLastMatchedBrowserShieldPkg = pkg;
+          mLastMatchedBrowserShieldHost = mLastKnownBrowserHost != null ? mLastKnownBrowserHost : "";
+          mLastMatchedBrowserShieldMs = nowDoneMs;
+        }
+        syncMicroShieldOverlays(shieldRects, shieldLabels, shieldRuleIds, shieldActions, false);
+      }
+    } else {
+      if (freshCachedNodes != null) {
+        recycleNodeList(freshCachedNodes, null);
+      }
+      // Split-screen companion pane: apply non-empty shields from another package without
+      // clearing the active window's cached state when empty.
+      if (!isActiveWindow
+          && !shieldRects.isEmpty()
+          && !TextUtils.equals(pkg, mCurrentPackage)) {
+        syncMicroShieldOverlays(shieldRects, shieldLabels, shieldRuleIds, shieldActions, false);
+      }
+    }
+    return false;
+  }
+
+  private void triggerAutoWholePageBlockFromElement(
+      AccessibilityNodeInfo root, String pkg, SelfControlManager.CustomElementRule rule) {
+    dismissBrowserScrollSyncCurtain();
+    dismissMicroShieldOverlays();
+    boolean hardHome =
+        SelfControlManager.ELEMENT_ACTION_BLOCK_PAGE_HOME.equals(rule.action);
+    if (isSettingsPackage(pkg)) {
+      if (hardHome) {
+        triggerHardenedSettingsLockout(root, "Whole page blocked: " + rule.name, rule.id);
+      } else {
+        triggerGentleSubscreenBackLockout("Whole page blocked: " + rule.name, rule.id);
+      }
+      return;
+    }
+    if (hardHome) {
+      long now = System.currentTimeMillis();
+      if (now - mLastBackActionMillis >= MIN_BACK_ACTION_INTERVAL_MS) {
+        mLastBackActionMillis = now;
+        mLockoutEvacuatePackage = pkg != null ? pkg : "";
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        performGlobalAction(GLOBAL_ACTION_HOME);
+        showSettingsLockoutOverlay(
+            "Whole page blocked: " + rule.name,
+            /* evacuateToHome= */ true,
+            /* firstAttemptCooldownMs= */ 2500L);
+        SelfControlManager.logBlockedEvent(
+            this, pkg, "Whole page blocked (Hard Lockout): " + rule.name, rule.id);
+        showBlockToast("Whole page blocked: " + rule.name, rule.id);
+      }
+      return;
+    }
+    mLockoutEvacuatePackage = "";
+    triggerSmartExit(
+        pkg,
+        "Whole page blocked: " + rule.name,
+        rule.id,
+        /* forceHome= */ !isBrowserPackage(pkg));
+  }
+
+  private void enforceSwitchOnMatchedNodeOrChild(
+      AccessibilityNodeInfo match,
+      String pkg,
+      SelfControlManager.CustomElementRule rule,
+      boolean wantOn) {
+    if (match.isCheckable()) {
+      enforceSwitchStateIfNeeded(match, pkg, rule, wantOn);
+      return;
+    }
+    AccessibilityNodeInfo childSw = findFirstCheckableDescendant(match, 0);
+    if (childSw != null) {
+      try {
+        enforceSwitchStateIfNeeded(childSw, pkg, rule, wantOn);
+      } finally {
+        childSw.recycle();
+      }
+    }
+  }
+
+  private boolean isProtectedSettingsOrSystemUiPackage(String pkg) {
+    return isSettingsPackage(pkg)
+        || "android".equals(pkg)
+        || pkg.contains("permissioncontroller")
+        || pkg.contains("packageinstaller");
+  }
+
+  private boolean shouldPreserveActiveAppInfoOnPackage(String pkg) {
+    return isProtectedSettingsOrSystemUiPackage(pkg)
+        || shouldPreserveActiveAppInfoOnSystemPackage(pkg, getPackageName());
+  }
+
+  static boolean shouldPreserveActiveAppInfoOnSystemPackage(String pkg, String selfPkg) {
+    if (pkg == null || pkg.isEmpty()) {
+      return false;
+    }
+    return "com.android.systemui".equals(pkg)
+        || "android".equals(pkg)
+        || (selfPkg != null && selfPkg.equals(pkg))
+        || pkg.contains("inputmethod")
+        || pkg.contains("keyboard")
+        || pkg.contains("launcher")
+        || pkg.contains("cocktailbarservice");
+  }
+
+  private void clearActiveProtectedAppInfo() {
+    mActiveProtectedAppInfoPkg = "";
+    mActiveProtectedAppInfoLabel = "";
+    mTentativeAppInfoUntilMs = 0L;
+  }
+
+  private String resolveAndUpdateActiveAppInfoTargetPkg(
+      AccessibilityNodeInfo root,
+      String toolbarTitleLower,
+      String visibleScreenLower,
+      boolean isEffectiveAppOverview,
+      boolean isAppInfoScreen,
+      boolean isStorageSubscreen,
+      boolean isClearDataConfirm,
+      boolean isBatterySubscreen,
+      Map<String, Set<String>> labelsMap,
+      int screenH,
+      boolean canMutateStickyState) {
+    if (isEffectiveAppOverview || "settings".equals(toolbarTitleLower)) {
+      if (canMutateStickyState) {
+        clearActiveProtectedAppInfo();
+      }
+      return "";
+    }
+    if (!isAppInfoScreen
+        && !isStorageSubscreen
+        && !isClearDataConfirm
+        && !isBatterySubscreen) {
+      if (canMutateStickyState) {
+        if (shouldClearProtectedAppInfoForToolbarTitle(toolbarTitleLower)) {
+          clearActiveProtectedAppInfo();
+        } else if (mTentativeAppInfoUntilMs > 0L && System.currentTimeMillis() > mTentativeAppInfoUntilMs) {
+          clearActiveProtectedAppInfo();
+        }
+      }
+      return mActiveProtectedAppInfoPkg;
+    }
+
+    String headerLower = collectAppInfoHeaderTextLower(root, screenH);
+    String matchedPkg = "";
+    String matchedLabel = "";
+    if (!headerLower.isEmpty() && labelsMap != null) {
+      for (Map.Entry<String, Set<String>> entry : labelsMap.entrySet()) {
+        for (String lbl : entry.getValue()) {
+          if (matchesProtectedAppLabel(headerLower, lbl)) {
+            matchedPkg = entry.getKey();
+            matchedLabel = lbl;
+            break;
+          }
+        }
+        if (!matchedPkg.isEmpty()) {
+          break;
+        }
+      }
+    }
+
+    // Fallback for deep OEM App Info layouts (e.g. Samsung One UI SplitPane/CollapsingToolbar)
+    // where the header DFS budget didn't reach the app title node: scan full visibleScreen text.
+    if (matchedPkg.isEmpty()
+        && isAppInfoScreen
+        && !TextUtils.isEmpty(visibleScreenLower)
+        && labelsMap != null) {
+      for (Map.Entry<String, Set<String>> entry : labelsMap.entrySet()) {
+        for (String lbl : entry.getValue()) {
+          if (lbl.length() >= 4 && containsWholePhrase(visibleScreenLower, lbl)) {
+            matchedPkg = entry.getKey();
+            matchedLabel = lbl;
+            break;
+          }
+        }
+        if (!matchedPkg.isEmpty()) {
+          break;
+        }
+      }
+    }
+
+    if (!matchedPkg.isEmpty()) {
+      if (canMutateStickyState) {
+        mActiveProtectedAppInfoPkg = matchedPkg;
+        mActiveProtectedAppInfoLabel = matchedLabel;
+        mTentativeAppInfoUntilMs = 0L;
+      }
+      return matchedPkg;
+    }
+
+    // If an explicit app-entity header is visible at the top of App Info and did NOT match any
+    // protected app, clear sticky state so an unprotected app never inherits previous shields.
+    if (isAppInfoScreen && hasExplicitNonMatchingAppEntityHeader(root, screenH, labelsMap)) {
+      if (canMutateStickyState) {
+        clearActiveProtectedAppInfo();
+      }
+      return "";
+    }
+    // We confirmed this window IS App Info / Storage / Battery without a conflicting app header
+    // (e.g. header scrolled off above viewport). Disarm the tentative deadline so switching apps
+    // while scrolled down never drops shields after 500ms.
+    if (canMutateStickyState && mTentativeAppInfoUntilMs > 0L) {
+      mTentativeAppInfoUntilMs = 0L;
+    }
+    return mActiveProtectedAppInfoPkg;
+  }
+
+  private static int computeWindowTopRegionCutoffY(AccessibilityNodeInfo root, int screenH, float fraction) {
+    if (root != null) {
+      Rect winBounds = new Rect();
+      root.getBoundsInScreen(winBounds);
+      if (!winBounds.isEmpty() && winBounds.height() > 100) {
+        return winBounds.top + Math.max(Math.round(winBounds.height() * fraction), 260);
+      }
+    }
+    return screenH > 0 ? Math.max(dpToPxStaticFallback(screenH, fraction), 320) : 950;
+  }
+
+  private static String collectAppInfoHeaderTextLower(AccessibilityNodeInfo root, int screenH) {
+    StringBuilder sb = new StringBuilder(192);
+    collectTopHeadersDfs(root, 0, new int[] {0}, sb);
+    int topCutoffY = computeWindowTopRegionCutoffY(root, screenH, 0.50f);
+    collectAppInfoTopRegionDfs(root, 0, new int[] {0}, topCutoffY, sb);
+    return sb.toString().toLowerCase(Locale.ROOT).trim();
+  }
+
+  private static int dpToPxStaticFallback(int screenH, float fraction) {
+    return Math.round(screenH * fraction);
+  }
+
+  private static void collectAppInfoTopRegionDfs(
+      AccessibilityNodeInfo node, int depth, int[] visited, int topCutoffY, StringBuilder sb) {
+    if (node == null || depth > 18 || visited[0] > 300 || sb.length() > 700) {
+      return;
+    }
+    visited[0]++;
+    if (!node.isVisibleToUser() || node.isEditable()) {
+      return;
+    }
+    CharSequence txt = node.getText();
+    if (txt != null && txt.length() > 0) {
+      Rect b = new Rect();
+      node.getBoundsInScreen(b);
+      if (b.bottom > 0 && b.top <= topCutoffY) {
+        sb.append(txt).append(' ');
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 14; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          collectAppInfoTopRegionDfs(c, depth + 1, visited, topCutoffY, sb);
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+  }
+
+  private static boolean hasExplicitNonMatchingAppEntityHeader(
+      AccessibilityNodeInfo root, int screenH, Map<String, Set<String>> labelsMap) {
+    if (root == null) {
+      return false;
+    }
+    int topCutoffY = computeWindowTopRegionCutoffY(root, screenH, 0.42f);
+    List<AccessibilityNodeInfo> headerNodes = new ArrayList<>();
+    findEntityHeaderTitleNodesDfs(root, 0, new int[] {0}, topCutoffY, headerNodes);
+    try {
+      for (AccessibilityNodeInfo h : headerNodes) {
+        CharSequence t = h.getText();
+        if (t == null) {
+          continue;
+        }
+        String hl = t.toString().toLowerCase(Locale.ROOT).trim();
+        if (hl.length() < 2
+            || "app info".equals(hl)
+            || "app details".equals(hl)
+            || "storage".equals(hl)
+            || "battery".equals(hl)
+            || "installed".equals(hl)) {
+          continue;
+        }
+        boolean matchesAnyProtected = false;
+        if (labelsMap != null) {
+          for (Set<String> lbls : labelsMap.values()) {
+            for (String lbl : lbls) {
+              if (matchesProtectedAppLabel(hl, lbl)) {
+                matchesAnyProtected = true;
+                break;
+              }
+            }
+            if (matchesAnyProtected) {
+              break;
+            }
+          }
+        }
+        if (!matchesAnyProtected) {
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      recycleNodeList(headerNodes, null);
+    }
+  }
+
+  private static void findEntityHeaderTitleNodesDfs(
+      AccessibilityNodeInfo node,
+      int depth,
+      int[] visited,
+      int topCutoffY,
+      List<AccessibilityNodeInfo> out) {
+    if (node == null || depth > 14 || visited[0] > 90 || out.size() >= 4) {
+      return;
+    }
+    visited[0]++;
+    if (!node.isVisibleToUser()) {
+      return;
+    }
+    String vid = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+    if ((vid.contains("entity_header_title") || vid.endsWith(":id/app_name"))
+        && node.getText() != null) {
+      Rect b = new Rect();
+      node.getBoundsInScreen(b);
+      if (b.bottom > 0 && b.top <= topCutoffY) {
+        out.add(AccessibilityNodeInfo.obtain(node));
+        return;
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 14; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          findEntityHeaderTitleNodesDfs(c, depth + 1, visited, topCutoffY, out);
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+  }
+
+  private void collectProtectedAppsSettingsShieldsAndLocks(
+      AccessibilityNodeInfo root,
+      String pkg,
+      boolean isActiveWindow,
+      List<Rect> shieldRects,
+      List<String> shieldLabels,
+      List<String> shieldRuleIds,
+      List<String> shieldActions,
+      List<AccessibilityNodeInfo> freshCachedNodes,
+      List<SelfControlManager.CustomElementRule> freshCachedRules,
+      List<String> freshCachedRuleIds,
+      List<String> freshCachedLabels,
+      Rect windowBounds,
+      int screenW,
+      int screenH) {
+    if (SelfControlManager.isSafeSpecialPermissionPassActive(this)) {
+      return;
+    }
+    Set<String> companions = SelfControlManager.getExpandedProtectedCompanionPackages(this);
+    Set<String> allProtectedTargets = new java.util.LinkedHashSet<>(companions);
+    allProtectedTargets.add(getPackageName());
+    Map<String, Set<String>> labelsMap = getCompanionLabelsCached(allProtectedTargets);
+    if (labelsMap.isEmpty()) {
+      return;
+    }
+
+    SettingsScreenInfo settingsInfo = collectSettingsScreenInfo(root, pkg, isActiveWindow);
+    if (settingsInfo.isSearchScreen) {
+      if (isActiveWindow) {
+        clearActiveProtectedAppInfo();
+      }
+      return;
+    }
+    String headerLower = collectToolbarAndHeaderLower(root);
+    boolean isA11yScreen =
+        headerLower.contains("accessibility")
+            || headerLower.contains("installed apps")
+            || headerLower.contains("installed services")
+            || headerLower.contains("downloaded");
+    boolean lockA11ySelf = SelfControlManager.isLockAccessibilityInSettingsEnabled(this);
+
+    boolean isAppsListActivity =
+        mCurrentActivity != null
+            && (mCurrentActivity.contains("ManageApplications")
+                || mCurrentActivity.contains("ManageApps"));
+    boolean baseAppsOverview =
+        isAppsListOrOverviewToolbarTitle(settingsInfo.toolbarTitle)
+            || (isAppsListActivity && !settingsInfo.hasSwitch);
+    boolean isAppsListOverviewScreen =
+        isEffectiveAppOverviewScreen(
+            settingsInfo.toolbarTitle, settingsInfo.visibleScreen, baseAppsOverview);
+
+    boolean isAppInfoScreen =
+        isAppInfoScreenContent(
+            mCurrentActivity,
+            settingsInfo.toolbarTitle,
+            settingsInfo.visibleScreen,
+            isAppsListOverviewScreen);
+    boolean isStorageSubscreen =
+        isAppStorageSubscreenContent(
+            settingsInfo.toolbarTitle, settingsInfo.visibleScreen, isAppsListOverviewScreen);
+    boolean isClearDataConfirm = isClearDataConfirmationDialog(settingsInfo.visibleScreen);
+    boolean isBatterySubscreen =
+        isAppBatterySubscreenContent(
+            settingsInfo.visibleScreen, isAppsListOverviewScreen, isAppInfoScreen);
+
+    String activeTargetPkg =
+        resolveAndUpdateActiveAppInfoTargetPkg(
+            root,
+            settingsInfo.toolbarTitle,
+            settingsInfo.visibleScreen,
+            isAppsListOverviewScreen,
+            isAppInfoScreen,
+            isStorageSubscreen,
+            isClearDataConfirm,
+            isBatterySubscreen,
+            labelsMap,
+            screenH,
+            isActiveWindow);
+    String activeTargetLabel =
+        !TextUtils.isEmpty(mActiveProtectedAppInfoLabel)
+            ? mActiveProtectedAppInfoLabel
+            : activeTargetPkg;
+
+    boolean allowAppButtonShields =
+        !TextUtils.isEmpty(activeTargetPkg)
+            && !isA11yScreen
+            && !isAppsListOverviewScreen
+            && (isAppInfoScreen || isStorageSubscreen || isBatterySubscreen);
+
+    boolean activeIsSelf = getPackageName().equals(activeTargetPkg);
+    boolean activeLockAppInfo =
+        activeIsSelf
+            || (!TextUtils.isEmpty(activeTargetPkg)
+                && SelfControlManager.hasGuardianAppOption(
+                    this, activeTargetPkg, SelfControlManager.GUARDIAN_OPT_APP_INFO));
+    boolean activeLockUninstall =
+        activeIsSelf
+            || (!TextUtils.isEmpty(activeTargetPkg)
+                && SelfControlManager.hasGuardianAppOption(
+                    this, activeTargetPkg, SelfControlManager.GUARDIAN_OPT_UNINSTALL));
+    boolean activeLockPerms =
+        activeIsSelf
+            || (!TextUtils.isEmpty(activeTargetPkg)
+                && SelfControlManager.hasGuardianAppOption(
+                    this, activeTargetPkg, SelfControlManager.GUARDIAN_OPT_PERMISSIONS));
+
+    boolean skipOsUserControl = false;
+    if (!activeIsSelf && !TextUtils.isEmpty(activeTargetPkg)) {
+      refreshDpmStatusCacheIfNeeded(activeTargetPkg);
+      skipOsUserControl = mCachedDpmUserControlDisabled;
+      if (mCachedDpmUninstallBlocked) {
+        activeLockUninstall = false;
+      }
+    }
+
+    int[] dfsVisited = new int[] {0};
+    boolean[] dfsHitCap = new boolean[] {false};
+    collectProtectedRowsDfs(
+        root,
+        0,
+        dfsVisited,
+        dfsHitCap,
+        pkg,
+        labelsMap,
+        isA11yScreen,
+        lockA11ySelf,
+        allowAppButtonShields ? activeTargetPkg : "",
+        activeTargetLabel,
+        activeIsSelf,
+        activeLockAppInfo,
+        activeLockUninstall,
+        activeLockPerms,
+        skipOsUserControl,
+        shieldRects,
+        shieldLabels,
+        shieldRuleIds,
+        shieldActions,
+        freshCachedNodes,
+        freshCachedRules,
+        freshCachedRuleIds,
+        freshCachedLabels,
+        windowBounds,
+        screenW,
+        screenH);
+
+    // Fallback to findAccessibilityNodeInfosByText only when DFS hit a depth/node budget or found
+    // nothing, avoiding redundant Binder IPC tree searches on every Settings frame.
+    if (allowAppButtonShields
+        && shieldRects.size() < MAX_MICRO_SHIELD_SLOTS
+        && (shieldRects.isEmpty() || dfsVisited[0] > 700 || dfsHitCap[0])) {
+      collectAppInfoButtonsByText(
+          root,
+          pkg,
+          activeTargetPkg,
+          activeTargetLabel,
+          activeIsSelf,
+          activeLockAppInfo,
+          activeLockUninstall,
+          activeLockPerms,
+          skipOsUserControl,
+          shieldRects,
+          shieldLabels,
+          shieldRuleIds,
+          shieldActions,
+          freshCachedNodes,
+          freshCachedRules,
+          freshCachedRuleIds,
+          freshCachedLabels,
+          windowBounds,
+          screenW,
+          screenH);
+    }
+  }
+
+  private void refreshDpmStatusCacheIfNeeded(String targetPkg) {
+    long now = System.currentTimeMillis();
+    if (TextUtils.equals(mCachedDpmStatusPkg, targetPkg) && now - mCachedDpmStatusMs < 2000L) {
+      return;
+    }
+    mCachedDpmStatusPkg = targetPkg;
+    mCachedDpmStatusMs = now;
+    mCachedDpmUserControlDisabled =
+        SelfControlManager.isOsUserControlDisabledForPackage(this, targetPkg);
+    mCachedDpmUninstallBlocked =
+        SelfControlManager.isOsUninstallBlockedForPackage(this, targetPkg);
+  }
+
+  private void collectAppInfoButtonsByText(
+      AccessibilityNodeInfo root,
+      String pkg,
+      String activePkg,
+      String activeLabel,
+      boolean isSelf,
+      boolean lockAppInfo,
+      boolean lockUninstall,
+      boolean lockPerms,
+      boolean skipOsUserControl,
+      List<Rect> shieldRects,
+      List<String> shieldLabels,
+      List<String> shieldRuleIds,
+      List<String> shieldActions,
+      List<AccessibilityNodeInfo> freshCachedNodes,
+      List<SelfControlManager.CustomElementRule> freshCachedRules,
+      List<String> freshCachedRuleIds,
+      List<String> freshCachedLabels,
+      Rect windowBounds,
+      int screenW,
+      int screenH) {
+    if (root == null || shieldRects.size() >= MAX_MICRO_SHIELD_SLOTS) {
+      return;
+    }
+    List<String> keywords = new ArrayList<>(12);
+    if (lockAppInfo) {
+      if (!skipOsUserControl) {
+        keywords.add("Force stop");
+        keywords.add("Disable");
+        keywords.add("Deactivate");
+        keywords.add("Turn off");
+      }
+      keywords.add("Storage");
+      keywords.add("Battery");
+      keywords.add("Autostart");
+      keywords.add("Auto-start");
+      keywords.add("Auto launch");
+      keywords.add("Clear data");
+      keywords.add("Clear storage");
+      keywords.add("Clear cache");
+      keywords.add("Manage space");
+      keywords.add("Manage storage");
+    }
+    if (lockUninstall) {
+      keywords.add("Uninstall");
+    }
+    if (lockPerms) {
+      keywords.add("Pause app activity");
+      keywords.add("Remove permissions");
+      keywords.add("Put app to sleep");
+      keywords.add("Appear on top");
+      keywords.add("Display over other apps");
+      keywords.add("Change system settings");
+      keywords.add("Modify system settings");
+    }
+    for (String kw : keywords) {
+      if (shieldRects.size() >= MAX_MICRO_SHIELD_SLOTS) {
+        break;
+      }
+      List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(kw);
+      if (found == null || found.isEmpty()) {
+        continue;
+      }
+      try {
+        for (AccessibilityNodeInfo hit : found) {
+          if (hit == null || shieldRects.size() >= MAX_MICRO_SHIELD_SLOTS || !hit.isVisibleToUser()) {
+            continue;
+          }
+          AccessibilityNodeInfo target = null;
+          if ((hit.isClickable() || hit.isCheckable()) && !isScrollableListContainer(hit)) {
+            target = AccessibilityNodeInfo.obtain(hit);
+          } else {
+            target = findEnclosingClickableRow(hit);
+          }
+          if (target == null) {
+            continue;
+          }
+          try {
+            if (isScrollableListContainer(target)
+                || isProtectedSearchField(target)
+                || !target.isVisibleToUser()) {
+              continue;
+            }
+            Rect b = new Rect();
+            target.getBoundsInScreen(b);
+            if (b.height() < dpToPx(20) || b.height() > dpToPx(170)) {
+              continue;
+            }
+            String primaryLower = extractCleanPrimaryLabel(target, 90).toLowerCase(Locale.ROOT);
+            if (shouldShieldAppPageControl(
+                primaryLower, isSelf, lockAppInfo, lockUninstall, lockPerms, skipOsUserControl)) {
+              applyShieldAndSwitchProtectionForNode(
+                  target,
+                  pkg,
+                  "Protected (" + activeLabel + "): " + primaryLower,
+                  "guard_btn_" + activePkg,
+                  primaryLower,
+                  shieldRects,
+                  shieldLabels,
+                  shieldRuleIds,
+                  shieldActions,
+                  freshCachedNodes,
+                  freshCachedRules,
+                  freshCachedRuleIds,
+                  freshCachedLabels,
+                  windowBounds,
+                  screenW,
+                  screenH);
+            }
+          } finally {
+            target.recycle();
+          }
+        }
+      } finally {
+        recycleNodeList(found, null);
+      }
+    }
+  }
+
+  private void collectProtectedRowsDfs(
+      AccessibilityNodeInfo node,
+      int depth,
+      int[] visited,
+      boolean[] hitCap,
+      String pkg,
+      Map<String, Set<String>> labelsMap,
+      boolean isA11yScreen,
+      boolean lockA11ySelf,
+      String activeHeaderPkg,
+      String activeHeaderLabel,
+      boolean activeIsSelf,
+      boolean activeLockAppInfo,
+      boolean activeLockUninstall,
+      boolean activeLockPerms,
+      boolean skipOsUserControl,
+      List<Rect> shieldRects,
+      List<String> shieldLabels,
+      List<String> shieldRuleIds,
+      List<String> shieldActions,
+      List<AccessibilityNodeInfo> freshCachedNodes,
+      List<SelfControlManager.CustomElementRule> freshCachedRules,
+      List<String> freshCachedRuleIds,
+      List<String> freshCachedLabels,
+      Rect windowBounds,
+      int screenW,
+      int screenH) {
+    if (node == null || shieldRects.size() >= MAX_MICRO_SHIELD_SLOTS) {
+      return;
+    }
+    if (depth > 26 || visited[0] > 750) {
+      hitCap[0] = true;
+      return;
+    }
+    visited[0]++;
+    if (!node.isVisibleToUser()) {
+      return;
+    }
+
+    if ((node.isClickable() || node.isCheckable()) && !isScrollableListContainer(node)) {
+      Rect b = new Rect();
+      node.getBoundsInScreen(b);
+      if (b.height() >= dpToPx(20) && b.height() <= dpToPx(170)) {
+        String primaryLower = extractCleanPrimaryLabel(node, 90).toLowerCase(Locale.ROOT);
+        if (!primaryLower.isEmpty()) {
+          String matchedPkg = "";
+          String matchedLabel = "";
+
+          // Check row primary title against CoreDPC & Guardian Apps
+          for (Map.Entry<String, Set<String>> entry : labelsMap.entrySet()) {
+            for (String lbl : entry.getValue()) {
+              if (matchesProtectedAppLabel(primaryLower, lbl)) {
+                matchedPkg = entry.getKey();
+                matchedLabel = lbl;
+                break;
+              }
+            }
+            if (!matchedPkg.isEmpty()) {
+              break;
+            }
+          }
+
+          boolean protectFromRowMatch = false;
+          if (!matchedPkg.isEmpty()) {
+            boolean isSelf = getPackageName().equals(matchedPkg);
+            if (isA11yScreen) {
+              protectFromRowMatch =
+                  isSelf
+                      ? lockA11ySelf
+                      : SelfControlManager.hasGuardianAppOption(
+                          this, matchedPkg, SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG);
+            } else {
+              // On Settings > Apps list, only shield CoreDPC itself; Guardian Companion Apps are
+              // inspectable and guarded on their dangerous App Info / Storage / Battery controls.
+              protectFromRowMatch = isSelf;
+            }
+          }
+
+          boolean protectDangerousButtonOnAppPage =
+              !activeHeaderPkg.isEmpty()
+                  && !isProtectedSearchField(node)
+                  && shouldShieldAppPageControl(
+                      primaryLower,
+                      activeIsSelf,
+                      activeLockAppInfo,
+                      activeLockUninstall,
+                      activeLockPerms,
+                      skipOsUserControl);
+
+          if (protectFromRowMatch || protectDangerousButtonOnAppPage) {
+            String guardTitle =
+                protectFromRowMatch
+                    ? ("Protected: " + matchedLabel)
+                    : ("Protected (" + activeHeaderLabel + "): " + primaryLower);
+            String ruleId =
+                protectFromRowMatch ? ("guard_" + matchedPkg) : ("guard_btn_" + activeHeaderPkg);
+            if (applyShieldAndSwitchProtectionForNode(
+                node,
+                pkg,
+                guardTitle,
+                ruleId,
+                primaryLower,
+                shieldRects,
+                shieldLabels,
+                shieldRuleIds,
+                shieldActions,
+                freshCachedNodes,
+                freshCachedRules,
+                freshCachedRuleIds,
+                freshCachedLabels,
+                windowBounds,
+                screenW,
+                screenH)) {
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          collectProtectedRowsDfs(
+              c,
+              depth + 1,
+              visited,
+              hitCap,
+              pkg,
+              labelsMap,
+              isA11yScreen,
+              lockA11ySelf,
+              activeHeaderPkg,
+              activeHeaderLabel,
+              activeIsSelf,
+              activeLockAppInfo,
+              activeLockUninstall,
+              activeLockPerms,
+              skipOsUserControl,
+              shieldRects,
+              shieldLabels,
+              shieldRuleIds,
+              shieldActions,
+              freshCachedNodes,
+              freshCachedRules,
+              freshCachedRuleIds,
+              freshCachedLabels,
+              windowBounds,
+              screenW,
+              screenH);
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+  }
+
+  private boolean applyShieldAndSwitchProtectionForNode(
+      AccessibilityNodeInfo node,
+      String pkg,
+      String guardTitle,
+      String ruleId,
+      String primaryLower,
+      List<Rect> shieldRects,
+      List<String> shieldLabels,
+      List<String> shieldRuleIds,
+      List<String> shieldActions,
+      List<AccessibilityNodeInfo> freshCachedNodes,
+      List<SelfControlManager.CustomElementRule> freshCachedRules,
+      List<String> freshCachedRuleIds,
+      List<String> freshCachedLabels,
+      Rect windowBounds,
+      int screenW,
+      int screenH) {
+    AccessibilityNodeInfo sw =
+        node.isCheckable()
+            ? AccessibilityNodeInfo.obtain(node)
+            : findFirstCheckableDescendant(node, 0);
+    if (sw != null) {
+      try {
+        boolean wantOn = shouldProtectedRowSwitchStayOn(primaryLower);
+        SelfControlManager.CustomElementRule syntheticRule =
+            new SelfControlManager.CustomElementRule(
+                ruleId,
+                guardTitle,
+                pkg,
+                "",
+                "",
+                primaryLower,
+                "",
+                wantOn
+                    ? SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_ON
+                    : SelfControlManager.ELEMENT_ACTION_SHIELD_AND_REVERT_OFF,
+                true,
+                0L);
+        enforceSwitchStateIfNeeded(sw, pkg, syntheticRule, wantOn);
+      } finally {
+        sw.recycle();
+      }
+    }
+    String guardBoxAction = SelfControlManager.getProtectedGuardBoxAction(this);
+    SelfControlManager.CustomElementRule shieldRule =
+        new SelfControlManager.CustomElementRule(
+            ruleId,
+            guardTitle,
+            pkg,
+            "",
+            "",
+            "",
+            "",
+            guardBoxAction,
+            true,
+            0L);
+    Rect r = computeShieldRectForNode(node, shieldRule, windowBounds, screenW, screenH);
+    if (r != null
+        && addUniqueShieldRect(
+            shieldRects, shieldLabels, shieldRuleIds, shieldActions, r, guardTitle, ruleId, shieldRule.action)) {
+      if (freshCachedNodes != null && freshCachedNodes.size() < MAX_MICRO_SHIELD_SLOTS) {
+        freshCachedNodes.add(AccessibilityNodeInfo.obtain(node));
+        freshCachedRules.add(shieldRule);
+        freshCachedRuleIds.add(ruleId);
+        freshCachedLabels.add(guardTitle);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private static boolean addUniqueShieldRect(
+      List<Rect> shieldRects,
+      List<String> shieldLabels,
+      List<String> shieldRuleIds,
+      List<String> shieldActions,
+      Rect candidate,
+      String label,
+      String ruleId,
+      String action) {
+    if (candidate == null || candidate.isEmpty()) {
+      return false;
+    }
+    for (Rect existing : shieldRects) {
+      if (Math.abs(existing.centerX() - candidate.centerX()) <= 24
+          && Math.abs(existing.centerY() - candidate.centerY()) <= 24
+          && Math.abs(existing.width() - candidate.width()) <= 48
+          && Math.abs(existing.height() - candidate.height()) <= 36) {
+        return false;
+      }
+    }
+    shieldRects.add(candidate);
+    shieldLabels.add(label);
+    shieldRuleIds.add(ruleId);
+    shieldActions.add(action);
+    return true;
+  }
+
+  private static boolean isProtectedSearchField(AccessibilityNodeInfo node) {
+    if (node == null || node.isEditable()) {
+      return true;
+    }
+    String vid = node.getViewIdResourceName();
+    return vid != null && vid.toLowerCase(Locale.ROOT).contains("search");
+  }
+
+  private static boolean shouldProtectedRowSwitchStayOn(String rowPrimaryLower) {
+    if (rowPrimaryLower == null) {
+      return true;
+    }
+    return !(rowPrimaryLower.contains("pause")
+        || rowPrimaryLower.contains("sleep")
+        || rowPrimaryLower.contains("remove permissions")
+        || rowPrimaryLower.contains("unused")
+        || rowPrimaryLower.contains("revoke")
+        || rowPrimaryLower.contains("restrict"));
+  }
+
+  private static boolean matchesProtectedAppLabel(String rowLower, String label) {
+    if (TextUtils.isEmpty(rowLower) || TextUtils.isEmpty(label) || label.length() < 3) {
+      return false;
+    }
+    if (rowLower.equals(label)
+        || rowLower.startsWith(label + " ")
+        || rowLower.startsWith(label + "\n")) {
+      return true;
+    }
+    if ("coredpc".equals(label) || "core dpc".equals(label) || "testdpc".equals(label)) {
+      return rowLower.contains(label);
+    }
+    int idx = rowLower.indexOf(label);
+    if (idx < 0 || label.length() < 5) {
+      return false;
+    }
+    boolean startOk = idx == 0 || !Character.isLetterOrDigit(rowLower.charAt(idx - 1));
+    int end = idx + label.length();
+    boolean endOk =
+        end >= rowLower.length() || !Character.isLetterOrDigit(rowLower.charAt(end));
+    return startOk && endOk;
+  }
+
+  private static String collectToolbarAndHeaderLower(AccessibilityNodeInfo root) {
+    StringBuilder sb = new StringBuilder(128);
+    collectTopHeadersDfs(root, 0, new int[] {0}, sb);
+    return sb.toString().toLowerCase(Locale.ROOT).trim();
+  }
+
+  private static void collectTopHeadersDfs(
+      AccessibilityNodeInfo node, int depth, int[] visited, StringBuilder sb) {
+    if (node == null || depth > 7 || visited[0] > 45 || sb.length() > 300) {
+      return;
+    }
+    visited[0]++;
+    CharSequence cls = node.getClassName();
+    String vid = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+    boolean isToolbarOrHeader =
+        (cls != null && cls.toString().contains("Toolbar"))
+            || vid.contains("action_bar")
+            || vid.contains("collapsing_toolbar")
+            || vid.contains("entity_header")
+            || depth <= 4;
+    if (isToolbarOrHeader && node.isVisibleToUser() && node.getText() != null) {
+      sb.append(node.getText()).append(' ');
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 12; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          collectTopHeadersDfs(c, depth + 1, visited, sb);
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+  }
+
+  private void enforceSwitchStateIfNeeded(
+      AccessibilityNodeInfo switchNode,
+      String pkg,
+      SelfControlManager.CustomElementRule rule,
+      boolean wantOn) {
+    if (switchNode == null || !switchNode.isCheckable() || switchNode.isChecked() == wantOn) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    Long lastMs = mLastSwitchRevertMillis.get(rule.id);
+    if (lastMs != null && (now - lastMs) < 90L) {
+      return;
+    }
+    mLastSwitchRevertMillis.put(rule.id, now);
+    boolean clicked = switchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+    if (!clicked) {
+      AccessibilityNodeInfo parent = switchNode.getParent();
+      if (parent != null) {
+        try {
+          if (parent.isClickable()) {
+            clicked = parent.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+          }
+        } finally {
+          parent.recycle();
+        }
+      }
+    }
+    Log.i(
+        TAG,
+        "Switch auto-revert ("
+            + (wantOn ? "ON" : "OFF")
+            + ") clicked="
+            + clicked
+            + " for rule="
+            + rule.name);
+    SelfControlManager.logBlockedEvent(
+        this,
+        pkg,
+        "Switch locked " + (wantOn ? "ON" : "OFF") + ": " + rule.name,
+        rule.id);
+    Toast.makeText(
+            getApplicationContext(),
+            "Locked " + (wantOn ? "ON" : "OFF") + ": " + rule.name,
+            Toast.LENGTH_SHORT)
+        .show();
+  }
+
+  private List<AccessibilityNodeInfo> findMatchingNodesForRule(
+      AccessibilityNodeInfo root,
+      SelfControlManager.CustomElementRule rule,
+      String screenTextLower) {
+    return findMatchingNodesForRule(root, rule, screenTextLower, true);
+  }
+
+  /**
+   * Returns {@code true} for auto-generated/ephemeral HTML element IDs (such as MediaWiki Parsoid
+   * short hashes {@code mwBg}/{@code mwBw} or CSS-in-JS tokens) that rotate between reloads.
+   */
+  static boolean isLikelyEphemeralDomId(String viewId) {
+    if (viewId == null || viewId.isEmpty() || viewId.contains(":id/")) {
+      return false;
+    }
+    String clean = viewId.trim();
+    if (clean.length() < 2) {
+      return true;
+    }
+    if (clean.length() <= 6
+        && (clean.startsWith("mw") || clean.startsWith("MW"))
+        && !clean.contains("-")) {
+      return true;
+    }
+    String lower = clean.toLowerCase(Locale.ROOT);
+    return lower.startsWith("css-")
+        || lower.startsWith("sc-")
+        || lower.startsWith("radix-")
+        || lower.startsWith("ember")
+        || lower.startsWith(":r");
+  }
+
+  private static boolean hasNonEmptyOnScreenBounds(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    Rect b = new Rect();
+    node.getBoundsInScreen(b);
+    return b.width() > 0 && b.height() > 0;
+  }
+
+  private List<AccessibilityNodeInfo> findMatchingNodesForRule(
+      AccessibilityNodeInfo root,
+      SelfControlManager.CustomElementRule rule,
+      String screenTextLower,
+      boolean allowSlowDfs) {
+    List<AccessibilityNodeInfo> results = new ArrayList<>();
+    if (root == null) {
+      return results;
+    }
+
+    boolean isWebTree = isWebWindowTree(root);
+
+    // Fast path: Binder ViewId lookup when viewId is provided
+    if (!rule.viewId.isEmpty()) {
+      List<String> viewIdCandidates = new ArrayList<>(4);
+      if (rule.viewId.contains(":id/")) {
+        viewIdCandidates.add(rule.viewId);
+      } else {
+        if (isWebTree) {
+          viewIdCandidates.add(rule.viewId);
+        }
+        if (!"*".equals(rule.targetPackage)) {
+          viewIdCandidates.add(rule.targetPackage + ":id/" + rule.viewId);
+        }
+        viewIdCandidates.add("android:id/" + rule.viewId);
+        if (!isWebTree) {
+          viewIdCandidates.add(rule.viewId);
+        }
+      }
+      for (String candId : viewIdCandidates) {
+        List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByViewId(candId);
+        if (found != null && !found.isEmpty()) {
+          for (AccessibilityNodeInfo n : found) {
+            if (n == null) {
+              continue;
+            }
+            if (results.size() < 6
+                && n.isVisibleToUser()
+                && hasNonEmptyOnScreenBounds(n)
+                && nodeMatchesTextAndRow(n, rule)) {
+              results.add(n);
+            } else {
+              n.recycle();
+            }
+          }
+          if (!results.isEmpty()) {
+            return results;
+          }
+        }
+      }
+    }
+
+    // Fast path #2: in-process Binder text search before falling back to deep cross-process DFS.
+    // Avoids traversing large Chromium DOM trees when matching visible text nodes.
+    if (!rule.textMatch.isEmpty()) {
+      List<AccessibilityNodeInfo> foundByText = root.findAccessibilityNodeInfosByText(rule.textMatch);
+      if (foundByText != null && !foundByText.isEmpty()) {
+        for (AccessibilityNodeInfo n : foundByText) {
+          if (n == null) {
+            continue;
+          }
+          if (results.size() < 6
+              && n.isVisibleToUser()
+              && hasNonEmptyOnScreenBounds(n)
+              && nodeMatchesRuleDirect(n, rule)) {
+            results.add(n);
+          } else {
+            n.recycle();
+          }
+        }
+        if (!results.isEmpty()) {
+          return results;
+        }
+      }
+    }
+
+    if (!allowSlowDfs) {
+      // If findByText missed a label exposed only via contentDescription/tooltipText/stateDescription,
+      // allow a bounded DFS during scroll so ARIA-labeled web controls keep protection.
+      if (rule.textMatch.isEmpty() && rule.rowContextText.isEmpty()) {
+        return results;
+      }
+      int[] visitedFast = new int[] {0};
+      findMatchingNodesDfs(
+          root, rule, results, 0, visitedFast, isWebTree ? 48 : 18, isWebTree ? 650 : 140);
+      return results;
+    }
+
+    // Fallback: bounded DFS traversal for nodes without an exact ViewId or indexed text match.
+    // Real Chromium pages expose 1,000-2,500+ nodes across deep DOM trees.
+    int maxDepth = isWebTree ? 64 : 22;
+    int maxVisited = isWebTree ? 2400 : 180;
+    int[] visited = new int[] {0};
+    findMatchingNodesDfs(root, rule, results, 0, visited, maxDepth, maxVisited);
+    return results;
+  }
+
+  private void findMatchingNodesDfs(
+      AccessibilityNodeInfo node,
+      SelfControlManager.CustomElementRule rule,
+      List<AccessibilityNodeInfo> results,
+      int depth,
+      int[] visited,
+      int maxDepth,
+      int maxVisited) {
+    if (node == null || depth > maxDepth || visited[0] > maxVisited || results.size() >= 6) {
+      return;
+    }
+    visited[0]++;
+    boolean visible = node.isVisibleToUser();
+    int childCount = node.getChildCount();
+    if (!visible && childCount == 0) {
+      return;
+    }
+    boolean hasBounds = hasNonEmptyOnScreenBounds(node);
+    if (visible && hasBounds && nodeMatchesRuleDirect(node, rule)) {
+      results.add(AccessibilityNodeInfo.obtain(node));
+      // Don't descend into an already-matched button/row subtree
+      return;
+    }
+    for (int i = 0; i < childCount; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          findMatchingNodesDfs(child, rule, results, depth + 1, visited, maxDepth, maxVisited);
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+  }
+
+  private boolean nodeMatchesRuleDirect(
+      AccessibilityNodeInfo node, SelfControlManager.CustomElementRule rule) {
+    if (!rule.viewId.isEmpty()) {
+      String vid =
+          node.getViewIdResourceName() != null
+              ? node.getViewIdResourceName().toLowerCase(Locale.ROOT).trim()
+              : "";
+      if (!matchesViewIdSpec(vid, rule.viewId)) {
+        return false;
+      }
+    }
+    return nodeMatchesTextAndRow(node, rule);
+  }
+
+  private boolean nodeMatchesTextAndRow(
+      AccessibilityNodeInfo node, SelfControlManager.CustomElementRule rule) {
+    if (!rule.textMatch.isEmpty()) {
+      StringBuilder ownSb = new StringBuilder();
+      appendNodeLabels(node, ownSb);
+      String own = collapseWhitespaceLower(ownSb);
+      if (!own.contains(rule.textMatch)) {
+        boolean matchedText = false;
+        if ((node.isClickable() || node.isCheckable())
+            && node.getChildCount() > 0
+            && node.getChildCount() <= 8
+            && !isScrollableListContainer(node)
+            && !isWebViewContainerNode(node)) {
+          Rect nodeBounds = new Rect();
+          node.getBoundsInScreen(nodeBounds);
+          if (nodeBounds.height() <= dpToPx(220)) {
+            String childTxt = extractNodeAndChildTextsLower(node);
+            matchedText = childTxt.contains(rule.textMatch);
+          }
+        } else if (node.isCheckable() && rule.rowContextText.isEmpty()) {
+          // For Switch/CheckBox leaves whose label lives in the enclosing preference row,
+          // allow textMatch to anchor against the row context when rowContextText is empty.
+          String rowCtx = extractRowContextText(node);
+          matchedText = rowCtx.contains(rule.textMatch);
+        }
+        if (!matchedText) {
+          return false;
+        }
+      }
+    }
+    if (!rule.rowContextText.isEmpty()) {
+      String rowCtx = collapseWhitespaceLower(extractRowContextText(node));
+      if (!rowCtx.contains(rule.rowContextText)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static void appendNodeLabels(AccessibilityNodeInfo node, StringBuilder sb) {
+    if (node == null || sb == null) {
+      return;
+    }
+    if (node.getText() != null) {
+      sb.append(node.getText()).append(' ');
+    }
+    if (node.getContentDescription() != null) {
+      sb.append(node.getContentDescription()).append(' ');
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.getTooltipText() != null) {
+      sb.append(node.getTooltipText()).append(' ');
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && node.getStateDescription() != null) {
+      sb.append(node.getStateDescription()).append(' ');
+    }
+  }
+
+  static String collapseWhitespacePreservingCase(CharSequence cs) {
+    if (cs == null) {
+      return "";
+    }
+    int len = cs.length();
+    if (len == 0) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(len);
+    boolean prevSpace = true;
+    for (int i = 0; i < len; i++) {
+      char c = cs.charAt(i);
+      if (c <= ' ' || Character.isWhitespace(c)) {
+        if (!prevSpace) {
+          sb.append(' ');
+          prevSpace = true;
+        }
+      } else {
+        sb.append(c);
+        prevSpace = false;
+      }
+    }
+    int outLen = sb.length();
+    if (outLen > 0 && sb.charAt(outLen - 1) == ' ') {
+      sb.setLength(outLen - 1);
+    }
+    return sb.toString();
+  }
+
+  static String collapseWhitespaceLower(CharSequence cs) {
+    String clean = collapseWhitespacePreservingCase(cs);
+    return clean.isEmpty() ? "" : clean.toLowerCase(Locale.ROOT);
+  }
+
+  private String buildScreenTextLowerIfNeeded(
+      AccessibilityNodeInfo root,
+      List<SelfControlManager.CustomElementRule> rules,
+      String pkg) {
+    boolean needScreenText = false;
+    for (SelfControlManager.CustomElementRule rule : rules) {
+      if (!rule.screenText.isEmpty()) {
+        needScreenText = true;
+        break;
+      }
+    }
+    if (!needScreenText || root == null) {
+      return null;
+    }
+    boolean isWeb = isWebWindowTree(root);
+    StringBuilder sb = new StringBuilder(512);
+    if (isBrowserPackage(pkg)) {
+      String host = extractBrowserHostFromTree(root, 0, new int[] {0});
+      long nowMs = System.currentTimeMillis();
+      if (!host.isEmpty()) {
+        if (!TextUtils.equals(mLastKnownBrowserHost, host)) {
+          mLastMatchedBrowserShieldMs = 0L;
+        }
+        mLastKnownBrowserPkg = pkg;
+        mLastKnownBrowserHost = host;
+        mLastKnownBrowserHostUpdatedMs = nowMs;
+        sb.append(host).append(' ');
+      } else if (TextUtils.equals(pkg, mLastKnownBrowserPkg)
+          && !TextUtils.isEmpty(mLastKnownBrowserHost)
+          && (nowMs - mLastKnownBrowserHostUpdatedMs) < 15_000L) {
+        sb.append(mLastKnownBrowserHost).append(' ');
+      }
+    }
+    collectVisibleTextInTree(
+        root, sb, 0, new int[] {0}, isWeb ? 36 : 25, isWeb ? 1800 : 600);
+    return sb.toString().toLowerCase(Locale.ROOT);
+  }
+
+  boolean isWebWindowTree(AccessibilityNodeInfo root) {
+    if (root == null) {
+      return false;
+    }
+    CharSequence rootPkg = root.getPackageName();
+    if (rootPkg != null && isBrowserPackage(rootPkg.toString())) {
+      return true;
+    }
+    AccessibilityNodeInfo web = findEmbeddedWebViewNode(root, 0);
+    if (web != null) {
+      if (web != root) {
+        web.recycle();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private static boolean isWebViewContainerNode(AccessibilityNodeInfo node) {
+    if (node == null || node.getClassName() == null) {
+      return false;
+    }
+    String c = node.getClassName().toString();
+    return c.contains("WebView") || c.contains("ContentView") || c.contains("GeckoView");
+  }
+
+  private static boolean isWebContentNode(AccessibilityNodeInfo node, String vid) {
+    if (node == null) {
+      return false;
+    }
+    if (vid == null || !vid.contains(":id/")) {
+      return true;
+    }
+    Bundle extras = node.getExtras();
+    if (extras != null && extras.containsKey("AccessibilityNodeInfo.chromeRole")) {
+      return true;
+    }
+    AccessibilityNodeInfo curr = AccessibilityNodeInfo.obtain(node);
+    try {
+      for (int i = 0; i < 10; i++) {
+        AccessibilityNodeInfo p = curr.getParent();
+        curr.recycle();
+        if (p == null) {
+          curr = null;
+          break;
+        }
+        curr = p;
+        if (isWebViewContainerNode(curr)) {
+          return true;
+        }
+      }
+    } finally {
+      if (curr != null) {
+        curr.recycle();
+      }
+    }
+    return false;
+  }
+
+  private static final String[] BROWSER_URL_VIEW_IDS = {
+    "url_bar",
+    "location_bar_edit_text",
+    "location_bar_text",
+    "location_bar",
+    "toolbar_url_text",
+    "url_bar_text",
+    "url_field",
+    "omnibox_text",
+    "address_bar_edit_text",
+    "address_bar",
+    "mozac_browser_toolbar_url_view"
+  };
+
+  private static String extractHostFromNodeTextOrDesc(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return "";
+    }
+    CharSequence t = node.getText();
+    if (!TextUtils.isEmpty(t)) {
+      String host = SelfControlManager.extractDomainHostFromUrlText(t.toString());
+      if (!host.isEmpty()) {
+        return host;
+      }
+    }
+    CharSequence desc = node.getContentDescription();
+    if (!TextUtils.isEmpty(desc)) {
+      return SelfControlManager.extractDomainHostFromUrlText(desc.toString());
+    }
+    return "";
+  }
+
+  static String extractBrowserHostFromTree(
+      AccessibilityNodeInfo node, int depth, int[] visited) {
+    if (node == null || depth > 24 || visited[0] > 240) {
+      return "";
+    }
+    if (depth == 0 && visited[0] == 0) {
+      CharSequence pkgCs = node.getPackageName();
+      if (!TextUtils.isEmpty(pkgCs)) {
+        String pkg = pkgCs.toString();
+        for (String idSuffix : BROWSER_URL_VIEW_IDS) {
+          List<AccessibilityNodeInfo> urlNodes =
+              node.findAccessibilityNodeInfosByViewId(pkg + ":id/" + idSuffix);
+          if (urlNodes != null && !urlNodes.isEmpty()) {
+            String resolved = "";
+            for (AccessibilityNodeInfo u : urlNodes) {
+              if (u != null) {
+                try {
+                  if (resolved.isEmpty()) {
+                    resolved = extractHostFromNodeTextOrDesc(u);
+                  }
+                } finally {
+                  u.recycle();
+                }
+              }
+            }
+            if (!resolved.isEmpty()) {
+              return resolved;
+            }
+          }
+        }
+      }
+    }
+    if (depth > 0 && isWebViewContainerNode(node)) {
+      return "";
+    }
+    visited[0]++;
+    String vid = node.getViewIdResourceName();
+    if (vid != null) {
+      String lowerId = vid.toLowerCase(Locale.ROOT);
+      if (lowerId.contains(":id/")
+          && (lowerId.contains("url_bar")
+              || lowerId.contains("location_bar")
+              || lowerId.contains("toolbar_url")
+              || lowerId.contains("url_field")
+              || lowerId.contains("omnibox_text")
+              || lowerId.contains("address_bar")
+              || lowerId.contains("mozac_browser_toolbar_url_view"))) {
+        String host = extractHostFromNodeTextOrDesc(node);
+        if (!host.isEmpty()) {
+          return host;
+        }
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          String found = extractBrowserHostFromTree(child, depth + 1, visited);
+          if (!found.isEmpty()) {
+            return found;
+          }
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return "";
+  }
+
+  private static boolean matchesViewIdSpec(String actualVidLower, String specLower) {
+    if (TextUtils.isEmpty(actualVidLower) || TextUtils.isEmpty(specLower)) {
+      return false;
+    }
+    return actualVidLower.equals(specLower)
+        || actualVidLower.endsWith(":id/" + specLower)
+        || actualVidLower.endsWith("/" + specLower);
+  }
+
+  private static String extractNodeAndChildTextsLower(AccessibilityNodeInfo node) {
+    return extractCleanSubtreeTextLower(node);
+  }
+
+  private static boolean isItemizedListContainer(AccessibilityNodeInfo node) {
+    if (node == null || node.getClassName() == null) {
+      return false;
+    }
+    String c = node.getClassName().toString();
+    return c.contains("RecyclerView")
+        || c.contains("ListView")
+        || c.contains("GridView")
+        || c.contains("ExpandableListView")
+        || c.contains("AbsListView");
+  }
+
+  private static boolean isScrollViewContainer(AccessibilityNodeInfo node) {
+    if (node == null || node.getClassName() == null) {
+      return false;
+    }
+    String c = node.getClassName().toString();
+    return c.contains("ScrollView");
+  }
+
+  private static void addUniqueTrimmedText(List<String> out, CharSequence cs) {
+    String trimmed = collapseWhitespacePreservingCase(cs);
+    if (trimmed.isEmpty()) {
+      return;
+    }
+    for (String existing : out) {
+      if (existing.equalsIgnoreCase(trimmed)) {
+        return;
+      }
+    }
+    out.add(trimmed);
+  }
+
+  private static void collectUniqueNodeTexts(
+      AccessibilityNodeInfo node, List<String> out, int depth, int maxDepth) {
+    if (node == null || depth > maxDepth || out.size() >= 12) {
+      return;
+    }
+    addUniqueTrimmedText(out, node.getText());
+    addUniqueTrimmedText(out, node.getContentDescription());
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      addUniqueTrimmedText(out, node.getTooltipText());
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          collectUniqueNodeTexts(c, out, depth + 1, maxDepth);
+        } finally {
+          try {
+            c.recycle();
+          } catch (Exception ignored) {
+          }
+        }
+      }
+    }
+  }
+
+  private static String extractCleanSubtreeTextLower(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return "";
+    }
+    List<String> parts = new ArrayList<>();
+    collectUniqueNodeTexts(node, parts, 0, 6);
+    if (parts.isEmpty()) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < parts.size(); i++) {
+      if (i > 0) {
+        sb.append(' ');
+      }
+      sb.append(parts.get(i));
+    }
+    return sb.toString().toLowerCase(Locale.ROOT).trim();
+  }
+
+  private static String findPreferredRowTitleText(AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 6) {
+      return "";
+    }
+    String vid = node.getViewIdResourceName();
+    if (vid != null && ("android:id/title".equals(vid) || vid.endsWith(":id/title"))) {
+      CharSequence t = node.getText();
+      if (t != null && !t.toString().trim().isEmpty()) {
+        return t.toString().trim();
+      }
+      CharSequence d = node.getContentDescription();
+      if (d != null && !d.toString().trim().isEmpty()) {
+        return d.toString().trim();
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          String found = findPreferredRowTitleText(c, depth + 1);
+          if (!found.isEmpty()) {
+            return found;
+          }
+        } finally {
+          try {
+            c.recycle();
+          } catch (Exception ignored) {
+          }
+        }
+      }
+    }
+    return "";
+  }
+
+  private static String truncateAtWordBoundary(String text, int maxLen) {
+    if (text == null) {
+      return "";
+    }
+    String trimmed = text.trim();
+    if (trimmed.length() <= maxLen) {
+      return trimmed;
+    }
+    int cut = trimmed.lastIndexOf(' ', maxLen);
+    if (cut >= Math.max(12, maxLen / 2)) {
+      return trimmed.substring(0, cut).trim();
+    }
+    return trimmed.substring(0, maxLen).trim();
+  }
+
+  private static String extractCleanPrimaryLabel(AccessibilityNodeInfo container, int maxLen) {
+    if (container == null) {
+      return "";
+    }
+    String title = findPreferredRowTitleText(container, 0);
+    if (!title.isEmpty()) {
+      return truncateAtWordBoundary(title, maxLen);
+    }
+    List<String> parts = new ArrayList<>();
+    collectUniqueNodeTexts(container, parts, 0, 6);
+    if (parts.isEmpty()) {
+      return "";
+    }
+    String chosen = parts.get(0);
+    if (chosen.length() <= 3 && parts.size() > 1) {
+      chosen = chosen + " " + parts.get(1);
+    }
+    return truncateAtWordBoundary(chosen, maxLen);
+  }
+
+  private AccessibilityNodeInfo findEnclosingListRowNode(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return null;
+    }
+    AccessibilityNodeInfo curr = AccessibilityNodeInfo.obtain(node);
+    AccessibilityNodeInfo clickableAncestor = null;
+    try {
+      int maxRowHeight = dpToPx(220);
+      for (int i = 0; i < 7; i++) {
+        AccessibilityNodeInfo parent = curr.getParent();
+        if (parent == null) {
+          break;
+        }
+        if (isItemizedListContainer(parent)) {
+          parent.recycle();
+          AccessibilityNodeInfo row = curr;
+          curr = null;
+          return row;
+        }
+        if (isScrollViewContainer(parent)) {
+          parent.recycle();
+          break;
+        }
+        curr.recycle();
+        curr = parent;
+        if (clickableAncestor == null && curr.isClickable()) {
+          Rect bounds = new Rect();
+          curr.getBoundsInScreen(bounds);
+          if (bounds.height() > 0 && bounds.height() <= maxRowHeight) {
+            clickableAncestor = AccessibilityNodeInfo.obtain(curr);
+          }
+        }
+      }
+      if (clickableAncestor != null) {
+        AccessibilityNodeInfo res = clickableAncestor;
+        clickableAncestor = null;
+        return res;
+      }
+      AccessibilityNodeInfo self = AccessibilityNodeInfo.obtain(node);
+      return self;
+    } finally {
+      if (curr != null) {
+        curr.recycle();
+      }
+      if (clickableAncestor != null) {
+        clickableAncestor.recycle();
+      }
+    }
+  }
+
+  private String extractRowContextText(AccessibilityNodeInfo node) {
+    AccessibilityNodeInfo rowTarget = findEnclosingListRowNode(node);
+    if (rowTarget == null) {
+      return "";
+    }
+    try {
+      return extractCleanSubtreeTextLower(rowTarget);
+    } finally {
+      rowTarget.recycle();
+    }
+  }
+
+  private static AccessibilityNodeInfo findFirstCheckableDescendant(
+      AccessibilityNodeInfo node, int depth) {
+    if (node == null || depth > 4) {
+      return null;
+    }
+    if (node.isCheckable()) {
+      return AccessibilityNodeInfo.obtain(node);
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          AccessibilityNodeInfo found = findFirstCheckableDescendant(c, depth + 1);
+          if (found != null) {
+            return found;
+          }
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+    return null;
+  }
+
+  static int[] expandVerticalScrollBounds(
+      int top, int bottom, int clipTop, int clipBottom, int padPx) {
+    return expandVerticalScrollBounds(top, bottom, clipTop, clipBottom, padPx, padPx);
+  }
+
+  static int[] expandVerticalScrollBounds(
+      int top, int bottom, int clipTop, int clipBottom, int padTopPx, int padBottomPx) {
+    if ((padTopPx <= 0 && padBottomPx <= 0) || bottom <= top) {
+      return new int[] {top, bottom};
+    }
+    int expandedTop = Math.max(clipTop, top - Math.max(0, padTopPx));
+    int expandedBottom = Math.min(clipBottom, bottom + Math.max(0, padBottomPx));
+    if (expandedBottom <= expandedTop) {
+      return new int[] {top, bottom};
+    }
+    return new int[] {expandedTop, expandedBottom};
+  }
+
+  private Rect computeShieldRectForNode(
+      AccessibilityNodeInfo node,
+      SelfControlManager.CustomElementRule rule,
+      Rect windowBounds,
+      int screenW,
+      int screenH) {
+    Rect out = new Rect();
+    AccessibilityNodeInfo targetNode = AccessibilityNodeInfo.obtain(node);
+    try {
+      // Snap inner leaves (TextViews/Switches/buttons) up to their single-purpose enclosing
+      // clickable preference row container so tapping anywhere on the row hitbox cannot bypass.
+      AccessibilityNodeInfo rowParent = findEnclosingClickableRow(node);
+      if (rowParent != null) {
+        Rect rowRect = new Rect();
+        rowParent.getBoundsInScreen(rowRect);
+        boolean shouldSnapRow =
+            rowRect.height() > 0
+                && rowRect.height() <= dpToPx(170)
+                && (!rule.rowContextText.isEmpty()
+                    || !node.isClickable()
+                    || (rowRect.height() <= dpToPx(150)
+                        && countInteractiveDescendants(rowParent, 0, new int[] {0}) <= 2));
+        if (shouldSnapRow) {
+          targetNode.recycle();
+          targetNode = rowParent;
+        } else {
+          rowParent.recycle();
+        }
+      }
+
+      Rect clipBounds = new Rect(0, 0, screenW, screenH);
+      if (!windowBounds.isEmpty() && !clipBounds.intersect(windowBounds)) {
+        return null;
+      }
+
+      // Intersect clipBounds with any scrollable container ancestor so scrolled shields stay
+      // strictly inside the scroll viewport and never overlap top/bottom toolbars.
+      // Deep web DOM trees place the scrollable WebView well beyond 8 ancestors.
+      boolean isSettings = isSettingsPackage(mCurrentPackage);
+      boolean insideScrollable = false;
+      int maxScrollAncestors = isSettings ? 8 : 24;
+      AccessibilityNodeInfo curr = AccessibilityNodeInfo.obtain(targetNode);
+      try {
+        for (int i = 0; i < maxScrollAncestors; i++) {
+          AccessibilityNodeInfo p = curr.getParent();
+          curr.recycle();
+          if (p == null) {
+            curr = null;
+            break;
+          }
+          curr = p;
+          if (isScrollableListContainer(curr)) {
+            insideScrollable = true;
+            Rect listBounds = new Rect();
+            curr.getBoundsInScreen(listBounds);
+            if (!listBounds.isEmpty() && !clipBounds.intersect(listBounds)) {
+              return null;
+            }
+          }
+        }
+      } finally {
+        if (curr != null) {
+          curr.recycle();
+        }
+      }
+
+      targetNode.getBoundsInScreen(out);
+      if (!out.intersect(clipBounds)) {
+        return null;
+      }
+      // Expand scroll bounds ahead of travel direction whenever scrolling is active without the
+      // browser curtain (covers slow native scrolls, Settings App Info scrolls, and flings).
+      long lastScrollMs = isSettings ? mLastSettingsScrollMillis : mLastNonSettingsScrollMillis;
+      int lastScrollStepPx =
+          isSettings ? mLastSettingsScrollStepPx : mLastNonSettingsScrollStepPx;
+      int lastScrollDir = isSettings ? mLastSettingsScrollDir : mLastNonSettingsScrollDir;
+      boolean applyDirectionalLeadPadding =
+          insideScrollable
+              && !(isBrowserPackage(mCurrentPackage) && mScrollSyncCurtainActive)
+              && (System.currentTimeMillis() - lastScrollMs) < ACTIVE_SCROLL_SHIELD_WINDOW_MS;
+      if (applyDirectionalLeadPadding) {
+        int forwardDp =
+            computeDynamicScrollLeadDp(
+                SCROLL_LEAD_FORWARD_DP,
+                lastScrollStepPx,
+                dpToPx(12),
+                SCROLL_LEAD_MAX_DP);
+        int padTopPx;
+        int padBottomPx;
+        if (lastScrollDir < 0) {
+          padTopPx = dpToPx(forwardDp);
+          padBottomPx = dpToPx(SCROLL_LEAD_TRAILING_DP);
+        } else if (lastScrollDir > 0) {
+          padTopPx = dpToPx(SCROLL_LEAD_TRAILING_DP);
+          padBottomPx = dpToPx(forwardDp);
+        } else {
+          padTopPx = dpToPx(SCROLL_SETTLE_PAD_DP);
+          padBottomPx = dpToPx(SCROLL_SETTLE_PAD_DP);
+        }
+        int[] padded =
+            expandVerticalScrollBounds(
+                out.top, out.bottom, clipBounds.top, clipBounds.bottom, padTopPx, padBottomPx);
+        out.top = padded[0];
+        out.bottom = padded[1];
+      }
+      if (!isCompactShieldTargetRect(out, screenW, screenH, dpToPx(14))) {
+        return null;
+      }
+      return out;
+    } finally {
+      targetNode.recycle();
+    }
+  }
+
+  static boolean isCompactShieldTargetRect(Rect out, int screenW, int screenH, int minPx) {
+    if (out == null) {
+      return false;
+    }
+    return isCompactShieldTargetSize(out.width(), out.height(), screenW, screenH, minPx);
+  }
+
+  static boolean isCompactShieldTargetSize(
+      int w, int h, int screenW, int screenH, int minPx) {
+    if (w < minPx || h < minPx) {
+      return false;
+    }
+    if (screenH > 0 && h > Math.round(screenH * 0.45f)) {
+      return false;
+    }
+    if (screenW > 0
+        && screenH > 0
+        && w >= Math.round(screenW * 0.94f)
+        && h >= Math.round(screenH * 0.35f)) {
+      return false;
+    }
+    return true;
+  }
+
+  private static int countInteractiveDescendants(
+      AccessibilityNodeInfo node, int depth, int[] visited) {
+    if (node == null || depth > 3 || visited[0] > 20) {
+      return 0;
+    }
+    visited[0]++;
+    int total = 0;
+    if (depth > 0 && (node.isClickable() || node.isCheckable())) {
+      total++;
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count && i < 10; i++) {
+      AccessibilityNodeInfo c = node.getChild(i);
+      if (c != null) {
+        try {
+          total += countInteractiveDescendants(c, depth + 1, visited);
+          if (total > 2) {
+            return total;
+          }
+        } finally {
+          c.recycle();
+        }
+      }
+    }
+    return total;
+  }
+
+  private AccessibilityNodeInfo findEnclosingClickableRow(AccessibilityNodeInfo node) {
+    AccessibilityNodeInfo curr = AccessibilityNodeInfo.obtain(node);
+    try {
+      for (int i = 0; i < 7; i++) {
+        AccessibilityNodeInfo p = curr.getParent();
+        curr.recycle();
+        if (p == null) {
+          curr = null;
+          return null;
+        }
+        curr = p;
+        if (isScrollableListContainer(curr)) {
+          curr.recycle();
+          curr = null;
+          return null;
+        }
+        if (curr.isClickable()) {
+          AccessibilityNodeInfo match = curr;
+          curr = null;
+          return match;
+        }
+      }
+      return null;
+    } finally {
+      if (curr != null) {
+        curr.recycle();
+      }
+    }
+  }
+
+  private static void recycleNodeList(
+      List<AccessibilityNodeInfo> list, AccessibilityNodeInfo skip) {
+    if (list == null) {
+      return;
+    }
+    for (AccessibilityNodeInfo n : list) {
+      if (n != null && n != skip) {
+        try {
+          n.recycle();
+        } catch (Exception ignored) {
+        }
+      }
+    }
+  }
+
+  static boolean isTransientSystemOverlay(String eventPkg, String clsName) {
+    if (eventPkg == null || eventPkg.isEmpty()) {
+      return false;
+    }
+    if ("android".equals(eventPkg)
+        || "com.samsung.android.app.galaxyregistry".equals(eventPkg)
+        || eventPkg.contains("inputmethod")
+        || eventPkg.contains("keyboard")
+        || eventPkg.contains("honeyboard")) {
+      return true;
+    }
+    if (clsName != null && !clsName.isEmpty()) {
+      if (clsName.contains("Toast")
+          || clsName.contains("inputmethod")
+          || clsName.contains("SoftInputWindow")
+          || clsName.contains("CocktailBar")
+          || clsName.contains("RecentsTransitionOverlay")) {
+        return true;
+      }
+      if ("com.android.systemui".equals(eventPkg)
+          && (clsName.contains("Volume")
+              || clsName.contains("ScreenDecor")
+              || clsName.contains("NavigationBar")
+              || clsName.contains("Edge")
+              || clsName.contains("Gesture"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isOverviewOrHomepageSettingsActivity(String activityCls) {
+    if (activityCls == null || activityCls.isEmpty()) {
+      return false;
+    }
+    return activityCls.contains("SettingsHomepageActivity")
+        || activityCls.contains("ManageApplications")
+        || activityCls.contains("ManageApps")
+        || activityCls.contains("AppDashboardActivity")
+        || activityCls.contains("Search");
+  }
+
+  static boolean shouldRestoreShieldSnapshot(
+      String snapshotPkg,
+      String snapshotActivity,
+      long snapshotAgeMs,
+      String targetPkg,
+      String targetActivity,
+      boolean isSettingsTarget) {
+    if (snapshotPkg == null
+        || snapshotPkg.isEmpty()
+        || targetPkg == null
+        || targetPkg.isEmpty()
+        || !snapshotPkg.equals(targetPkg)) {
+      return false;
+    }
+    if (snapshotAgeMs < 0L || snapshotAgeMs > SHIELD_SNAPSHOT_TTL_MS) {
+      return false;
+    }
+    if (isSettingsTarget && isOverviewOrHomepageSettingsActivity(targetActivity)) {
+      return false;
+    }
+    if (snapshotActivity != null
+        && !snapshotActivity.isEmpty()
+        && targetActivity != null
+        && !targetActivity.isEmpty()
+        && !isGenericLayoutClassName(snapshotActivity)
+        && !isGenericLayoutClassName(targetActivity)
+        && !snapshotActivity.equals(targetActivity)) {
+      return false;
+    }
+    return true;
+  }
+
+  private void tryRestoreShieldSnapshotOnPackageReturn(String nextPkg, String nextActivity) {
+    if (TextUtils.isEmpty(nextPkg)
+        || getPackageName().equals(nextPkg)
+        || "com.android.systemui".equals(nextPkg)
+        || nextPkg.contains("launcher")
+        || nextPkg.contains("inputmethod")
+        || nextPkg.contains("keyboard")) {
+      return;
+    }
+    if (isSettingsPackage(nextPkg) && SelfControlManager.isSafeSpecialPermissionPassActive(this)) {
+      return;
+    }
+    ShieldSnapshot snap = mLastShieldSnapshotByPkg.get(nextPkg);
+    if (snap == null || snap.rects.isEmpty()) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    if (!shouldRestoreShieldSnapshot(
+        snap.pkg,
+        snap.activity,
+        now - snap.capturedMs,
+        nextPkg,
+        nextActivity,
+        isSettingsPackage(nextPkg))) {
+      return;
+    }
+    if (!TextUtils.isEmpty(snap.appInfoPkg) && TextUtils.isEmpty(mActiveProtectedAppInfoPkg)) {
+      mActiveProtectedAppInfoPkg = snap.appInfoPkg;
+      mActiveProtectedAppInfoLabel = snap.appInfoLabel;
+      mTentativeAppInfoUntilMs = now + 500L;
+    }
+    mPendingSnapshotVerifyPkg = nextPkg;
+    mPendingSnapshotVerifyUntilMs = now + 450L;
+    syncMicroShieldOverlays(snap.rects, snap.labels, snap.ruleIds, snap.actions, true);
+  }
+
+  private void syncMicroShieldOverlays(List<Rect> rects, List<String> labels) {
+    syncMicroShieldOverlays(rects, labels, null, null, false);
+  }
+
+  private void syncMicroShieldOverlays(
+      List<Rect> rects,
+      List<String> labels,
+      List<String> ruleIds,
+      List<String> actions,
+      boolean fromSnapshot) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      List<Rect> copyRects = new ArrayList<>(rects.size());
+      for (Rect r : rects) {
+        copyRects.add(new Rect(r));
+      }
+      List<String> copyLabels = new ArrayList<>(labels);
+      List<String> copyIds = ruleIds != null ? new ArrayList<>(ruleIds) : null;
+      List<String> copyActions = actions != null ? new ArrayList<>(actions) : null;
+      getLockoutHandler()
+          .post(
+              () ->
+                  syncMicroShieldOverlays(copyRects, copyLabels, copyIds, copyActions, fromSnapshot));
+      return;
+    }
+    try {
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      if (wm == null) {
+        return;
+      }
+      int count = Math.min(rects.size(), MAX_MICRO_SHIELD_SLOTS);
+      if (!fromSnapshot && count > 0 && !TextUtils.isEmpty(mCurrentPackage)) {
+        List<Rect> snapRects = new ArrayList<>(count);
+        List<String> snapLabels = new ArrayList<>(count);
+        List<String> snapIds = new ArrayList<>(count);
+        List<String> snapActions = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+          snapRects.add(new Rect(rects.get(i)));
+          snapLabels.add(i < labels.size() ? labels.get(i) : "Protected control");
+          snapIds.add(ruleIds != null && i < ruleIds.size() ? ruleIds.get(i) : "");
+          snapActions.add(
+              actions != null && i < actions.size()
+                  ? actions.get(i)
+                  : SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD);
+        }
+        mLastShieldSnapshotByPkg.put(
+            mCurrentPackage,
+            new ShieldSnapshot(
+                mCurrentPackage,
+                mCurrentActivity,
+                snapRects,
+                snapLabels,
+                snapIds,
+                snapActions,
+                mActiveProtectedAppInfoPkg,
+                mActiveProtectedAppInfoLabel,
+                System.currentTimeMillis()));
+      }
+      for (int i = 0; i < count; i++) {
+        Rect r = rects.get(i);
+        String label = i < labels.size() ? labels.get(i) : "Protected control";
+        String ruleId = ruleIds != null && i < ruleIds.size() ? ruleIds.get(i) : label;
+        String action =
+            actions != null && i < actions.size()
+                ? actions.get(i)
+                : SelfControlManager.ELEMENT_ACTION_PROACTIVE_SHIELD;
+        boolean isEject = SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH.equals(action);
+        MicroShieldSlot slot;
+        if (i < mMicroShieldSlots.size()) {
+          slot = mMicroShieldSlots.get(i);
+        } else {
+          slot = createMicroShieldSlot();
+          mMicroShieldSlots.add(slot);
+        }
+        int targetW = r.width();
+        int targetH = r.height();
+        if (slot.visible
+            && Math.abs(slot.lp.width - targetW) < 4
+            && Math.abs(slot.lp.height - targetH) < 4) {
+          // Ignore 1-3px WebView subpixel rounding jitter so GraphicBuffers aren't reallocated.
+          targetW = slot.lp.width;
+          targetH = slot.lp.height;
+        }
+        int nextFlags =
+            (slot.lp.flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                & ~WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        if (i == 0
+            && isBrowserPackage(mCurrentPackage)
+            && !SelfControlManager.isBrowserScrollSyncLockEnabled(this)) {
+          nextFlags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        }
+        boolean layoutChanged =
+            !slot.attached
+                || !slot.visible
+                || slot.lp.x != r.left
+                || slot.lp.y != r.top
+                || slot.lp.width != targetW
+                || slot.lp.height != targetH
+                || slot.lp.flags != nextFlags;
+        slot.currentRuleName = label;
+        slot.currentRuleId = ruleId;
+        slot.currentAction = action;
+        slot.isSnapshotOnly = fromSnapshot;
+        slot.lp.x = r.left;
+        slot.lp.y = r.top;
+        slot.lp.width = targetW;
+        slot.lp.height = targetH;
+        slot.lp.flags = nextFlags;
+        if (slot.bgDrawable != null) {
+          slot.bgDrawable.setColor(isEject ? 0x66431407 : 0x550F172A);
+          slot.bgDrawable.setStroke(dpToPx(isEject ? 2 : 1), isEject ? 0xCCEA580C : 0xAAE11D48);
+        }
+        if (slot.labelView != null) {
+          String nextText;
+          if (isEject) {
+            nextText = targetW >= dpToPx(140) ? "\uD83D\uDFE0 Trap Box (Do Not Tap)" : "\uD83D\uDFE0";
+          } else {
+            nextText = targetW >= dpToPx(140) ? "🔒 Protected by CoreDPC" : "🔒";
+          }
+          CharSequence prevText = slot.labelView.getText();
+          if (prevText == null || !nextText.equals(prevText.toString())) {
+            slot.labelView.setText(nextText);
+          }
+        }
+        if (slot.view.getVisibility() != View.VISIBLE) {
+          slot.view.setVisibility(View.VISIBLE);
+        }
+        slot.visible = true;
+        if (!slot.attached) {
+          wm.addView(slot.view, slot.lp);
+          slot.attached = true;
+        } else if (layoutChanged) {
+          wm.updateViewLayout(slot.view, slot.lp);
+        }
+      }
+      for (int i = count; i < mMicroShieldSlots.size(); i++) {
+        hideMicroShieldSlot(wm, mMicroShieldSlots.get(i));
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "Error syncing micro-shield overlays", t);
+    }
+  }
+
+  static void applyOverlayCutoutAndInsetFlags(WindowManager.LayoutParams lp) {
+    if (lp == null) {
+      return;
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      lp.layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+      lp.setFitInsetsTypes(0);
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      lp.layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+    }
+  }
+
+  private void clearCachedShieldNodes() {
+    for (AccessibilityNodeInfo n : mCachedShieldNodes) {
+      if (n != null) {
+        try {
+          n.recycle();
+        } catch (Exception ignored) {
+        }
+      }
+    }
+    mCachedShieldNodes.clear();
+    mCachedShieldRules.clear();
+    mCachedShieldRuleIds.clear();
+    mCachedShieldLabels.clear();
+    mCachedShieldPkg = "";
+    mLastNonSettingsScrollY = -1;
+    mLastNonSettingsScrollDir = 0;
+    mLastSettingsScrollY = -1;
+    mLastSettingsScrollDir = 0;
+  }
+
+  private boolean hasAttachedMicroShields() {
+    for (int i = 0; i < mMicroShieldSlots.size(); i++) {
+      MicroShieldSlot slot = mMicroShieldSlots.get(i);
+      if (slot.attached && slot.visible) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void hideMicroShieldSlot(WindowManager wm, MicroShieldSlot slot) {
+    if (slot == null || !slot.attached || !slot.visible) {
+      return;
+    }
+    slot.visible = false;
+    slot.lp.flags =
+        (slot.lp.flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            & ~WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+    if (slot.view.getVisibility() != View.GONE) {
+      slot.view.setVisibility(View.GONE);
+    }
+    if (wm != null) {
+      try {
+        wm.updateViewLayout(slot.view, slot.lp);
+      } catch (Exception ignored) {
+      }
+    }
+  }
+
+  private void hideMicroShieldOverlaysForScrollCurtain() {
+    try {
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      for (int i = 0; i < mMicroShieldSlots.size(); i++) {
+        hideMicroShieldSlot(wm, mMicroShieldSlots.get(i));
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private void dismissMicroShieldOverlays() {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      getLockoutHandler().post(this::dismissMicroShieldOverlays);
+      return;
+    }
+    clearCachedShieldNodes();
+    try {
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      for (MicroShieldSlot slot : mMicroShieldSlots) {
+        hideMicroShieldSlot(wm, slot);
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "Error dismissing micro-shield overlays", t);
+    }
+  }
+
+  private void detachAllPooledOverlays() {
+    Handler handler = getLockoutHandler();
+    handler.removeCallbacks(mDismissScrollCurtainRunnable);
+    handler.removeCallbacks(mOutsideTouchEarlySyncRunnable);
+    clearCachedShieldNodes();
+    try {
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      if (wm == null) {
+        return;
+      }
+      for (MicroShieldSlot slot : mMicroShieldSlots) {
+        if (slot.attached) {
+          try {
+            wm.removeViewImmediate(slot.view);
+          } catch (Exception ignored) {
+          }
+          slot.attached = false;
+          slot.visible = false;
+        }
+      }
+      if (mScrollSyncCurtainAttached && mScrollSyncCurtainView != null) {
+        try {
+          wm.removeViewImmediate(mScrollSyncCurtainView);
+        } catch (Exception ignored) {
+        }
+        mScrollSyncCurtainAttached = false;
+        mScrollSyncCurtainActive = false;
+      }
+    } catch (Throwable t) {
+      Log.w(TAG, "Error detaching pooled overlays", t);
+    }
+  }
+
+  private void onMicroShieldTapped(MicroShieldSlot slot) {
+    if (slot == null) {
+      return;
+    }
+    String pkg = mCurrentPackage != null ? mCurrentPackage : "";
+    String ruleId = !TextUtils.isEmpty(slot.currentRuleId) ? slot.currentRuleId : slot.currentRuleName;
+    if (SelfControlManager.ELEMENT_ACTION_EJECT_ON_MATCH.equals(slot.currentAction)) {
+      SelfControlManager.logBlockedEvent(
+          this, pkg, "Orange Trap Box tapped: " + slot.currentRuleName, ruleId);
+      String reason = "\uD83D\uDFE0 Trap Box triggered: " + slot.currentRuleName;
+      if (isSettingsPackage(pkg)) {
+        triggerHardenedSettingsLockout(null, reason, ruleId, /* isTrapPenalty= */ true);
+      } else {
+        triggerSmartExit(pkg, reason, ruleId, /* forceHome= */ true, /* isTrapPenalty= */ true);
+      }
+      return;
+    }
+    long now = System.currentTimeMillis();
+    if (now - mLastMicroShieldToastMillis >= 1100L) {
+      mLastMicroShieldToastMillis = now;
+      SelfControlManager.logBlockedEvent(
+          this,
+          pkg,
+          "Shielded button/switch blocked: " + slot.currentRuleName,
+          ruleId);
+      Toast.makeText(
+              getApplicationContext(),
+              "Locked by CoreDPC: " + slot.currentRuleName,
+              Toast.LENGTH_SHORT)
+          .show();
+    }
+  }
+
+  private MicroShieldSlot createMicroShieldSlot() {
+    MicroShieldSlot slot = new MicroShieldSlot();
+    LinearLayout box = new LinearLayout(this);
+    box.setOrientation(LinearLayout.HORIZONTAL);
+    box.setGravity(Gravity.CENTER);
+    GradientDrawable bg = new GradientDrawable();
+    bg.setColor(0x550F172A);
+    bg.setCornerRadius(dpToPx(10));
+    bg.setStroke(dpToPx(1), 0xAAE11D48);
+    box.setBackground(bg);
+
+    TextView tv = new TextView(this);
+    tv.setText("🔒");
+    tv.setTextColor(0xFFF8FAFC);
+    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+    tv.setTypeface(Typeface.DEFAULT_BOLD);
+    tv.setPadding(dpToPx(8), dpToPx(2), dpToPx(8), dpToPx(2));
+    box.addView(tv);
+
+    box.setOnClickListener(v -> onMicroShieldTapped(slot));
+
+    box.setOnTouchListener(
+        new View.OnTouchListener() {
+          private long downMs = 0L;
+
+          @Override
+          public boolean onTouch(View v, MotionEvent ev) {
+            if (ev == null) {
+              return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_OUTSIDE) {
+              onBrowserOutsideTouchDown();
+              return false;
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+              downMs = System.currentTimeMillis();
+              return true;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+              long elapsed = System.currentTimeMillis() - downMs;
+              if (elapsed < 900L) {
+                onMicroShieldTapped(slot);
+              }
+              return true;
+            }
+            return true;
+          }
+        });
+
+    WindowManager.LayoutParams lp =
+        new WindowManager.LayoutParams(
+            1,
+            1,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT);
+    lp.gravity = Gravity.TOP | Gravity.START;
+    applyOverlayCutoutAndInsetFlags(lp);
+    slot.view = box;
+    slot.labelView = tv;
+    slot.bgDrawable = bg;
+    slot.lp = lp;
+    slot.attached = false;
+    slot.visible = false;
+    return slot;
+  }
+
+  private void onBrowserOutsideTouchDown() {
+    String pkg = mCurrentPackage;
+    if (TextUtils.isEmpty(pkg)
+        || !isBrowserPackage(pkg)
+        || mScrollSyncCurtainActive
+        || mCachedShieldNodes.isEmpty()
+        || !hasActiveShieldRulesForPackage(pkg)) {
+      return;
+    }
+    if (SelfControlManager.isBrowserScrollSyncLockEnabled(this)
+        && doesCurrentBrowserPageNeedScrollLock(pkg)) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    if (now - mLastOutsideTouchSyncMs < 110L) {
+      return;
+    }
+    mLastOutsideTouchSyncMs = now;
+    Handler h = getLockoutHandler();
+    h.removeCallbacks(mOutsideTouchEarlySyncRunnable);
+    h.postDelayed(mOutsideTouchEarlySyncRunnable, 55L);
+  }
+
+  static boolean isBrowserPageEligibleForScrollLock(
+      boolean hasVisibleOrCachedShields,
+      String eventPkg,
+      String lastMatchedPkg,
+      String currentHost,
+      String lastMatchedHost,
+      long nowMs,
+      long lastMatchedMs,
+      long activeMatchGraceMs) {
+    if (hasVisibleOrCachedShields) {
+      return true;
+    }
+    if (eventPkg == null
+        || eventPkg.isEmpty()
+        || !eventPkg.equals(lastMatchedPkg)
+        || lastMatchedMs <= 0L
+        || (nowMs - lastMatchedMs) > activeMatchGraceMs) {
+      return false;
+    }
+    if (currentHost != null
+        && !currentHost.isEmpty()
+        && lastMatchedHost != null
+        && !lastMatchedHost.isEmpty()
+        && !currentHost.equals(lastMatchedHost)) {
+      return false;
+    }
+    return true;
+  }
+
+  private boolean doesCurrentBrowserPageNeedScrollLock(String eventPkg) {
+    if (mIsLockoutOverlayShowing || (mSmartPicker != null && mSmartPicker.isActive())) {
+      return false;
+    }
+    boolean hasActiveShield = !mCachedShieldNodes.isEmpty() || hasAttachedMicroShields();
+    return isBrowserPageEligibleForScrollLock(
+        hasActiveShield,
+        eventPkg,
+        mLastMatchedBrowserShieldPkg,
+        mLastKnownBrowserHost,
+        mLastMatchedBrowserShieldHost,
+        System.currentTimeMillis(),
+        mLastMatchedBrowserShieldMs,
+        BROWSER_MATCH_SCROLL_GRACE_MS);
+  }
+
+  private void captureBrowserScrollEventViewport(
+      AccessibilityEvent event, String pkg, long nowMs) {
+    if (TextUtils.equals(pkg, mLastBrowserViewportPkg)
+        && !mLastBrowserViewportRect.isEmpty()
+        && (nowMs - mLastBrowserViewportCapturedMs) < 4000L) {
+      return;
+    }
+    AccessibilityNodeInfo src = event.getSource();
+    if (src == null) {
+      return;
+    }
+    try {
+      if (isScrollableListContainer(src)) {
+        Rect r = new Rect();
+        src.getBoundsInScreen(r);
+        if (r.width() >= dpToPx(200) && r.height() >= dpToPx(200)) {
+          mLastBrowserViewportRect.set(r);
+          mLastBrowserViewportPkg = pkg != null ? pkg : "";
+          mLastBrowserViewportCapturedMs = nowMs;
+        }
+      }
+    } finally {
+      src.recycle();
+    }
+  }
+
+  private void updateBrowserViewportBoundsIfNeeded(
+      AccessibilityNodeInfo root, String pkg, long nowMs) {
+    if (root == null) {
+      return;
+    }
+    if (TextUtils.equals(pkg, mLastBrowserViewportPkg)
+        && !mLastBrowserViewportRect.isEmpty()
+        && (nowMs - mLastBrowserViewportCapturedMs) < 1500L) {
+      return;
+    }
+    Rect found = new Rect();
+    if (findPrimaryWebViewBounds(root, found, dpToPx(200), dpToPx(200), 0, new int[] {0})) {
+      mLastBrowserViewportRect.set(found);
+      mLastBrowserViewportPkg = pkg != null ? pkg : "";
+      mLastBrowserViewportCapturedMs = nowMs;
+    }
+  }
+
+  private static boolean findPrimaryWebViewBounds(
+      AccessibilityNodeInfo node,
+      Rect outRect,
+      int minWidthPx,
+      int minHeightPx,
+      int depth,
+      int[] visited) {
+    if (node == null || depth > 10 || visited[0] >= 70) {
+      return false;
+    }
+    visited[0]++;
+    if (isWebViewContainerNode(node)) {
+      Rect r = new Rect();
+      node.getBoundsInScreen(r);
+      if (r.width() >= minWidthPx && r.height() >= minHeightPx) {
+        outRect.set(r);
+        return true;
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          if (findPrimaryWebViewBounds(child, outRect, minWidthPx, minHeightPx, depth + 1, visited)) {
+            return true;
+          }
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return false;
+  }
+
+  static int[] computeBrowserCurtainViewport(
+      int webLeft,
+      int webTop,
+      int webRight,
+      int webBottom,
+      boolean hasWebBounds,
+      int screenW,
+      int screenH,
+      int fallbackTopPx,
+      int fallbackBottomPadPx) {
+    int safeW = Math.max(1, screenW);
+    int safeH = Math.max(1, screenH);
+    if (hasWebBounds && webRight - webLeft >= 100 && webBottom - webTop >= 100) {
+      int l = Math.max(0, Math.min(safeW, webLeft));
+      int t = Math.max(0, Math.min(safeH - 1, webTop));
+      int r = Math.max(l + 1, Math.min(safeW, webRight));
+      int b = Math.max(t + 1, Math.min(safeH, webBottom));
+      if (r - l >= 100 && b - t >= 100) {
+        return new int[] {l, t, r, b};
+      }
+    }
+    int fallbackTop = Math.max(0, Math.min(safeH / 2, fallbackTopPx));
+    int fallbackBottom = Math.max(fallbackTop + 1, safeH - Math.max(0, fallbackBottomPadPx));
+    return new int[] {0, fallbackTop, safeW, fallbackBottom};
+  }
+
+  static long computeBrowserCurtainExtendDelayMs(
+      boolean alreadyAttached,
+      int scrollDeltaY,
+      int scrollDeltaX,
+      long nowMs,
+      long shownAtMs,
+      int microThresholdPx,
+      long idleTimeoutMs,
+      long maxContinuousMs) {
+    if (!alreadyAttached) {
+      return idleTimeoutMs;
+    }
+    long elapsed = Math.max(0L, nowMs - shownAtMs);
+    if (elapsed >= maxContinuousMs) {
+      return -1L;
+    }
+    if (elapsed >= 120L
+        && Math.abs(scrollDeltaY) < microThresholdPx
+        && Math.abs(scrollDeltaX) < microThresholdPx) {
+      return -1L;
+    }
+    long remainingBudget = maxContinuousMs - elapsed;
+    return Math.min(idleTimeoutMs, remainingBudget);
+  }
+
+  static float[] computeProjectedSwipeGesture(
+      float startX,
+      float startY,
+      float sampleX,
+      float sampleY,
+      long sampleMs,
+      float endX,
+      float endY,
+      long endMs,
+      float minX,
+      float maxX,
+      float minY,
+      float maxY) {
+    float sx = Math.max(minX, Math.min(maxX, startX));
+    float sy = Math.max(minY, Math.min(maxY, startY));
+    float ex = Math.max(minX, Math.min(maxX, endX));
+    float ey = Math.max(minY, Math.min(maxY, endY));
+
+    float vecX = ex - sampleX;
+    float vecY = ey - sampleY;
+    long vecDt = endMs - sampleMs;
+    if (vecDt < 8L || (vecX * vecX + vecY * vecY) < 64f) {
+      vecX = ex - sx;
+      vecY = ey - sy;
+      vecDt = Math.max(16L, endMs - sampleMs);
+    }
+    float targetX = Math.max(minX, Math.min(maxX, ex + vecX * 0.45f));
+    float targetY = Math.max(minY, Math.min(maxY, ey + vecY * 0.45f));
+    long replayMs = Math.max(45L, Math.min(95L, vecDt));
+    return new float[] {sx, sy, targetX, targetY, (float) replayMs};
+  }
+
+  private void showOrRefreshBrowserScrollSyncCurtain(
+      String pkg, int scrollDeltaY, int scrollDeltaX, long nowMs) {
+    if (mIsLockoutOverlayShowing || (mSmartPicker != null && mSmartPicker.isActive())) {
+      return;
+    }
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      getLockoutHandler()
+          .post(() -> showOrRefreshBrowserScrollSyncCurtain(pkg, scrollDeltaY, scrollDeltaX, nowMs));
+      return;
+    }
+    try {
+      long delayMs =
+          computeBrowserCurtainExtendDelayMs(
+              mScrollSyncCurtainActive,
+              scrollDeltaY,
+              scrollDeltaX,
+              nowMs,
+              mScrollSyncCurtainShownAtMs,
+              dpToPx(3),
+              BROWSER_SCROLL_SYNC_CURTAIN_MS,
+              MAX_BROWSER_CURTAIN_BURST_MS);
+      if (delayMs < 0L) {
+        return;
+      }
+
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      if (wm == null) {
+        return;
+      }
+      DisplayMetrics dm = getResources().getDisplayMetrics();
+      boolean hasWebRect =
+          TextUtils.equals(pkg, mLastBrowserViewportPkg) && !mLastBrowserViewportRect.isEmpty();
+      int[] box =
+          computeBrowserCurtainViewport(
+              mLastBrowserViewportRect.left,
+              mLastBrowserViewportRect.top,
+              mLastBrowserViewportRect.right,
+              mLastBrowserViewportRect.bottom,
+              hasWebRect,
+              dm.widthPixels,
+              dm.heightPixels,
+              dpToPx(112),
+              dpToPx(48));
+      int x = box[0];
+      int y = box[1];
+      int w = box[2] - box[0];
+      int h = box[3] - box[1];
+
+      if (mScrollSyncCurtainView == null) {
+        View curtain = new View(this);
+        curtain.setWillNotDraw(true);
+        curtain.setOnTouchListener(
+            (v, ev) -> {
+              if (ev == null) {
+                return true;
+              }
+              int action = ev.getActionMasked();
+              if (action == MotionEvent.ACTION_DOWN) {
+                float rawX = ev.getRawX();
+                float rawY = ev.getRawY();
+                long downMs = System.currentTimeMillis();
+                mCurtainTouchStartX = rawX;
+                mCurtainTouchStartY = rawY;
+                mCurtainTouchStartMs = downMs;
+                mCurtainMoveSampleX = rawX;
+                mCurtainMoveSampleY = rawY;
+                mCurtainMoveSampleMs = downMs;
+                return true;
+              }
+              if (action == MotionEvent.ACTION_MOVE) {
+                long moveMs = System.currentTimeMillis();
+                if (moveMs - mCurtainMoveSampleMs >= 45L) {
+                  mCurtainMoveSampleX = ev.getRawX();
+                  mCurtainMoveSampleY = ev.getRawY();
+                  mCurtainMoveSampleMs = moveMs;
+                }
+                return true;
+              }
+              if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                float endX = ev.getRawX();
+                float endY = ev.getRawY();
+                float dx = endX - mCurtainTouchStartX;
+                float dy = endY - mCurtainTouchStartY;
+                float distSq = dx * dx + dy * dy;
+                float slopPx = dpToPx(12);
+                if (distSq >= slopPx * slopPx && action == MotionEvent.ACTION_UP) {
+                  forwardCurtainSwipeGesture(
+                      mCurtainTouchStartX,
+                      mCurtainTouchStartY,
+                      mCurtainTouchStartMs,
+                      mCurtainMoveSampleX,
+                      mCurtainMoveSampleY,
+                      mCurtainMoveSampleMs,
+                      endX,
+                      endY,
+                      System.currentTimeMillis());
+                  return true;
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                  long nowToast = System.currentTimeMillis();
+                  if (nowToast - mLastScrollCurtainToastMs >= 2500L) {
+                    mLastScrollCurtainToastMs = nowToast;
+                    Toast.makeText(
+                            getApplicationContext(),
+                            "🔒 Stabilizing blocked controls...",
+                            Toast.LENGTH_SHORT)
+                        .show();
+                  }
+                }
+                return true;
+              }
+              return true;
+            });
+        WindowManager.LayoutParams lp =
+            new WindowManager.LayoutParams(
+                w,
+                h,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = x;
+        lp.y = y;
+        applyOverlayCutoutAndInsetFlags(lp);
+        mScrollSyncCurtainView = curtain;
+        mScrollSyncCurtainLp = lp;
+      }
+
+      boolean sizeChanged =
+          mScrollSyncCurtainLp.x != x
+              || mScrollSyncCurtainLp.y != y
+              || Math.abs(mScrollSyncCurtainLp.width - w) >= 4
+              || Math.abs(mScrollSyncCurtainLp.height - h) >= 4;
+      int targetFlags = mScrollSyncCurtainLp.flags & ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+      boolean needsActivate = !mScrollSyncCurtainActive || mScrollSyncCurtainLp.flags != targetFlags;
+
+      if (!mScrollSyncCurtainAttached) {
+        mScrollSyncCurtainLp.flags = targetFlags;
+        mScrollSyncCurtainLp.x = x;
+        mScrollSyncCurtainLp.y = y;
+        mScrollSyncCurtainLp.width = w;
+        mScrollSyncCurtainLp.height = h;
+        mScrollSyncCurtainView.setVisibility(View.VISIBLE);
+        wm.addView(mScrollSyncCurtainView, mScrollSyncCurtainLp);
+        mScrollSyncCurtainAttached = true;
+        mScrollSyncCurtainActive = true;
+        mScrollSyncCurtainShownAtMs = nowMs;
+        hideMicroShieldOverlaysForScrollCurtain();
+      } else if (needsActivate || sizeChanged) {
+        mScrollSyncCurtainLp.flags = targetFlags;
+        if (sizeChanged) {
+          mScrollSyncCurtainLp.x = x;
+          mScrollSyncCurtainLp.y = y;
+          mScrollSyncCurtainLp.width = w;
+          mScrollSyncCurtainLp.height = h;
+        }
+        if (mScrollSyncCurtainView.getVisibility() != View.VISIBLE) {
+          mScrollSyncCurtainView.setVisibility(View.VISIBLE);
+        }
+        wm.updateViewLayout(mScrollSyncCurtainView, mScrollSyncCurtainLp);
+        if (!mScrollSyncCurtainActive) {
+          mScrollSyncCurtainActive = true;
+          mScrollSyncCurtainShownAtMs = nowMs;
+          hideMicroShieldOverlaysForScrollCurtain();
+        }
+      }
+
+      Handler handler = getLockoutHandler();
+      handler.removeCallbacks(mDismissScrollCurtainRunnable);
+      handler.postDelayed(mDismissScrollCurtainRunnable, delayMs);
+    } catch (Throwable t) {
+      Log.w(TAG, "Error showing browser scroll-sync curtain", t);
+    }
+  }
+
+  private void forwardCurtainSwipeGesture(
+      float startX,
+      float startY,
+      long startMs,
+      float sampleX,
+      float sampleY,
+      long sampleMs,
+      float endX,
+      float endY,
+      long endMs) {
+    DisplayMetrics dm = getResources().getDisplayMetrics();
+    float maxX = Math.max(2f, dm.widthPixels - 2f);
+    float maxY = Math.max(2f, dm.heightPixels - 2f);
+    long effectiveSampleMs = sampleMs > startMs ? sampleMs : startMs;
+    float effectiveSampleX = sampleMs > startMs ? sampleX : startX;
+    float effectiveSampleY = sampleMs > startMs ? sampleY : startY;
+    float[] proj =
+        computeProjectedSwipeGesture(
+            startX,
+            startY,
+            effectiveSampleX,
+            effectiveSampleY,
+            effectiveSampleMs,
+            endX,
+            endY,
+            endMs,
+            2f,
+            maxX,
+            2f,
+            maxY);
+    long durationMs = (long) proj[4];
+    // Pause re-curtaining while the replayed stroke injects, then re-sync cleanly.
+    mSuppressCurtainUntilMs = System.currentTimeMillis() + durationMs + 45L;
+    dismissBrowserScrollSyncCurtain();
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+      return;
+    }
+
+    getLockoutHandler()
+        .post(
+            () -> {
+              try {
+                Path path = new Path();
+                path.moveTo(proj[0], proj[1]);
+                path.lineTo(proj[2], proj[3]);
+                GestureDescription.Builder builder = new GestureDescription.Builder();
+                builder.addStroke(new GestureDescription.StrokeDescription(path, 0L, durationMs));
+                dispatchGesture(
+                    builder.build(),
+                    new AccessibilityService.GestureResultCallback() {
+                      @Override
+                      public void onCompleted(GestureDescription gestureDescription) {
+                        syncActiveShieldsImmediate(false);
+                      }
+
+                      @Override
+                      public void onCancelled(GestureDescription gestureDescription) {
+                        syncActiveShieldsImmediate(false);
+                      }
+                    },
+                    null);
+              } catch (Throwable ignored) {
+              }
+            });
+  }
+
+  private void dismissBrowserScrollSyncCurtain() {
+    Handler handler = getLockoutHandler();
+    handler.removeCallbacks(mDismissScrollCurtainRunnable);
+    handler.removeCallbacks(mOutsideTouchEarlySyncRunnable);
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      handler.post(this::dismissBrowserScrollSyncCurtain);
+      return;
+    }
+    if (!mScrollSyncCurtainAttached || !mScrollSyncCurtainActive || mScrollSyncCurtainView == null) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    if (now > mSuppressCurtainUntilMs) {
+      mSuppressCurtainUntilMs = now + CURTAIN_REARM_COOLDOWN_MS;
+    }
+    mScrollSyncCurtainActive = false;
+    mScrollSyncCurtainLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+    if (mScrollSyncCurtainView.getVisibility() != View.GONE) {
+      mScrollSyncCurtainView.setVisibility(View.GONE);
+    }
+    try {
+      WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+      if (wm != null) {
+        wm.updateViewLayout(mScrollSyncCurtainView, mScrollSyncCurtainLp);
+      }
+    } catch (Exception ignored) {
+    }
   }
 
   @Override

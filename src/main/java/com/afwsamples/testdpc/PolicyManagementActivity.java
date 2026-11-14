@@ -20,6 +20,7 @@ import android.Manifest;
 import android.R.id;
 import android.app.Fragment;
 import android.app.FragmentManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -36,8 +37,10 @@ import androidx.core.content.ContextCompat;
 import com.afwsamples.testdpc.common.DumpableActivity;
 import com.afwsamples.testdpc.common.OnBackPressedHandler;
 import com.afwsamples.testdpc.policy.PolicyManagementFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlDashboardFragment;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlFocusFragment;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import com.afwsamples.testdpc.search.PolicySearchFragment;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
@@ -51,6 +54,23 @@ public class PolicyManagementActivity extends DumpableActivity
 
   private static final String TAG = PolicyManagementActivity.class.getSimpleName();
 
+  public static final String EXTRA_QUICK_ACTION = "com.afwsamples.testdpc.EXTRA_QUICK_ACTION";
+  public static final String QUICK_ACTION_OPEN_SHIELDS = "open_shields";
+  public static final String QUICK_ACTION_OPEN_FOCUS = "open_focus";
+  public static final String QUICK_ACTION_OPEN_PICKER = "open_picker";
+  public static final String QUICK_ACTION_OPEN_LOG = "open_log";
+
+  private static final String ACTION_SHORTCUT_PICK_ELEMENT =
+      "com.afwsamples.testdpc.SHORTCUT_PICK_ELEMENT";
+  private static final String ACTION_SHORTCUT_QUICK_FOCUS =
+      "com.afwsamples.testdpc.SHORTCUT_QUICK_FOCUS";
+  private static final String ACTION_SHORTCUT_BLOCKED_LOG =
+      "com.afwsamples.testdpc.SHORTCUT_BLOCKED_LOG";
+
+  private static final int TAB_HOME = 0;
+  private static final int TAB_SHIELDS = 1;
+  private static final int TAB_FOCUS = 2;
+
   private static final String CMD_LOCK_TASK_MODE = "lock-task-mode";
   private static final String LOCK_MODE_ACTION_START = "start";
   private static final String LOCK_MODE_ACTION_STATUS = "status";
@@ -58,9 +78,10 @@ public class PolicyManagementActivity extends DumpableActivity
 
   private boolean mLockTaskMode;
   private View mTabStrip;
+  private TextView mTabHome;
   private TextView mTabPolicies;
   private TextView mTabFocus;
-  private boolean mIsFocusTab;
+  private int mCurrentTab = TAB_HOME;
 
   @Override
   public void onCreate(Bundle savedInstanceState) {
@@ -68,9 +89,13 @@ public class PolicyManagementActivity extends DumpableActivity
     setContentView(R.layout.activity_main);
 
     mTabStrip = findViewById(R.id.main_tab_strip);
+    mTabHome = (TextView) findViewById(R.id.tab_home);
     mTabPolicies = (TextView) findViewById(R.id.tab_policies);
     mTabFocus = (TextView) findViewById(R.id.tab_focus);
 
+    if (mTabHome != null) {
+      mTabHome.setOnClickListener(v -> switchToHomeTab());
+    }
     if (mTabPolicies != null) {
       mTabPolicies.setOnClickListener(v -> switchToPoliciesTab());
     }
@@ -79,20 +104,50 @@ public class PolicyManagementActivity extends DumpableActivity
     }
 
     if (savedInstanceState == null) {
+      mCurrentTab = TAB_HOME;
       getFragmentManager()
           .beginTransaction()
           .add(
-              R.id.container, new SelfControlFragment(), SelfControlFragment.FRAGMENT_TAG)
+              R.id.container,
+              new SelfControlDashboardFragment(),
+              SelfControlDashboardFragment.FRAGMENT_TAG)
           .commit();
+      updateTabIndicators();
     }
     getFragmentManager().addOnBackStackChangedListener(this);
   }
 
-  public void switchToPoliciesTab() {
-    if (!mIsFocusTab && getFragmentManager().findFragmentById(R.id.container) instanceof SelfControlFragment) {
+  public void switchToHomeTab() {
+    while (getFragmentManager().getBackStackEntryCount() > 0) {
+      getFragmentManager().popBackStackImmediate();
+    }
+    if (mCurrentTab == TAB_HOME
+        && getFragmentManager().findFragmentById(R.id.container)
+            instanceof SelfControlDashboardFragment) {
+      updateTabIndicators();
       return;
     }
-    mIsFocusTab = false;
+    mCurrentTab = TAB_HOME;
+    updateTabIndicators();
+    getFragmentManager()
+        .beginTransaction()
+        .replace(
+            R.id.container,
+            new SelfControlDashboardFragment(),
+            SelfControlDashboardFragment.FRAGMENT_TAG)
+        .commit();
+  }
+
+  public void switchToPoliciesTab() {
+    while (getFragmentManager().getBackStackEntryCount() > 0) {
+      getFragmentManager().popBackStackImmediate();
+    }
+    if (mCurrentTab == TAB_SHIELDS
+        && getFragmentManager().findFragmentById(R.id.container) instanceof SelfControlFragment) {
+      updateTabIndicators();
+      return;
+    }
+    mCurrentTab = TAB_SHIELDS;
     updateTabIndicators();
     getFragmentManager()
         .beginTransaction()
@@ -101,14 +156,23 @@ public class PolicyManagementActivity extends DumpableActivity
   }
 
   public void switchToFocusTab() {
-    if (mIsFocusTab && getFragmentManager().findFragmentById(R.id.container) instanceof SelfControlFocusFragment) {
+    while (getFragmentManager().getBackStackEntryCount() > 0) {
+      getFragmentManager().popBackStackImmediate();
+    }
+    if (mCurrentTab == TAB_FOCUS
+        && getFragmentManager().findFragmentById(R.id.container)
+            instanceof SelfControlFocusFragment) {
+      updateTabIndicators();
       return;
     }
-    mIsFocusTab = true;
+    mCurrentTab = TAB_FOCUS;
     updateTabIndicators();
     getFragmentManager()
         .beginTransaction()
-        .replace(R.id.container, new SelfControlFocusFragment(), SelfControlFocusFragment.FRAGMENT_TAG)
+        .replace(
+            R.id.container,
+            new SelfControlFocusFragment(),
+            SelfControlFocusFragment.FRAGMENT_TAG)
         .commit();
   }
 
@@ -116,24 +180,39 @@ public class PolicyManagementActivity extends DumpableActivity
     if (mTabPolicies == null || mTabFocus == null) {
       return;
     }
-    if (mIsFocusTab) {
-      mTabFocus.setTextColor(Color.WHITE);
-      mTabFocus.setTypeface(null, Typeface.BOLD);
-      mTabPolicies.setTextColor(Color.parseColor("#B3FFFFFF"));
-      mTabPolicies.setTypeface(null, Typeface.NORMAL);
-    } else {
-      mTabPolicies.setTextColor(Color.WHITE);
-      mTabPolicies.setTypeface(null, Typeface.BOLD);
-      mTabFocus.setTextColor(Color.parseColor("#B3FFFFFF"));
-      mTabFocus.setTypeface(null, Typeface.NORMAL);
+    applyTabStyle(mTabHome, mCurrentTab == TAB_HOME);
+    applyTabStyle(mTabPolicies, mCurrentTab == TAB_SHIELDS);
+    applyTabStyle(mTabFocus, mCurrentTab == TAB_FOCUS);
+  }
+
+  private static void applyTabStyle(TextView tab, boolean active) {
+    if (tab == null) {
+      return;
+    }
+    tab.setTextColor(active ? Color.WHITE : Color.parseColor("#B3FFFFFF"));
+    tab.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+  }
+
+  public void openElementPickerFromAnywhere() {
+    switchToPoliciesTab();
+    getFragmentManager().executePendingTransactions();
+    Fragment f = getFragmentManager().findFragmentById(R.id.container);
+    if (f instanceof SelfControlFragment) {
+      ((SelfControlFragment) f).openCustomElementPickerFromUi();
+    }
+  }
+
+  public void openBlockedLogFromAnywhere() {
+    switchToPoliciesTab();
+    getFragmentManager().executePendingTransactions();
+    Fragment f = getFragmentManager().findFragmentById(R.id.container);
+    if (f instanceof SelfControlFragment) {
+      ((SelfControlFragment) f).openBlockedAuditLog();
     }
   }
 
   @Override
   public boolean onCreateOptionsMenu(Menu menu) {
-    MenuItem logItem = menu.add(Menu.NONE, 9998, Menu.NONE, "📋 Log");
-    logItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-
     MenuItem searchItem = menu.add(Menu.NONE, R.id.action_show_search, Menu.NONE, R.string.menu_search_title);
     searchItem.setIcon(R.drawable.ic_search);
     searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
@@ -148,10 +227,6 @@ public class PolicyManagementActivity extends DumpableActivity
   public boolean onPrepareOptionsMenu(Menu menu) {
     Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
     boolean isSearching = currFragment instanceof com.afwsamples.testdpc.search.PolicySearchFragment;
-    MenuItem logItem = menu.findItem(9998);
-    if (logItem != null) {
-      logItem.setVisible(!isSearching);
-    }
     MenuItem searchItem = menu.findItem(R.id.action_show_search);
     if (searchItem != null) {
       searchItem.setVisible(!isSearching);
@@ -170,22 +245,6 @@ public class PolicyManagementActivity extends DumpableActivity
     int itemId = item.getItemId();
     if (itemId == id.home) {
       getFragmentManager().popBackStack();
-      return true;
-    } else if (itemId == 9998) {
-      Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
-      if (currFragment instanceof SelfControlFragment) {
-        ((SelfControlFragment) currFragment).showBlockActionFeedbackAndAuditLogDialog();
-      } else {
-        while (getFragmentManager().getBackStackEntryCount() > 0) {
-          getFragmentManager().popBackStackImmediate();
-        }
-        switchToPoliciesTab();
-        getFragmentManager().executePendingTransactions();
-        Fragment f = getFragmentManager().findFragmentById(R.id.container);
-        if (f instanceof SelfControlFragment) {
-          ((SelfControlFragment) f).showBlockActionFeedbackAndAuditLogDialog();
-        }
-      }
       return true;
     } else if (itemId == R.id.action_show_search) {
       Fragment currFragment = getFragmentManager().findFragmentById(R.id.container);
@@ -212,6 +271,12 @@ public class PolicyManagementActivity extends DumpableActivity
   }
 
   @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+  }
+
+  @Override
   protected void onResume() {
     super.onResume();
 
@@ -220,7 +285,42 @@ public class PolicyManagementActivity extends DumpableActivity
       setLockTaskMode(lockModeCommand);
     }
 
+    if (getIntent() != null) {
+      if (getIntent().getBooleanExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW, false)) {
+        getIntent().removeExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW);
+        switchToPoliciesTab();
+        getFragmentManager().executePendingTransactions();
+        Fragment f = getFragmentManager().findFragmentById(R.id.container);
+        if (f instanceof SelfControlFragment) {
+          ((SelfControlFragment) f).openLastCapturedElementReviewIfPresent();
+        }
+      } else {
+        handleQuickActionsFromIntent(getIntent());
+      }
+    }
+
     askNotificationPermission();
+  }
+
+  private void handleQuickActionsFromIntent(Intent intent) {
+    String action = intent.getAction();
+    String quickExtra = intent.getStringExtra(EXTRA_QUICK_ACTION);
+    if (ACTION_SHORTCUT_PICK_ELEMENT.equals(action) || QUICK_ACTION_OPEN_PICKER.equals(quickExtra)) {
+      intent.setAction(null);
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      openElementPickerFromAnywhere();
+    } else if (ACTION_SHORTCUT_QUICK_FOCUS.equals(action) || QUICK_ACTION_OPEN_FOCUS.equals(quickExtra)) {
+      intent.setAction(null);
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      switchToFocusTab();
+    } else if (ACTION_SHORTCUT_BLOCKED_LOG.equals(action) || QUICK_ACTION_OPEN_LOG.equals(quickExtra)) {
+      intent.setAction(null);
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      openBlockedLogFromAnywhere();
+    } else if (QUICK_ACTION_OPEN_SHIELDS.equals(quickExtra)) {
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      switchToPoliciesTab();
+    }
   }
 
   @Override
@@ -235,7 +335,13 @@ public class PolicyManagementActivity extends DumpableActivity
     }
     if (count == 0) {
       Fragment curr = getFragmentManager().findFragmentById(R.id.container);
-      mIsFocusTab = curr instanceof SelfControlFocusFragment;
+      if (curr instanceof SelfControlFocusFragment) {
+        mCurrentTab = TAB_FOCUS;
+      } else if (curr instanceof SelfControlFragment) {
+        mCurrentTab = TAB_SHIELDS;
+      } else {
+        mCurrentTab = TAB_HOME;
+      }
       updateTabIndicators();
     }
     invalidateOptionsMenu();

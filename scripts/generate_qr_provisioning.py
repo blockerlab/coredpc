@@ -70,7 +70,7 @@ def build_provisioning_dict(download_url, checksum, wifi_ssid=None, wifi_passwor
 def main():
     parser = argparse.ArgumentParser(description="Generate Android Enterprise QR code for BlockerDPC provisioning.")
     parser.add_argument("--apk", default="TestDPC-Policy-Release.apk", help="Path to signed APK")
-    parser.add_argument("--url", default=None, help="Direct download URL for APK (e.g. GitHub Releases URL)")
+    parser.add_argument("--url", default=None, help="Direct download URL for APK (e.g. GitLab Releases URL)")
     parser.add_argument("--wifi-ssid", default=None, help="Wi-Fi SSID for device auto-connect")
     parser.add_argument("--wifi-pass", default=None, help="Wi-Fi Password for device auto-connect")
     parser.add_argument("--wifi-sec", default="WPA", choices=["WPA", "WEP", "NONE"], help="Wi-Fi Security type")
@@ -94,8 +94,8 @@ def main():
         local_ip = get_local_ip()
         download_url = f"http://{local_ip}:{args.port}/{apk_filename}"
     else:
-        # Default placeholder pointing to standard GitHub release pattern
-        download_url = f"https://github.com/John889/coredpc/releases/latest/download/{apk_filename}"
+        # Default placeholder pointing to standard GitLab release permalink pattern
+        download_url = f"https://gitlab.com/blockerguy/coredpc/-/releases/permalink/latest/downloads/{apk_filename}"
 
     payload = build_provisioning_dict(
         download_url=download_url,

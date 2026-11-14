@@ -48,8 +48,8 @@ By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enfor
   * **Strict Kiosk Pinning**: Pin the screen to an allowlist of essential productivity tools.
   * **Automated Schedules & Daily Screen-Time Quotas**: Create recurring day-of-week routines (Bedtime, Work, Study) and daily per-app usage limits (minutes per day).
 
-* **Backup, Export/Import & Silent GitHub Updates**
-  * Save device-named configuration files (`.json`) to Google Drive or local storage, import configurations across devices, and check for silent background APK updates from GitHub Releases.
+* **Backup, Export/Import & Silent GitLab Updates**
+  * Save device-named configuration files (`.json`) to Google Drive or local storage, import configurations across devices, and check for silent background APK updates from GitLab Releases.
 
 ---
 
@@ -57,10 +57,10 @@ By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enfor
 
 ### Method 1: Automated Installer Script (Windows, macOS & Linux — USB or Wireless Debugging)
 
-The automated installer scripts in [`scripts/`](scripts/) (also attached to each [GitHub Release](https://github.com/John889/coredpc/releases/latest)) handle the entire setup automatically:
+The automated installer scripts in [`scripts/`](scripts/) (also attached to each [GitLab Release](https://gitlab.com/blockerguy/coredpc/-/releases)) handle the entire setup automatically:
 * Automatically locates `adb` (or downloads official Google Android Platform-Tools if `adb` is not installed on your computer).
 * Supports both **USB Debugging** (USB cable) and **Wireless Debugging** (Android 11+ 6-digit Wi-Fi pairing code or IP:Port).
-* Automatically downloads the latest `CoreDPC` release APK from GitHub if not already in the folder.
+* Automatically downloads the latest `CoreDPC` release APK from GitLab if not already in the folder.
 * Checks for secondary users (Dual Messenger / Secure Folder) and signed-in accounts, guides you through temporary account removal, provisions **Device Owner**, grants `WRITE_SECURE_SETTINGS`, `GET_USAGE_STATS`, and Doze battery exemption, and enables the Accessibility Guard service.
 
 #### Phone Preparation Before Running the Installer:
@@ -72,14 +72,14 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
 #### Run the Installer (Choose your Operating System):
 
 * **Windows Users (Recommended - No Python or setup needed)**:
-  1. Download [`install_coredpc.bat`](https://github.com/John889/coredpc/releases/latest/download/install_coredpc.bat) from the latest release.
+  1. Download [`install_coredpc.bat`](https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.bat) from the repository (or latest release).
   2. Double-click `install_coredpc.bat` (or right-click and select "Open").
   * *Why this is easiest for Windows*: Fresh Windows installations do not come with Python installed. The `.bat` installer uses native Windows PowerShell out-of-the-box to automatically fetch ADB platform-tools, download the APK, connect via USB or Wireless Debugging, and provision permissions without needing to install Python or configure environment variables.
 
 * **macOS and Linux Users (One-Line Terminal Command)**:
   Open Terminal and run:
   ```console
-  curl -sSL https://raw.githubusercontent.com/John889/coredpc/main/scripts/install_coredpc.sh -o install_coredpc.sh && chmod +x install_coredpc.sh && ./install_coredpc.sh
+  curl -sSL https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.sh -o install_coredpc.sh && chmod +x install_coredpc.sh && ./install_coredpc.sh
   ```
   * *Why this is easiest for macOS / Linux*: Modern macOS and Linux distributions have `curl` built-in. This script checks your environment, downloads ADB platform-tools if missing, and completes the setup.
 
@@ -109,7 +109,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU=",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://github.com/John889/coredpc/releases/download/v9.0.17/CoreDPC-v9.0.17-release.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerguy/coredpc/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM": "5Ld4Ny5aoG6n9QfI0q0GWIG61We5UIzGzHyzM4Iwmuw=",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
@@ -121,7 +121,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 
 If you already have `adb` installed and prefer running the commands manually:
 
-1. Download `CoreDPC-v9.0.17-release.apk` from [Releases](https://github.com/John889/coredpc/releases/latest).
+1. Download `TestDPC-Policy-Release.apk` from [Releases](https://gitlab.com/blockerguy/coredpc/-/releases).
 2. Connect via USB cable, or pair via Wireless Debugging:
    ```console
    # Optional: For Wireless Debugging (Android 11+)

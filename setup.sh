@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
-# BlockerDPC Universal Setup Launcher for macOS and Linux
+# CoreDPC Universal Setup Launcher for macOS and Linux
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
-python3 "$DIR/scripts/install_blockerdpc.py" "$@"
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$DIR/scripts/install_coredpc.py" "$@"
+fi
+# No Python: fall back to the pure-bash installer
+exec bash "$DIR/scripts/install_coredpc.sh" "$@"

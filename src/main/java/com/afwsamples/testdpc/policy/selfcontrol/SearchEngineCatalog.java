@@ -35,13 +35,24 @@ public class SearchEngineCatalog {
     public final String description;
     public final String[] domains;
     public final boolean defaultAllowed;
+    public final boolean supportsSafeSearch;
+    public final String safeSearchUrlTemplate;
 
-    public MajorEngine(String id, String displayName, String description, String[] domains, boolean defaultAllowed) {
+    public MajorEngine(
+        String id,
+        String displayName,
+        String description,
+        String[] domains,
+        boolean defaultAllowed,
+        boolean supportsSafeSearch,
+        String safeSearchUrlTemplate) {
       this.id = id;
       this.displayName = displayName;
       this.description = description;
       this.domains = domains;
       this.defaultAllowed = defaultAllowed;
+      this.supportsSafeSearch = supportsSafeSearch;
+      this.safeSearchUrlTemplate = safeSearchUrlTemplate;
     }
   }
 
@@ -49,92 +60,144 @@ public class SearchEngineCatalog {
       new MajorEngine(
           "google",
           "Google Search",
-          "Global search engine (Subject to ForceGoogleSafeSearch policy)",
+          "Global search engine (Strict SafeSearch enforced via ForceGoogleSafeSearch & URL policy)",
           new String[] {
               "google.com", "google.co.uk", "google.ca", "google.de", "google.fr",
               "google.it", "google.es", "google.nl", "google.com.au", "google.co.in",
               "google.co.jp", "google.com.br", "google.com.mx", "google.ru", "google.pl",
               "cse.google.com"
           },
-          true),
+          true,
+          true,
+          "https://www.google.com/search?q={searchTerms}&safe=active"),
       new MajorEngine(
           "duckduckgo",
           "DuckDuckGo",
-          "Privacy-focused engine with built-in SafeSearch enforcement",
-          new String[] {"duckduckgo.com", "duck.com", "start.duckduckgo.com", "html.duckduckgo.com"},
-          true),
+          "Privacy-focused engine (Supports strict SafeSearch via safe.duckduckgo.com / kp=1)",
+          new String[] {"duckduckgo.com", "duck.com", "start.duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com", "safe.duckduckgo.com"},
+          true,
+          true,
+          "https://safe.duckduckgo.com/?q={searchTerms}&kp=1"),
       new MajorEngine(
           "bing",
           "Microsoft Bing",
-          "Major search engine (Supports enforced SafeSearch)",
-          new String[] {"bing.com", "bingj.com"},
-          true),
+          "Major search engine (Supports strict SafeSearch via adlt=strict)",
+          new String[] {"bing.com", "bingj.com", "cn.bing.com"},
+          true,
+          true,
+          "https://www.bing.com/search?q={searchTerms}&adlt=strict"),
       new MajorEngine(
           "brave",
           "Brave Search",
-          "Independent privacy search engine and index",
-          new String[] {"search.brave.com", "brave.com"},
-          false),
+          "Independent privacy search engine (Supports SafeSearch filter)",
+          new String[] {"search.brave.com"},
+          false,
+          true,
+          "https://search.brave.com/search?q={searchTerms}"),
       new MajorEngine(
           "startpage",
           "Startpage",
-          "Private search results with zero tracking",
+          "Private search results powered by Google/Bing",
           new String[] {"startpage.com"},
-          false),
+          false,
+          true,
+          "https://www.startpage.com/do/search?q={searchTerms}"),
       new MajorEngine(
           "ecosia",
           "Ecosia",
-          "Eco-friendly search engine dedicated to reforestation",
+          "Eco-friendly search engine (Supports SafeSearch filter)",
           new String[] {"ecosia.org"},
-          false),
+          false,
+          true,
+          "https://www.ecosia.org/search?q={searchTerms}&safesearch=2"),
       new MajorEngine(
           "qwant",
           "Qwant",
-          "European privacy search engine",
+          "European privacy search engine (Supports strict SafeSearch s=2)",
           new String[] {"qwant.com", "lite.qwant.com"},
-          false),
+          false,
+          true,
+          "https://www.qwant.com/?q={searchTerms}&s=2"),
       new MajorEngine(
           "swisscows",
           "Swisscows",
-          "Family-safe Swiss privacy search engine with strict content filtering",
+          "Family-safe Swiss privacy search engine with built-in strict adult filtering",
           new String[] {"swisscows.com"},
-          false),
+          false,
+          true,
+          "https://swisscows.com/en/web?query={searchTerms}"),
       new MajorEngine(
           "kagi",
           "Kagi Search",
-          "High-quality ad-free subscription search engine",
+          "Subscription search engine",
           new String[] {"kagi.com"},
-          false),
+          false,
+          true,
+          "https://kagi.com/search?q={searchTerms}"),
       new MajorEngine(
           "mojeek",
           "Mojeek",
-          "Independent web crawler search engine based in the UK",
+          "Independent UK web crawler search engine",
           new String[] {"mojeek.com", "mojeek.co.uk"},
-          false),
+          false,
+          true,
+          "https://www.mojeek.com/search?q={searchTerms}&safe=1"),
       new MajorEngine(
           "yahoo",
           "Yahoo Search",
-          "Yahoo search portal powered by Bing index",
-          new String[] {"search.yahoo.com", "yahoo.com", "yahoo.co.jp"},
-          false),
+          "Yahoo search portal (⚠️ Weak SafeSearch enforcement — keep blocked for strict protection)",
+          new String[] {"search.yahoo.com", "search.yahoo.co.jp"},
+          false,
+          false,
+          "https://search.yahoo.com/search?p={searchTerms}"),
       new MajorEngine(
           "searx",
           "SearX / SearXNG",
-          "Decentralized metasearch engine aggregators",
-          new String[] {"searx.me", "searx.org", "searxng.org", "searx.be", "searx.info", "priv.au"},
-          false),
+          "Decentralized metasearch aggregators (⚠️ Unfiltered proxy instances)",
+          new String[] {"searx.me", "searx.org", "searxng.org", "searx.be", "searx.info", "priv.au", " searx.work", "searx.tiekoetter.com"},
+          false,
+          false,
+          "https://searx.be/search?q={searchTerms}"),
       new MajorEngine(
           "yandex",
           "Yandex",
-          "Leading Russian search engine and portal",
-          new String[] {"yandex.com", "yandex.ru", "yandex.eu", "yandex.fr", "yandex.com.tr"},
-          false),
+          "Russian search engine (⚠️ Common SafeSearch & image filter bypass vector)",
+          new String[] {"yandex.com", "yandex.ru", "yandex.eu", "yandex.fr", "yandex.com.tr", "ya.ru", "yandex.by", "yandex.kz"},
+          false,
+          false,
+          "https://yandex.com/search/?text={searchTerms}"),
       new MajorEngine(
           "baidu",
           "Baidu",
-          "Leading Chinese search engine and portal",
+          "Chinese search engine and portal (⚠️ Does not honor standard SafeSearch)",
           new String[] {"baidu.com", "m.baidu.com", "baidu.co.th"},
-          false)
+          false,
+          false,
+          "https://www.baidu.com/s?wd={searchTerms}")
+  };
+
+  /**
+   * High-priority active alternative, AI, metasearch, regional, and dark-web search engines.
+   * Placed first in Chromium's URLBlocklist so the 1,000-entry browser cap never drops active engines.
+   */
+  public static final String[] HIGH_PRIORITY_ALTERNATIVE_DOMAINS = new String[] {
+      "perplexity.ai", "you.com", "phind.com", "andisearch.com", "yep.com", "presearch.com",
+      "gibiru.com", "metager.org", "metager.de", "dogpile.com", "webcrawler.com", "info.com",
+      "ask.com", "ask.co.uk", "aol.com", "aolsearch.com", "naver.com", "daum.net",
+      "seznam.cz", "coccoc.com", "sogou.com", "so.com", "360.cn", "haosou.com",
+      "mail.ru", "go.mail.ru", "rambler.ru", "petalsearch.com", "lukol.com", "ahmia.fi",
+      "tor.link", "onionlandsearchengine.com", "onionsearchengine.com", "millionshort.com",
+      "oscobo.co.uk", "infinitysearch.co", "hulbee.com", "monocles.de", "etools.ch",
+      "entireweb.com", "zapmeta.com", "yippy.com", "exalead.com", "fresheye.com",
+      "goo.ne.jp", "rakuten.co.jp", "auone.jp", "walla.co.il", "wp.pl", "onet.pl",
+      "interia.pl", "sapo.pt", "libero.it", "virgilio.it", "tiscali.it", "orange.fr",
+      "free.fr", "web.de", "gmx.net", "gmx.com", "t-online.de", "freenet.de",
+      "fireball.de", "suchen.de", "eniro.se", "kvasir.no", "startsiden.no", "jubii.dk",
+      "ilse.nl", "vinden.nl", "zoeken.nl", "najdi.si", "centrum.cz", "zoznam.sk",
+      "ok.hu", "meta.ua", "all.by", "lycos.com", "metacrawler.com", "excite.com",
+      "ixquick.com", "blekko.com", "cuil.com", "hotbot.com", "teoma.com", "alhea.com",
+      "search.com", "search.ch", "searchencrypt.com", "searchlock.com", "privacywall.org",
+      "private.sh", "ekoru.org", "lilo.org", "benefind.de", "givewater.com", "goodsearch.com"
   };
 
   /**
@@ -270,7 +333,9 @@ public class SearchEngineCatalog {
 
   private static synchronized Set<String> getAlternativeRootsSet() {
     if (sAllAlternativeRootsSet == null) {
-      sAllAlternativeRootsSet = new HashSet<>(Arrays.asList(ALTERNATIVE_ROOT_DOMAINS));
+      Set<String> set = new HashSet<>(Arrays.asList(HIGH_PRIORITY_ALTERNATIVE_DOMAINS));
+      set.addAll(Arrays.asList(ALTERNATIVE_ROOT_DOMAINS));
+      sAllAlternativeRootsSet = set;
     }
     return sAllAlternativeRootsSet;
   }
@@ -307,94 +372,227 @@ public class SearchEngineCatalog {
   }
 
   /**
-   * Returns all search engine domains that must be blocked under the current active policy.
+   * Returns the primary allowed MajorEngine (prioritizing Google -> DuckDuckGo -> Bing -> first allowed)
+   * for locking Chromium's DefaultSearchProvider when in Strict Allowlist mode.
+   */
+  public static MajorEngine getPrimaryAllowedEngine(Context context) {
+    Set<String> allowedIds = getAllowedMajorEngineIds(context);
+    for (MajorEngine engine : MAJOR_ENGINES) {
+      if (allowedIds.contains(engine.id)) {
+        return engine;
+      }
+    }
+    return MAJOR_ENGINES[0]; // Fallback to Google
+  }
+
+  /**
+   * Returns all search engine domains that must be blocked under the current active policy,
+   * ordered by priority (unapproved major engines -> active modern alternatives -> legacy catalog).
    */
   public static List<String> getBlockedDomainsForPolicy(Context context) {
     int mode = getSearchEngineMode(context);
-    if (mode == MODE_UNRESTRICTED) {
+    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(context);
+    if (mode == MODE_UNRESTRICTED && !safeSearchForced) {
       return Collections.emptyList();
     }
 
     Set<String> blocked = new LinkedHashSet<>();
     Set<String> allowedIds = getAllowedMajorEngineIds(context);
 
-    // If Strict Allowlist mode, block any major engines that are NOT allowed
+    // 1. If Strict Allowlist mode, block any major engines that are NOT allowed (plus www. variants)
     if (mode == MODE_STRICT_ALLOWLIST) {
       for (MajorEngine engine : MAJOR_ENGINES) {
         if (!allowedIds.contains(engine.id)) {
-          blocked.addAll(Arrays.asList(engine.domains));
+          for (String d : engine.domains) {
+            String clean = d.trim();
+            if (!clean.isEmpty()) {
+              blocked.add(clean);
+              if (!clean.startsWith("www.") && !clean.startsWith("search.") && !clean.startsWith("m.")) {
+                blocked.add("www." + clean);
+              }
+            }
+          }
         }
       }
-    }
-
-    // In both MODE_BLOCK_ALTERNATIVES and MODE_STRICT_ALLOWLIST, block all alternative engines
-    blocked.addAll(Arrays.asList(ALTERNATIVE_ROOT_DOMAINS));
-
-    return new ArrayList<>(blocked);
-  }
-
-  /**
-   * Fast check for on-screen URL or domain blocking in accessibility service.
-   */
-  public static boolean isSearchEngineDomainBlocked(Context context, String host) {
-    if (TextUtils.isEmpty(host)) {
-      return false;
-    }
-    int mode = getSearchEngineMode(context);
-    if (mode == MODE_UNRESTRICTED) {
-      return false;
-    }
-
-    String cleanHost = host.trim().toLowerCase(Locale.ROOT);
-    // Strip scheme and path if present
-    if (cleanHost.startsWith("http://")) {
-      cleanHost = cleanHost.substring(7);
-    } else if (cleanHost.startsWith("https://")) {
-      cleanHost = cleanHost.substring(8);
-    }
-    int slashIdx = cleanHost.indexOf('/');
-    if (slashIdx >= 0) {
-      cleanHost = cleanHost.substring(0, slashIdx);
-    }
-    int portIdx = cleanHost.indexOf(':');
-    if (portIdx >= 0) {
-      cleanHost = cleanHost.substring(0, portIdx);
-    }
-
-    // Check Major Engines
-    if (mode == MODE_STRICT_ALLOWLIST) {
-      Set<String> allowedIds = getAllowedMajorEngineIds(context);
+    } else if (safeSearchForced) {
+      // When Force SafeSearch is ON (even in Block Alternatives or Unrestricted mode), block major engines
+      // that lack strict SafeSearch enforcement (e.g. Yandex, Baidu, SearX, Yahoo) unless explicitly in Strict Allowlist
       for (MajorEngine engine : MAJOR_ENGINES) {
-        for (String d : engine.domains) {
-          if (cleanHost.equals(d) || cleanHost.endsWith("." + d)) {
-            return !allowedIds.contains(engine.id);
+        if (!engine.supportsSafeSearch) {
+          for (String d : engine.domains) {
+            String clean = d.trim();
+            if (!clean.isEmpty()) {
+              blocked.add(clean);
+              if (!clean.startsWith("www.") && !clean.startsWith("search.") && !clean.startsWith("m.")) {
+                blocked.add("www." + clean);
+              }
+            }
           }
         }
       }
     }
 
-    // Check Alternative Roots
+    // 2. In MODE_BLOCK_ALTERNATIVES, MODE_STRICT_ALLOWLIST, or when SafeSearch is forced,
+    // block high-priority modern alternative engines first, then the full legacy catalog.
+    if (mode != MODE_UNRESTRICTED || safeSearchForced) {
+      blocked.addAll(Arrays.asList(HIGH_PRIORITY_ALTERNATIVE_DOMAINS));
+      blocked.addAll(Arrays.asList(ALTERNATIVE_ROOT_DOMAINS));
+    }
+
+    return new ArrayList<>(blocked);
+  }
+
+  /**
+   * Returns lowercase search engine brand names/titles that are currently blocked in Browser Settings
+   * (e.g. Chrome Settings -> Search engine picker) when Strict Allowlist or SafeSearch is active.
+   */
+  public static List<String> getBlockedEnginePickerNames(Context context) {
+    int mode = getSearchEngineMode(context);
+    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(context);
+    if (mode == MODE_UNRESTRICTED && !safeSearchForced) {
+      return Collections.emptyList();
+    }
+    Set<String> allowedIds = getAllowedMajorEngineIds(context);
+    List<String> names = new ArrayList<>();
+    for (MajorEngine engine : MAJOR_ENGINES) {
+      boolean isBlocked =
+          (mode == MODE_STRICT_ALLOWLIST && !allowedIds.contains(engine.id))
+              || (mode != MODE_STRICT_ALLOWLIST && safeSearchForced && !engine.supportsSafeSearch);
+      if (isBlocked) {
+        names.add(engine.displayName.toLowerCase(Locale.ROOT));
+        names.add(engine.id.toLowerCase(Locale.ROOT));
+        if ("bing".equals(engine.id)) {
+          names.add("microsoft bing");
+        } else if ("yahoo".equals(engine.id)) {
+          names.add("yahoo!");
+          names.add("yahoo! japan");
+        } else if ("brave".equals(engine.id)) {
+          names.add("brave search");
+        } else if ("searx".equals(engine.id)) {
+          names.add("searxng");
+        }
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Fast, multi-token check for on-screen URL, address bar, breadcrumb, or domain blocking in accessibility service.
+   * Extracts and checks every domain-like token inside {@code text}, even if surrounded by titles, spaces, or query parameters.
+   */
+  public static boolean isSearchEngineDomainBlocked(Context context, String text) {
+    return findBlockedSearchEngineDomainInText(context, text) != null;
+  }
+
+  public static String findBlockedSearchEngineDomainInText(Context context, String text) {
+    if (TextUtils.isEmpty(text)) {
+      return null;
+    }
+    int mode = getSearchEngineMode(context);
+    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(context);
+    if (mode == MODE_UNRESTRICTED && !safeSearchForced) {
+      return null;
+    }
+
+    String lower = text.trim().toLowerCase(Locale.ROOT);
+    if (!lower.contains(".")) {
+      return null;
+    }
+
+    Set<String> allowedIds = mode == MODE_STRICT_ALLOWLIST ? getAllowedMajorEngineIds(context) : null;
     Set<String> altRoots = getAlternativeRootsSet();
-    for (String root : altRoots) {
-      if (cleanHost.equals(root) || cleanHost.endsWith("." + root)) {
-        return true;
+
+    // Split on whitespace and common URL/breadcrumb/title delimiters while keeping dots and hyphens
+    String[] tokens = lower.split("[\\s›|—–\\(\\)\"'<>\\[\\],;]+");
+    for (String rawToken : tokens) {
+      if (rawToken.indexOf('.') <= 0) {
+        continue;
+      }
+      String cleanHost = rawToken;
+      if (cleanHost.startsWith("http://")) {
+        cleanHost = cleanHost.substring(7);
+      } else if (cleanHost.startsWith("https://")) {
+        cleanHost = cleanHost.substring(8);
+      }
+      // Strip path, query string, fragment, or port
+      int cutIdx = cleanHost.length();
+      for (int i = 0; i < cleanHost.length(); i++) {
+        char c = cleanHost.charAt(i);
+        if (c == '/' || c == '?' || c == '#' || c == ':' || c == '&') {
+          cutIdx = i;
+          break;
+        }
+      }
+      if (cutIdx < cleanHost.length()) {
+        cleanHost = cleanHost.substring(0, cutIdx);
+      }
+      // Trim leading/trailing dots
+      while (cleanHost.startsWith(".")) {
+        cleanHost = cleanHost.substring(1);
+      }
+      while (cleanHost.endsWith(".")) {
+        cleanHost = cleanHost.substring(0, cleanHost.length() - 1);
+      }
+      if (cleanHost.indexOf('.') <= 0 || cleanHost.length() < 4) {
+        continue;
+      }
+
+      // 1. Check Major Engines
+      for (MajorEngine engine : MAJOR_ENGINES) {
+        for (String d : engine.domains) {
+          String dom = d.trim();
+          if (cleanHost.equals(dom) || cleanHost.endsWith("." + dom)) {
+            if (mode == MODE_STRICT_ALLOWLIST) {
+              if (!allowedIds.contains(engine.id)) {
+                return cleanHost;
+              }
+            } else if (safeSearchForced && !engine.supportsSafeSearch) {
+              return cleanHost;
+            }
+            break;
+          }
+        }
+      }
+
+      // 2. Check Alternative Roots
+      for (String root : altRoots) {
+        if (cleanHost.equals(root) || cleanHost.endsWith("." + root)) {
+          return cleanHost;
+        }
       }
     }
 
-    return false;
+    return null;
   }
 
   public static String getModeSummary(Context context) {
+    boolean safeSearch = SelfControlManager.isBrowserSafeSearchForced(context);
     int mode = getSearchEngineMode(context);
+    String safeSearchBadge =
+        safeSearch ? "🛡️ SafeSearch: FORCED ON" : "⚪ SafeSearch: Off";
+    String modeDesc;
     switch (mode) {
       case MODE_BLOCK_ALTERNATIVES:
-        return "🛡️ Alternative Engines Blocked — 720+ unvetted search engines blocked to prevent SafeSearch bypass";
+        modeDesc = "750+ Alternative/Unfiltered Engines Blocked";
+        break;
       case MODE_STRICT_ALLOWLIST:
         int allowedCount = getAllowedMajorEngineIds(context).size();
-        return "🔒 Strict Allowlist — Only " + allowedCount + " approved search engines allowed; all others blocked";
+        MajorEngine primary = getPrimaryAllowedEngine(context);
+        modeDesc =
+            "Strict Allowlist ("
+                + allowedCount
+                + " allowed • Default: "
+                + primary.displayName
+                + ")";
+        break;
       case MODE_UNRESTRICTED:
       default:
-        return "🌐 Unrestricted — All web search engines accessible";
+        modeDesc =
+            safeSearch
+                ? "Unfiltered Engines Auto-Blocked (Yandex/Baidu/SearX + 750+ Alt)"
+                : "All Web Search Engines Accessible";
+        break;
     }
+    return safeSearchBadge + " • " + modeDesc;
   }
 }

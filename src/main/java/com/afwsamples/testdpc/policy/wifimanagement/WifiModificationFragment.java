@@ -66,11 +66,18 @@ public class WifiModificationFragment extends Fragment
     // WifiManager deprecated APIs including #getConfiguredNetworks are restricted to system apps
     // and DPCs
     // https://developer.android.com/preview/privacy/camera-connectivity#wifi-network-config-restrictions
-    List<WifiConfiguration> configuredNetworks;
-    if (mShowOwnedNetworksOnly) {
-      configuredNetworks = mWifiManager.getCallerConfiguredNetworks();
-    } else {
-      configuredNetworks = mWifiManager.getConfiguredNetworks();
+    List<WifiConfiguration> configuredNetworks = null;
+    try {
+      if (mShowOwnedNetworksOnly) {
+        configuredNetworks = mWifiManager.getCallerConfiguredNetworks();
+      } else {
+        configuredNetworks = mWifiManager.getConfiguredNetworks();
+      }
+    } catch (SecurityException ignored) {
+      try {
+        configuredNetworks = mWifiManager.getCallerConfiguredNetworks();
+      } catch (SecurityException ignored2) {
+      }
     }
     if (configuredNetworks != null) {
       mConfiguredNetworks.addAll(configuredNetworks);
@@ -227,14 +234,7 @@ public class WifiModificationFragment extends Fragment
   public void onCancel() {}
 
   public boolean shouldRequestLocationPermission(Context context) {
-    if (Util.SDK_INT < VERSION_CODES.M) {
-      return false;
-    }
-    if (mShowOwnedNetworksOnly) {
-      return false;
-    }
-    return ContextCompat.checkSelfPermission(context, permission.ACCESS_FINE_LOCATION)
-        != PackageManager.PERMISSION_GRANTED;
+    return false;
   }
 
   private void showError(final String message) {

@@ -58,6 +58,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
   private static final String TAG = "DeviceAdminService";
   private static final long RECONCILE_INTERVAL_MS = 60_000L;
+  private static final long FAST_RECOVER_INTERVAL_MS = 10_000L;
   private static final String GUARD_CHANNEL_ID = "self_control_guard_channel";
   private static final int GUARD_NOTIFICATION_ID = 9941;
 
@@ -70,6 +71,20 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
   private final Handler mHeartbeatHandler = new Handler(Looper.getMainLooper());
+  private final Runnable mDebouncedPackageReconcileRunnable =
+      () -> {
+        try {
+          SelfControlManager.reconcileSmartInstallPackages(getApplicationContext());
+        } catch (Throwable t) {
+          Log.w(TAG, "Error in debounced package reconciliation", t);
+        }
+      };
+
+  private void scheduleDebouncedPackageReconcile() {
+    mHeartbeatHandler.removeCallbacks(mDebouncedPackageReconcileRunnable);
+    mHeartbeatHandler.postDelayed(mDebouncedPackageReconcileRunnable, 800L);
+  }
+
   private final Runnable mReconcileRunnable =
       new Runnable() {
         @Override
@@ -88,7 +103,17 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
           } catch (Throwable t) {
             Log.w(TAG, "Error in heartbeat reconciliation", t);
           } finally {
-            mHeartbeatHandler.postDelayed(this, RECONCILE_INTERVAL_MS);
+            long nextDelay = RECONCILE_INTERVAL_MS;
+            try {
+              Context appContext = getApplicationContext();
+              if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+                      .isServiceConnected()
+                  && SelfControlManager.isLockAccessibilityInSettingsEnabled(appContext)) {
+                nextDelay = FAST_RECOVER_INTERVAL_MS;
+              }
+            } catch (Throwable ignored) {
+            }
+            mHeartbeatHandler.postDelayed(this, nextDelay);
           }
         }
       };
@@ -124,6 +149,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   public void onDestroy() {
     super.onDestroy();
     mHeartbeatHandler.removeCallbacks(mReconcileRunnable);
+    mHeartbeatHandler.removeCallbacks(mDebouncedPackageReconcileRunnable);
     unregisterPackageChangesReceiver();
     unregisterDirectBinderLauncherCallback();
     unregisterSystemEventReceiver();
@@ -244,22 +270,27 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
             @Override
             public void onPackageAdded(String packageName, UserHandle user) {
+              if (SelfControlManager.isSelfInitiatedPackageChangeRecent(packageName)) {
+                return;
+              }
               Context appContext = getApplicationContext();
               SelfControlManager.onNewPackageInstalled(appContext, packageName);
-              SelfControlManager.reconcileSmartInstallPackages(appContext);
+              scheduleDebouncedPackageReconcile();
             }
 
             @Override
             public void onPackageChanged(String packageName, UserHandle user) {
-              Context appContext = getApplicationContext();
+              if (SelfControlManager.isSelfInitiatedPackageChangeRecent(packageName)) {
+                return;
+              }
               // Only reconcile existing rules (leases/schedules). Never treat changed packages as new installs!
-              SelfControlManager.reconcileSmartInstallPackages(appContext);
+              scheduleDebouncedPackageReconcile();
             }
 
             @Override
             public void onPackagesAvailable(
                 String[] packageNames, UserHandle user, boolean replacing) {
-              SelfControlManager.reconcileSmartInstallPackages(getApplicationContext());
+              scheduleDebouncedPackageReconcile();
             }
 
             @Override

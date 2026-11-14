@@ -82,6 +82,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private SelfControlFragment.InfoPreference mKioskSessionPref;
   private SelfControlFragment.InfoPreference mConfigKioskAppsPref;
 
+  private Preference mPendingBannerPreference;
   private SelfControlFragment.InfoPreference mNamedSchedulesPreference;
   private SelfControlFragment.InfoPreference mDailyQuotasPreference;
 
@@ -95,6 +96,17 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     Context prefContext = getPreferenceManager().getContext();
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
+
+    mPendingBannerPreference = new Preference(prefContext);
+    mPendingBannerPreference.setKey("pending_banner");
+    mPendingBannerPreference.setIcon(android.R.drawable.ic_popup_reminder);
+    mPendingBannerPreference.setVisible(false);
+    mPendingBannerPreference.setOnPreferenceClickListener(
+        p -> {
+          SelfControlFragment.showPendingChangesListDialog(getActivity(), this::refreshAllUi);
+          return true;
+        });
+    screen.addPreference(mPendingBannerPreference);
 
     // 1. Timed App Blocklist Session (Block Selected Distractions)
     mPanicCategory = new PreferenceCategory(prefContext);
@@ -317,6 +329,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       return;
     }
     long now = System.currentTimeMillis();
+    SelfControlFragment.updatePendingBannerPreference(context, mPendingBannerPreference);
 
     // 1. Panic Lock Status
     long panicEnd = SelfControlManager.getPanicLockEndMillis(context);
@@ -1090,43 +1103,37 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             })
         .setPositiveButton(
             android.R.string.ok,
-            (dialog, which) -> {
-              boolean isTightening = chosen.size() >= target.packages.size();
-              SelfControlManager.NamedSchedule updated =
-                  new SelfControlManager.NamedSchedule(
-                      target.id,
-                      target.name,
-                      target.startMin,
-                      target.endMin,
-                      target.daysMask,
-                      chosen,
-                      target.enabled);
-              schedules.set(index, updated);
-              requestUpdateNamedSchedules(schedules, isTightening);
-            })
+            (dialog, which) -> applyNamedSchedulePackageUpdate(schedules, index, chosen))
         .setNeutralButton(
             "⚡ Auto-Detect Distractions",
             (dialog, which) -> {
               Set<String> autoDistractions = SelfControlManager.autoDetectDistractionApps(activity);
-              SelfControlManager.NamedSchedule updated =
-                  new SelfControlManager.NamedSchedule(
-                      target.id,
-                      target.name,
-                      target.startMin,
-                      target.endMin,
-                      target.daysMask,
-                      autoDistractions,
-                      target.enabled);
-              schedules.set(index, updated);
-              requestUpdateNamedSchedules(schedules, true);
+              applyNamedSchedulePackageUpdate(schedules, index, autoDistractions);
               Toast.makeText(
                       activity,
-                      "Target apps set to " + autoDistractions.size() + " detected distractions",
+                      "Target apps updated to " + autoDistractions.size() + " detected distractions",
                       Toast.LENGTH_SHORT)
                   .show();
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private void applyNamedSchedulePackageUpdate(
+      List<SelfControlManager.NamedSchedule> schedules, int index, Set<String> newPackages) {
+    SelfControlManager.NamedSchedule target = schedules.get(index);
+    boolean isTightening = SelfControlManager.isSetTightening(target.packages, newPackages);
+    schedules.set(
+        index,
+        new SelfControlManager.NamedSchedule(
+            target.id,
+            target.name,
+            target.startMin,
+            target.endMin,
+            target.daysMask,
+            newPackages,
+            target.enabled));
+    requestUpdateNamedSchedules(schedules, isTightening);
   }
 
   private void showCreateNamedScheduleDialog(
@@ -1170,21 +1177,18 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             (dialog, which) -> {
               String name = nameInput.getText().toString().trim();
               if (name.isEmpty()) name = "Custom Schedule";
-              int startM = 22 * 60 + 30;
-              int endM = 6 * 60 + 30;
               String rawHours = hoursInput.getText().toString().trim();
-              String[] parts = rawHours.split("[-–]");
-              if (parts.length == 2) {
-                try {
-                  String[] sParts = parts[0].trim().split(":");
-                  String[] eParts = parts[1].trim().split(":");
-                  startM = Integer.parseInt(sParts[0]) * 60 + Integer.parseInt(sParts[1]);
-                  endM = Integer.parseInt(eParts[0]) * 60 + Integer.parseInt(eParts[1]);
-                } catch (Exception ignored) {
-                }
+              int[] range = SelfControlManager.NamedSchedule.parseHoursRange(rawHours);
+              if (range == null) {
+                Toast.makeText(
+                        activity,
+                        "Invalid time range. Use 24h HH:MM-HH:MM (e.g. 09:00-17:00).",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
               }
               showNamedScheduleAppPicker(
-                  existingSchedules, name, startM, endM, presetMasks[selectedMaskIdx[0]]);
+                  existingSchedules, name, range[0], range[1], presetMasks[selectedMaskIdx[0]]);
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -1264,24 +1268,26 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private void requestUpdateNamedSchedules(
       List<SelfControlManager.NamedSchedule> updated, boolean isTightening) {
     Context context = getActivity();
+    if (context == null) {
+      return;
+    }
     String json = SelfControlManager.serializeNamedSchedules(updated);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_NAMED_SCHEDULES, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setNamedSchedulesDirect(context, json);
       Toast.makeText(context, "Schedule profiles updated", Toast.LENGTH_SHORT).show();
+      refreshAllUi();
     } else {
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_NAMED_SCHEDULES,
+      confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_NAMED_SCHEDULES,
           "",
           json,
           getString(R.string.self_control_pending_named_schedules));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
-    refreshAllUi();
   }
 
   private void showDailyQuotasManagerDialog() {
@@ -1293,7 +1299,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       new AlertDialog.Builder(activity)
           .setTitle("Grant Usage Access Permission")
           .setMessage(
-              "To track how many minutes an app has been used today and automatically suspend it when its daily quota is reached, please enable Usage Access for TestDPC.")
+              "To track how many minutes an app has been used today and automatically suspend it when its daily quota is reached, please enable Usage Access for CoreDPC.")
           .setPositiveButton(
               "Open Usage Access Settings",
               (dialog, which) -> {
@@ -1403,23 +1409,54 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private void requestUpdateDailyQuotas(
       Map<String, Integer> updated, boolean isTightening) {
     Context context = getActivity();
+    if (context == null) {
+      return;
+    }
     String json = SelfControlManager.serializeDailyQuotasMap(updated);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setDailyQuotasDirect(context, json);
       Toast.makeText(context, "Daily screen-time quotas updated", Toast.LENGTH_SHORT).show();
+      refreshAllUi();
     } else {
-      SelfControlManager.queuePendingChange(
-          context,
-          SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS,
+      confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS,
           "",
           json,
           getString(R.string.self_control_pending_daily_quotas));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
-    refreshAllUi();
+  }
+
+  private void confirmAndQueuePendingChange(
+      String actionType, String targetKey, String targetValue, String displayTitle) {
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(activity, actionType, targetKey);
+    new AlertDialog.Builder(activity)
+        .setTitle("Queue Policy Change?")
+        .setMessage(
+            "Are you sure you want to queue this change with your "
+                + delayMin
+                + "-minute cooldown delay?\n\n• "
+                + displayTitle)
+        .setPositiveButton(
+            "Queue Change",
+            (dialog, which) -> {
+              SelfControlManager.queuePendingChange(
+                  activity, actionType, actionType, targetKey, targetValue, displayTitle);
+              Toast.makeText(
+                      activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                  .show();
+              refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 }

@@ -6,7 +6,7 @@ Supports Windows, macOS, and Linux (USB Debugging & Wireless Debugging).
 Features:
 - Automatic ADB detection (or automatic download of official Google Platform-Tools if missing)
 - USB Debugging & Wireless Debugging (Android 11+ 6-digit Pairing Code or IP:Port connection)
-- Automatic download of the latest CoreDPC release APK from GitHub if not present locally
+- Automatic download of the latest CoreDPC release APK from GitLab if not present locally
 - Hardware & OEM diagnostics (Samsung Knox check, Xiaomi MIUI/HyperOS guidance)
 - Secondary user detection & cleanup (Dual Messenger, Secure Folder, Second Space)
 - Account detection & guided temporary removal for Device Owner provisioning
@@ -21,8 +21,8 @@ import time
 import shutil
 import zipfile
 import platform
-import tempfile
 import subprocess
+import urllib.parse
 import urllib.request
 
 PACKAGE_NAME = "com.afwsamples.testdpc"
@@ -33,7 +33,7 @@ A11Y_SERVICE_COMPONENT = (
     "com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
 )
 PERMISSION_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS"
-GITHUB_REPO = "John889/coredpc"
+GITLAB_REPO = "blockerguy/coredpc"
 
 
 class Colors:
@@ -91,12 +91,20 @@ def log_error(msg):
 
 
 def safe_input(prompt="", default=""):
+    """Reads a line of input. EOF returns the default; Ctrl+C is propagated so it can
+    never be mistaken for a default answer (e.g. a default 'yes' to a destructive prompt)."""
     try:
         val = input(prompt).strip()
         return val if val else default
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         print()
         return default
+
+
+def confirm(prompt, default_yes=False):
+    suffix = " [Y/n]: " if default_yes else " [y/N]: "
+    ans = safe_input(prompt + suffix, "y" if default_yes else "n").lower()
+    return ans in ("y", "yes")
 
 
 def find_adb():
@@ -318,11 +326,27 @@ def get_device_prop(adb_cmd, serial, prop):
     return out.strip()
 
 
+def _owner_packages(dumpsys_out, header_regex):
+    """Returns the package names listed under every owner block matching header_regex."""
+    pkgs = []
+    for m in re.finditer(header_regex, dumpsys_out):
+        block = dumpsys_out[m.end():m.end() + 600]
+        pm = re.search(r"admin=ComponentInfo\{([^/\}]+)/", block) or re.search(r"package=([\w.]+)", block)
+        if pm:
+            pkgs.append(pm.group(1).strip())
+    return pkgs
+
+
 def check_management_status(adb_cmd, serial):
+    """Parses dumpsys device_policy. Only matches the package that is actually listed under the
+    owner block (a plain substring check gave false positives when CoreDPC was merely an active admin,
+    which caused the installer to skip the user/account checks)."""
     out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "device_policy"])
-    is_device_owner = "Device Owner:" in out and PACKAGE_NAME in out
-    is_profile_owner = "Profile Owner" in out and PACKAGE_NAME in out
-    other_do = "Device Owner:" in out and not is_device_owner
+    do_pkgs = _owner_packages(out, r"Device Owner:")
+    po_pkgs = _owner_packages(out, r"Profile Owner \(User \d+\):")
+    is_device_owner = PACKAGE_NAME in do_pkgs
+    is_profile_owner = PACKAGE_NAME in po_pkgs
+    other_do = bool(do_pkgs) and not is_device_owner
     return is_device_owner, is_profile_owner, other_do, out
 
 
@@ -371,54 +395,191 @@ def get_authenticator_package_map(adb_cmd, serial):
     return type_to_pkg
 
 
-def backup_and_uninstall_package(adb_cmd, serial, pkg, backup_dir):
-    """Backs up an app's APKs (including split APKs) and uninstalls it to purge account."""
-    out, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "path", pkg])
-    if code != 0 or not out:
-        log_warn(f"Could not locate APK for {pkg} (may already be uninstalled).")
-        run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
-        return []
+def get_third_party_packages(adb_cmd, serial):
+    """Returns the set of user-installed (non-system) packages. System apps are never auto-uninstalled:
+    `pm uninstall` would only strip their updates (the account survives) or fail outright."""
+    out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "list", "packages", "-3"])
+    return {l[len("package:"):].strip() for l in out.splitlines() if l.startswith("package:")}
 
-    pkg_backup_dir = os.path.join(backup_dir, pkg)
+
+def get_installer_package(adb_cmd, serial, pkg):
+    out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "list", "packages", "-i", pkg])
+    for line in out.splitlines():
+        m = re.match(r"package:(\S+)\s+installer=(\S+)", line.strip())
+        if m and m.group(1) == pkg and m.group(2) not in ("null", "com.android.shell"):
+            return m.group(2)
+    return None
+
+
+class PlayProtectAdbBypass:
+    """Temporarily disables ADB install verification and restores the user's ORIGINAL values
+    afterwards (previously they were force-set to 1, overwriting whatever the user had)."""
+    KEYS = ("verifier_verify_adb_installs", "package_verifier_enable")
+
+    def __init__(self, adb_cmd, serial):
+        self.adb_cmd = adb_cmd
+        self.serial = serial
+        self.original = {}
+
+    def __enter__(self):
+        for key in self.KEYS:
+            val, _, _ = run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "get", "global", key])
+            self.original[key] = val.strip()
+            run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "put", "global", key, "0"])
+        return self
+
+    def __exit__(self, *exc):
+        for key, val in self.original.items():
+            if not val or val == "null":
+                run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "delete", "global", key])
+            else:
+                run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "put", "global", key, val])
+        return False
+
+
+BACKUP_ROOT = os.path.join(os.path.expanduser("~"), ".coredpc", "backups")
+
+
+class AppBackupSession:
+    """Persistent on-disk record of temporarily uninstalled apps.
+
+    The manifest is written BEFORE each uninstall, so if the installer crashes, loses the device,
+    or is cancelled, the next run can still restore the apps (previously backups lived in a temp
+    dir that was only restored at the very end of a successful run, and deleted even when the
+    restore failed)."""
+
+    def __init__(self, serial, path=None, data=None):
+        if path is None:
+            safe_serial = re.sub(r"[^A-Za-z0-9_.-]", "_", serial)
+            path = os.path.join(BACKUP_ROOT, f"{safe_serial}-{time.strftime('%Y%m%d-%H%M%S')}")
+        self.dir = path
+        self.manifest_path = os.path.join(path, "manifest.json")
+        self.data = data or {"serial": serial, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "packages": {}}
+
+    @classmethod
+    def load_pending(cls, serial):
+        sessions = []
+        if not os.path.isdir(BACKUP_ROOT):
+            return sessions
+        for name in sorted(os.listdir(BACKUP_ROOT)):
+            mpath = os.path.join(BACKUP_ROOT, name, "manifest.json")
+            try:
+                with open(mpath, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
+            if data.get("serial") != serial:
+                continue
+            s = cls(serial, os.path.join(BACKUP_ROOT, name), data)
+            if s.pending():
+                sessions.append(s)
+        return sessions
+
+    def save(self):
+        os.makedirs(self.dir, exist_ok=True)
+        tmp = self.manifest_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+        os.replace(tmp, self.manifest_path)
+
+    def pending(self):
+        return [p for p, i in self.data["packages"].items() if i.get("uninstalled") and not i.get("restored")]
+
+
+def backup_and_uninstall_package(adb_cmd, serial, pkg, session):
+    """Backs up an app's APKs (including split APKs), then uninstalls it with `-k` so the app's
+    data is KEPT on the device. Uninstalling the authenticator app still makes Android drop its
+    account, and reinstalling the same APK picks the preserved data back up.
+
+    Refuses to uninstall unless every APK split was pulled successfully."""
+    out, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "path", pkg])
+    remote_paths = [l[len("package:"):].strip() for l in out.splitlines() if l.strip().startswith("package:")]
+    if code != 0 or not remote_paths:
+        log_warn(f"Could not locate APK for {pkg}; skipping it (NOT uninstalled).")
+        return False
+
+    pkg_backup_dir = os.path.join(session.dir, pkg)
     os.makedirs(pkg_backup_dir, exist_ok=True)
     pulled_apks = []
+    for idx, remote_path in enumerate(remote_paths):
+        # Prefix with index: different splits can share a basename (e.g. multiple base.apk dirs).
+        local_dest = os.path.join(pkg_backup_dir, f"{idx:02d}_{os.path.basename(remote_path)}")
+        log_info(f"Backing up {pkg} ({os.path.basename(remote_path)}) ...")
+        _, p_err, p_code = run_adb(adb_cmd, ["-s", serial, "pull", remote_path, local_dest])
+        if p_code != 0 or not os.path.isfile(local_dest) or os.path.getsize(local_dest) == 0:
+            log_error(f"Backup of {remote_path} failed ({p_err}). {pkg} will NOT be uninstalled.")
+            return False
+        pulled_apks.append(local_dest)
 
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("package:"):
-            remote_path = line[len("package:"):].strip()
-            apk_filename = os.path.basename(remote_path)
-            local_dest = os.path.join(pkg_backup_dir, apk_filename)
-            log_info(f"Backing up {pkg} ({apk_filename}) ...")
-            p_out, p_err, p_code = run_adb(adb_cmd, ["-s", serial, "pull", remote_path, local_dest])
-            if p_code == 0 and os.path.isfile(local_dest):
-                pulled_apks.append(local_dest)
+    session.data["packages"][pkg] = {
+        "apks": pulled_apks,
+        "installer": get_installer_package(adb_cmd, serial, pkg),
+        "uninstalled": False,
+        "restored": False,
+    }
+    session.save()
 
-    log_info(f"Temporarily uninstalling {pkg} to clear system account ...")
-    run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", pkg])
-    return pulled_apks
+    log_info(f"Temporarily uninstalling {pkg} (app data kept on device) ...")
+    u_out, u_err, u_code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "uninstall", "-k", pkg])
+    if u_code != 0 or "Success" not in u_out:
+        log_warn(f"Uninstall of {pkg} failed: {u_out} {u_err}")
+        return False
+    session.data["packages"][pkg]["uninstalled"] = True
+    session.save()
+    return True
 
 
-def restore_backed_up_package(adb_cmd, serial, pkg, apk_list):
-    """Reinstalls backed up package using adb install or adb install-multiple."""
+def restore_backed_up_package(adb_cmd, serial, pkg, info):
+    """Reinstalls a backed-up package (install / install-multiple), preserving the original installer
+    (e.g. Play Store) so the app keeps receiving updates."""
+    apk_list = [a for a in info.get("apks", []) if os.path.isfile(a)]
     if not apk_list:
+        log_warn(f"No backup APKs found on disk for {pkg}. Reinstall it from Google Play (its data was kept).")
         return False
     log_info(f"Restoring {pkg} from local backup ...")
-    if len(apk_list) == 1:
-        out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", apk_list[0]])
-    else:
-        out, err, code = run_adb(adb_cmd, ["-s", serial, "install-multiple", "-r", "-d"] + apk_list)
+    base = ["install"] if len(apk_list) == 1 else ["install-multiple"]
+    base += ["-r", "-d"]
+    attempts = []
+    if info.get("installer"):
+        attempts.append(base + ["-i", info["installer"]])
+    attempts.append(base)
+    out = err = ""
+    for args in attempts:
+        out, err, code = run_adb(adb_cmd, ["-s", serial] + args + apk_list)
+        if code == 0 and ("Success" in out or "Success" in err):
+            log_success(f"Restored {pkg} successfully.")
+            return True
+    log_warn(f"Could not auto-restore {pkg}: {out} {err}. Reinstall it from Google Play (its data was kept).")
+    return False
 
-    if code == 0 and ("Success" in out or "Success" in err):
-        log_success(f"Restored {pkg} successfully.")
+
+def restore_session(adb_cmd, serial, session):
+    """Restores every pending package; only deletes the backup when everything was restored."""
+    pending = session.pending()
+    if not pending:
         return True
-    else:
-        log_warn(f"Could not auto-restore {pkg}: {out} {err}. You can reinstall it from Google Play.")
+    log_step("Restoring Temporarily Removed Apps...")
+    with PlayProtectAdbBypass(adb_cmd, serial):
+        for pkg in pending:
+            if restore_backed_up_package(adb_cmd, serial, pkg, session.data["packages"][pkg]):
+                session.data["packages"][pkg]["restored"] = True
+                session.save()
+    remaining = session.pending()
+    if remaining:
+        log_warn(f"Some apps were not restored: {', '.join(remaining)}")
+        log_warn(f"Their APK backups are kept at: {session.dir}")
+        log_info("Re-run this installer to retry the restore, or reinstall them from Google Play.")
         return False
+    try:
+        shutil.rmtree(session.dir)
+    except Exception:
+        pass
+    log_success("All temporarily removed apps restored; backup cleaned up.")
+    return True
 
 
 def locate_or_download_apk():
-    """Finds local APK or downloads the latest release APK from GitHub."""
+    """Finds local APK or downloads the latest release APK from GitLab."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
         os.path.join(script_dir, "..", "CoreDPC-v9.0.17-release.apk"),
@@ -444,20 +605,34 @@ def locate_or_download_apk():
         if os.path.isfile(norm):
             return os.path.abspath(norm)
 
-    # Not found locally -> Download from GitHub Releases
-    log_info(f"Local APK not found. Fetching latest release from github.com/{GITHUB_REPO} ...")
+    # Not found locally -> Download from GitLab Releases
+    log_info(f"Local APK not found. Fetching latest release from gitlab.com/{GITLAB_REPO} ...")
     try:
-        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+        encoded_repo = urllib.parse.quote(GITLAB_REPO, safe="")
+        api_url = f"https://gitlab.com/api/v4/projects/{encoded_repo}/releases?per_page=5"
         req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer"})
         with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        assets = data.get("assets", [])
+            releases = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(releases, list):
+            releases = [releases] if isinstance(releases, dict) else []
         apk_url = None
         apk_name = "CoreDPC-latest-release.apk"
-        for a in assets:
-            if a.get("name", "").endswith(".apk"):
-                apk_url = a.get("browser_download_url")
-                apk_name = a.get("name", apk_name)
+        for rel in releases:
+            links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
+            for link in links:
+                candidate = link.get("direct_asset_url") or link.get("url") or ""
+                name = link.get("name") or ""
+                if name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", candidate, re.IGNORECASE):
+                    apk_url = candidate
+                    apk_name = name if name.lower().endswith(".apk") else os.path.basename(candidate.split("?")[0]) or apk_name
+                    break
+            if not apk_url and rel.get("description"):
+                m = re.search(r'((?:https?://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
+                if m:
+                    found = m.group(1)
+                    apk_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
+                    apk_name = os.path.basename(apk_url.split("?")[0]) or apk_name
+            if apk_url:
                 break
         if apk_url:
             dest = os.path.join(os.getcwd(), apk_name)
@@ -467,9 +642,139 @@ def locate_or_download_apk():
                 log_success(f"Downloaded {apk_name}")
                 return os.path.abspath(dest)
     except Exception as e:
-        log_warn(f"Could not auto-download APK from GitHub: {e}")
+        log_warn(f"Could not auto-download APK from GitLab: {e}")
 
     return None
+
+
+def offer_secondary_user_removal(adb_cmd, serial):
+    """Prompts to remove secondary users. Returns True if at least one user was removed."""
+    secondary_users = get_secondary_users(adb_cmd, serial)
+    if not secondary_users:
+        return False
+    log_warn("Detected secondary user profiles (e.g. Dual Messenger, Secure Folder, Work Profile, or Guest):")
+    for uid, uname in secondary_users:
+        print(f"    - User ID {uid}: {uname}")
+    print("Android requires removing secondary profiles before setting Device Owner.")
+    print(f"{Colors.RED}WARNING: removing a profile PERMANENTLY deletes all apps and data inside it{Colors.RESET}")
+    print("(e.g. Secure Folder files, Dual Messenger chats). Back them up first.")
+    if not confirm("Remove these secondary user profiles now?"):
+        return False
+    removed = False
+    for uid, uname in secondary_users:
+        out, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "remove-user", str(uid)])
+        if code == 0 and "Success" in out:
+            log_success(f"Removed User ID {uid} ({uname}).")
+            removed = True
+        else:
+            log_warn(f"Could not remove User ID {uid}: {out} {err}")
+    return removed
+
+
+def attempt_device_owner(adb_cmd, serial):
+    out, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "dpm", "set-device-owner", RECEIVER_COMPONENT])
+    return (code == 0 and "Success" in out), f"{out} {err}".strip()
+
+
+def handle_blocking_accounts(adb_cmd, serial, session_holder):
+    """Interactive account resolution after Android has REFUSED Device Owner because of accounts.
+    Returns 'retry' or 'skip'."""
+    accounts = get_device_accounts(adb_cmd, serial)
+    auth_map = get_authenticator_package_map(adb_cmd, serial)
+    third_party = get_third_party_packages(adb_cmd, serial)
+
+    removable = {}   # pkg -> [account names]
+    manual = []      # (name, type, pkg) that must be removed in Settings
+    for name, atype in accounts:
+        pkg = auth_map.get(atype)
+        if pkg and pkg in third_party and pkg != PACKAGE_NAME:
+            removable.setdefault(pkg, []).append(f"{name} ({atype})")
+        else:
+            manual.append((name, atype, pkg))
+
+    log_warn(f"Android refused Device Owner: {len(accounts)} account(s) are signed in:")
+    for name, atype in accounts:
+        print(f"    - {name} ({atype})")
+    if manual:
+        print("\nThese belong to system apps (Google / Samsung / etc.) and must be removed in")
+        print("Settings -> Accounts (you can sign back in right after setup):")
+        for name, atype, _ in manual:
+            print(f"    - {name} ({atype})")
+    if removable:
+        print("\nThese are owned by user-installed apps (often HIDDEN, i.e. not shown in Settings):")
+        for pkg, accs in sorted(removable.items()):
+            print(f"    - {pkg}: {', '.join(accs)}")
+
+    print("\nOptions:")
+    print("  [1] Open 'Accounts' settings screen on your phone now")
+    if removable:
+        print("  [2] Temporarily uninstall the apps above (APKs backed up, app DATA KEPT on the phone),")
+        print("      then retry Device Owner and automatically reinstall them afterwards")
+    print("  [R] Retry Device Owner now")
+    print("  [S] Skip Device Owner (continue with partial setup)")
+    c = safe_input("\nSelect (default 1): ", "1").lower()
+
+    if c == "1":
+        run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
+        safe_input("\nRemove the listed accounts on your phone, then press [Enter] to retry...")
+        return "retry"
+    if c == "2" and removable:
+        print(f"\nThis will temporarily uninstall: {', '.join(sorted(removable))}")
+        print("  - APKs are backed up to your computer first (nothing is uninstalled if a backup fails).")
+        print("  - Uninstall uses 'keep data', so chats/settings stay on the phone and return on reinstall.")
+        print("  - You will need to sign back in to these apps afterwards.")
+        print(f"  - If anything goes wrong, re-run this installer to restore them (backups: {BACKUP_ROOT}).")
+        if not confirm("Proceed?"):
+            return "retry"
+        if session_holder[0] is None:
+            session_holder[0] = AppBackupSession(serial)
+        any_removed = False
+        for pkg in sorted(removable):
+            if backup_and_uninstall_package(adb_cmd, serial, pkg, session_holder[0]):
+                any_removed = True
+        if any_removed:
+            time.sleep(2)  # give AccountManager time to purge the accounts
+        return "retry"
+    if c == "s":
+        return "skip"
+    return "retry"
+
+
+def provision_device_owner(adb_cmd, serial, session_holder):
+    """Tries Device Owner FIRST and only touches users/accounts when Android actually refuses.
+    (Some accounts are allowed by Android and don't block provisioning, so nothing is removed
+    unnecessarily.) Returns True if CoreDPC is Device Owner."""
+    log_step("Provisioning Device Owner Authority...")
+    for _ in range(10):
+        ok, msg = attempt_device_owner(adb_cmd, serial)
+        if ok:
+            log_success("DEVICE OWNER PROVISIONED SUCCESSFULLY!")
+            return True
+        log_warn(f"Device Owner command returned: {msg}")
+        low = msg.lower()
+        if "already set" in low or "device owner is already" in low:
+            log_error("A Device Owner is already set on this device. It must be removed before CoreDPC can take over.")
+            return False
+        if "accounts" in low:
+            if handle_blocking_accounts(adb_cmd, serial, session_holder) == "skip":
+                return False
+            continue
+        if "users" in low:
+            if offer_secondary_user_removal(adb_cmd, serial):
+                continue
+            log_error("Secondary users/profiles still exist. Remove Dual Apps / Secure Folder / Guest user and re-run.")
+            return False
+        if confirm("Attempt Profile Owner on Primary User (User 0) fallback?"):
+            po_out, po_err, po_code = run_adb(
+                adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT]
+            )
+            if po_code == 0 and "Success" in po_out:
+                log_success("PROFILE OWNER (USER 0) PROVISIONED!")
+            else:
+                log_error(f"Profile Owner failed: {po_out or po_err}")
+        return False
+    log_error("Giving up on Device Owner after repeated attempts.")
+    return False
 
 
 def main():
@@ -483,8 +788,7 @@ def main():
     adb_cmd = find_adb()
     if not adb_cmd:
         log_warn("Could not find 'adb' (Android Debug Bridge) in your system PATH.")
-        dl = safe_input("Would you like this installer to download portable ADB automatically? [Y/n]: ", "y").lower()
-        if dl in ("y", "yes", ""):
+        if confirm("Would you like this installer to download portable ADB automatically?", default_yes=True):
             adb_cmd = download_portable_adb()
         if not adb_cmd:
             log_error("ADB is required to continue. Please install Android Platform-Tools and re-run.")
@@ -494,6 +798,12 @@ def main():
 
     # 2. Select Device (USB or Wireless Debugging)
     serial = select_device(adb_cmd)
+
+    # 2b. Restore apps left uninstalled by a previous interrupted run
+    for old in AppBackupSession.load_pending(serial):
+        log_warn(f"A previous run left these apps uninstalled: {', '.join(old.pending())}")
+        if confirm("Restore them now?", default_yes=True):
+            restore_session(adb_cmd, serial, old)
 
     # 3. Hardware & OEM Diagnostics
     log_step("Device & OEM Diagnostics")
@@ -533,88 +843,10 @@ def main():
         log_success("CoreDPC is currently active as PROFILE OWNER on this device.")
     elif other_do:
         log_warn("Another application is currently set as Device Owner on this device.")
+        log_warn("CoreDPC cannot become Device Owner until it is removed; no accounts/apps will be touched.")
 
-    # 5. Secondary Users Check
-    backed_up_apps = {}
-    temp_backup_dir = None
-    if not is_do:
-        log_step("Checking for Secondary User Profiles...")
-        secondary_users = get_secondary_users(adb_cmd, serial)
-        if secondary_users:
-            log_warn("Detected secondary user profiles (e.g. Dual Messenger, Secure Folder, Work Profile, or Guest):")
-            for uid, uname in secondary_users:
-                print(f"    - User ID {uid}: {uname}")
-            print("Android requires removing secondary profiles before setting Device Owner.")
-            choice = safe_input("Remove these secondary user profiles now? [y/N]: ", "n").lower()
-            if choice in ("y", "yes"):
-                for uid, uname in secondary_users:
-                    out, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "remove-user", str(uid)])
-                    if code == 0 and "Success" in out:
-                        log_success(f"Removed User ID {uid} ({uname}).")
-                    else:
-                        log_warn(f"Could not remove User ID {uid}: {out} {err}")
-
-    # 6. Account Check & Guided Removal
-    if not is_do:
-        log_step("Checking for Active Accounts on Device...")
-        while True:
-            accounts = get_device_accounts(adb_cmd, serial)
-            if not accounts:
-                log_success("No active accounts found on device (Ready for Device Owner provisioning).")
-                break
-
-            log_warn(f"Found {len(accounts)} account(s) currently signed in:")
-            for name, atype in accounts:
-                print(f"    - {name} ({atype})")
-            print("\nAndroid requires temporarily removing accounts in Settings -> Accounts before")
-            print("activating Device Owner. You can sign right back into them immediately after this step.")
-            auth_map = get_authenticator_package_map(adb_cmd, serial)
-            removable_pkgs = set()
-            protected_prefixes = ("com.google.android.gms", "com.google.android.gsf", "com.android.", "com.samsung.", "com.osp.app.signin", "android")
-            for _, atype in accounts:
-                pkg = auth_map.get(atype)
-                if pkg and not any(pkg.startswith(p) for p in protected_prefixes):
-                    removable_pkgs.add(pkg)
-
-            print("\nOptions:")
-            print("  [1] Open 'Accounts' settings screen on your phone now")
-            if removable_pkgs:
-                print(f"  [2] Auto-backup APKs, purge accounts, and auto-restore after Device Owner setup")
-                print(f"      (Target apps: {', '.join(sorted(removable_pkgs))})")
-                print("  [3] Re-check accounts")
-                print("  [4] Try provisioning anyway")
-                c = safe_input("\nSelect [1-4] (default 1): ", "1")
-                if c == "1":
-                    run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
-                    safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
-                elif c == "2":
-                    confirm = safe_input(f"Backup & temporarily uninstall {len(removable_pkgs)} app(s)? (Will be automatically restored after setup) [Y/n]: ", "y").lower()
-                    if confirm in ("y", "yes", ""):
-                        if not temp_backup_dir:
-                            temp_backup_dir = tempfile.mkdtemp(prefix="coredpc_app_backup_")
-                        for pkg in sorted(removable_pkgs):
-                            apks = backup_and_uninstall_package(adb_cmd, serial, pkg, temp_backup_dir)
-                            if apks:
-                                backed_up_apps[pkg] = apks
-                        time.sleep(1.5)
-                    continue
-                elif c == "3":
-                    continue
-                elif c == "4":
-                    break
-            else:
-                print("  [2] Re-check accounts")
-                print("  [3] Try provisioning anyway")
-                c = safe_input("\nSelect [1-3] (default 1): ", "1")
-                if c == "1":
-                    run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
-                    safe_input("\nRemove the listed accounts on your phone, then press [Enter] to re-check...")
-                elif c == "2":
-                    continue
-                elif c == "3":
-                    break
-
-    # 7. Locate or Download CoreDPC APK & Install
+    # 5. Locate & install the CoreDPC APK BEFORE anything destructive happens
+    #    (previously apps were uninstalled first, and a missing/failed APK exited with them still removed).
     log_step("Installing CoreDPC APK...")
     apk_path = locate_or_download_apk()
     if not apk_path:
@@ -626,53 +858,34 @@ def main():
             sys.exit(1)
 
     log_info(f"Installing {os.path.basename(apk_path)} ...")
-    # Suppress Google Play Protect prompt for ADB installations
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "verifier_verify_adb_installs", "0"])
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "package_verifier_enable", "0"])
-
-    out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", "-g", apk_path])
-
-    # Restore standard verification
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "verifier_verify_adb_installs", "1"])
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "global", "package_verifier_enable", "1"])
-
+    # Suppress Google Play Protect prompt for ADB installations (original values restored afterwards)
+    with PlayProtectAdbBypass(adb_cmd, serial):
+        out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", "-g", apk_path])
     if code != 0 or "Success" not in out:
         log_error(f"APK installation failed: {out} {err}")
         sys.exit(1)
     log_success("CoreDPC APK installed successfully.")
 
-    # 8. Provision Device Owner
-    log_step("Provisioning Device Owner Authority...")
-    is_do, is_po, _, _ = check_management_status(adb_cmd, serial)
-    if is_do:
-        log_success("Device Owner is already active.")
-    else:
-        out, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "dpm", "set-device-owner", RECEIVER_COMPONENT])
-        if code == 0 and "Success" in out:
-            log_success("DEVICE OWNER PROVISIONED SUCCESSFULLY!")
-        else:
-            log_warn(f"Device Owner command returned: {out or err}")
-            if "already some accounts" in (out + err):
-                log_error("Accounts are still signed in on the phone. Remove all accounts under Settings -> Accounts and re-run.")
-            elif "already some users" in (out + err):
-                log_error("Secondary users/profiles still exist on the phone. Remove Dual Apps / Secure Folder / Guest user and re-run.")
-            else:
-                fallback = safe_input("Attempt Profile Owner on Primary User (User 0) fallback? [y/N]: ", "n").lower()
-                if fallback in ("y", "yes"):
-                    po_out, po_err, po_code = run_adb(
-                        adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT]
-                    )
-                    if po_code == 0 and "Success" in po_out:
-                        log_success("PROFILE OWNER (USER 0) PROVISIONED!")
-                    else:
-                        log_error(f"Profile Owner failed: {po_out or po_err}")
+    # 6. Provision Device Owner (apps temporarily removed are ALWAYS restored, even on error / Ctrl+C)
+    session_holder = [None]
+    final_do = is_do
+    if not is_do and not other_do:
+        try:
+            final_do = provision_device_owner(adb_cmd, serial, session_holder)
+        except KeyboardInterrupt:
+            print("\nCancelled. Restoring any temporarily removed apps before exiting...")
+            raise
+        finally:
+            if session_holder[0] is not None:
+                restore_session(adb_cmd, serial, session_holder[0])
 
-    # 9. Grant Special Permissions & Enable Accessibility Guard
+    # 7. Grant Special Permissions & Enable Accessibility Guard
     log_step("Granting System & Anti-Tamper Permissions...")
 
     # WRITE_SECURE_SETTINGS
     _, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, PERMISSION_WRITE_SECURE])
-    if code == 0:
+    wss_ok = code == 0
+    if wss_ok:
         log_success("Granted WRITE_SECURE_SETTINGS (enables silent <5ms Accessibility auto-recovery).")
     else:
         log_warn(f"Could not grant WRITE_SECURE_SETTINGS: {err}")
@@ -700,35 +913,27 @@ def main():
         new_a11y = f"{cur_a11y}:{A11Y_SERVICE_COMPONENT}"
     else:
         new_a11y = cur_a11y
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y])
+    _, _, a11y_code = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y])
     run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
-    log_success("Enabled CoreDPC Accessibility Guard service.")
+    a11y_ok = a11y_code == 0
+    if a11y_ok:
+        log_success("Enabled CoreDPC Accessibility Guard service.")
+    else:
+        log_warn("Could not enable the Accessibility Guard automatically; enable it in Settings -> Accessibility.")
 
-    # 10. Restore Backed Up Apps (if any were temporarily uninstalled to clear accounts)
-    if backed_up_apps:
-        log_step("Restoring Temporarily Removed Apps...")
-        for pkg, apk_list in backed_up_apps.items():
-            restore_backed_up_package(adb_cmd, serial, pkg, apk_list)
-        if temp_backup_dir and os.path.isdir(temp_backup_dir):
-            try:
-                shutil.rmtree(temp_backup_dir)
-            except Exception:
-                pass
-        log_success("Temporary app backups cleaned up.")
-
-    # 11. Launch CoreDPC
+    # 8. Launch CoreDPC
     log_step("Launching CoreDPC...")
     run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-n", ACTIVITY_COMPONENT])
     log_success("CoreDPC is now open on your phone.")
 
     # Final Verification
-    final_is_do, final_is_po, _, _ = check_management_status(adb_cmd, serial)
+    final_is_do, _, _, _ = check_management_status(adb_cmd, serial)
     if final_is_do:
         print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
         print("                 COREDPC SETUP COMPLETE & VERIFIED                  ")
         print("=" * 68 + f"{Colors.RESET}")
         print("\nNext Steps:")
-        print("  1. Re-add your Google or other accounts in Settings -> Accounts.")
+        print("  1. Re-add your Google or other accounts in Settings -> Accounts (and sign back in to any reinstalled apps).")
         print("  2. Configure your filters, DNS, and apps in CoreDPC (keep delay at 0m or 5m while testing).")
         print("  3. Once verified, increase your Cooldown Delay (e.g. 1 hour to 24 hours).\n")
     else:
@@ -737,9 +942,12 @@ def main():
         print("=" * 68 + f"{Colors.RESET}")
         print("\nStatus:")
         print("  - CoreDPC APK: Installed")
-        print("  - Accessibility Guard Service: Enabled")
-        print("  - WRITE_SECURE_SETTINGS: Granted")
-        print("  - Device Owner Authority: PENDING (blocked by active accounts)")
+        print(f"  - Accessibility Guard Service: {'Enabled' if a11y_ok else 'NOT enabled'}")
+        print(f"  - WRITE_SECURE_SETTINGS: {'Granted' if wss_ok else 'NOT granted'}")
+        if other_do:
+            print("  - Device Owner Authority: PENDING (another app is already Device Owner)")
+        else:
+            print("  - Device Owner Authority: PENDING (blocked by accounts or secondary users)")
         print("\nTo complete full Device Owner activation (tamper-proofing & package suspension):")
         print("  1. Open Settings -> Accounts on your phone and temporarily remove remaining accounts.")
         print("  2. Re-run this script to provision Device Owner in 1 second.")
@@ -751,4 +959,4 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         print("\nSetup cancelled by user.")
-        sys.exit(0)
+        sys.exit(130)

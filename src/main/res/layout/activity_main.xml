@@ -23,7 +23,7 @@
     android:fitsSystemWindows="true"
     tools:context=".PolicyManagementActivity">
 
-    <!-- Top Tab Navigation Strip for Policies vs Focus Sessions -->
+    <!-- Top Tab Navigation Strip for Home, Shields & Focus Sessions -->
     <LinearLayout
         android:id="@+id/main_tab_strip"
         android:layout_width="match_parent"
@@ -31,6 +31,20 @@
         android:orientation="horizontal"
         android:background="@color/primary"
         android:elevation="4dp">
+
+        <TextView
+            android:id="@+id/tab_home"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="?android:attr/selectableItemBackground"
+            android:text="🏠 Home"
+            android:textColor="@android:color/white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tab_policies"
@@ -41,10 +55,9 @@
             android:clickable="true"
             android:focusable="true"
             android:background="?android:attr/selectableItemBackground"
-            android:text="🛡️ Policies &amp; Protection"
-            android:textColor="@android:color/white"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:text="🛡️ Shields"
+            android:textColor="#B3FFFFFF"
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/tab_focus"
@@ -55,9 +68,9 @@
             android:clickable="true"
             android:focusable="true"
             android:background="?android:attr/selectableItemBackground"
-            android:text="⏱️ Focus Sessions"
+            android:text="⏱️ Focus"
             android:textColor="#B3FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
     <FrameLayout
