@@ -20,6 +20,7 @@ import json
 import time
 import shutil
 import zipfile
+import argparse
 import platform
 import subprocess
 import urllib.parse
@@ -90,9 +91,12 @@ def log_error(msg):
     print(f"{Colors.RED}[ERROR]{Colors.RESET} {msg}")
 
 
-def safe_input(prompt="", default=""):
+def safe_input(prompt="", default="", auto_default=False):
     """Reads a line of input. EOF returns the default; Ctrl+C is propagated so it can
     never be mistaken for a default answer (e.g. a default 'yes' to a destructive prompt)."""
+    if auto_default:
+        print(f"{prompt}{default}")
+        return default
     try:
         val = input(prompt).strip()
         return val if val else default
@@ -101,10 +105,16 @@ def safe_input(prompt="", default=""):
         return default
 
 
+_AUTO_YES = False
+
+
 def confirm(prompt, default_yes=False):
     suffix = " [Y/n]: " if default_yes else " [y/N]: "
-    ans = safe_input(prompt + suffix, "y" if default_yes else "n").lower()
+    ans = safe_input(prompt + suffix, "y" if default_yes else "n", auto_default=_AUTO_YES).lower()
     return ans in ("y", "yes")
+
+
+COREDPC_HOME = os.path.join(os.path.expanduser("~"), ".coredpc")
 
 
 def find_adb():
@@ -118,6 +128,7 @@ def find_adb():
     exe_name = "adb.exe" if platform.system() == "Windows" else "adb"
 
     possible_paths = [
+        os.path.join(COREDPC_HOME, "platform-tools", "platform-tools", exe_name),
         os.path.join(script_dir, "platform-tools", exe_name),
         os.path.join(script_dir, ".platform-tools", "platform-tools", exe_name),
         os.path.join(os.getcwd(), "platform-tools", exe_name),
@@ -153,6 +164,35 @@ def find_adb():
     return None
 
 
+def download_file_with_ua(url, dest_path, timeout=45):
+    """Downloads URL cleanly with explicit User-Agent to a temp file before atomic replace."""
+    os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    tmp_path = dest_path + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out:
+            shutil.copyfileobj(resp, out, 65536)
+        os.replace(tmp_path, dest_path)
+        return True
+    except Exception:
+        if os.path.isfile(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        raise
+
+
+def is_valid_zip_or_apk(path, min_bytes=100_000):
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) < min_bytes:
+            return False
+        with open(path, "rb") as f:
+            return f.read(4) == b"PK\x03\x04"
+    except Exception:
+        return False
+
+
 def download_portable_adb():
     """Downloads official Google Android SDK Platform-Tools if adb is missing."""
     sys_name = platform.system()
@@ -167,13 +207,15 @@ def download_portable_adb():
         exe_name = "adb"
 
     url = f"https://dl.google.com/android/repository/platform-tools-latest-{os_tag}.zip"
-    target_dir = os.path.join(os.getcwd(), ".platform-tools")
+    target_dir = os.path.join(COREDPC_HOME, "platform-tools")
     os.makedirs(target_dir, exist_ok=True)
     zip_path = os.path.join(target_dir, "platform-tools.zip")
 
     log_info(f"Downloading official Android Platform-Tools from {url} ...")
     try:
-        urllib.request.urlretrieve(url, zip_path)
+        download_file_with_ua(url, zip_path, timeout=90)
+        if not zipfile.is_zipfile(zip_path):
+            raise ValueError("Downloaded file is not a valid ZIP archive.")
         with zipfile.ZipFile(zip_path, "r") as z:
             z.extractall(target_dir)
         os.remove(zip_path)
@@ -188,8 +230,8 @@ def download_portable_adb():
     return None
 
 
-def run_adb(adb_cmd, args):
-    """Runs an adb command and returns (stdout, stderr, returncode)."""
+def run_adb(adb_cmd, args, timeout=30):
+    """Runs an adb command with timeout protection and returns (stdout, stderr, returncode)."""
     cmd = [adb_cmd] + args
     try:
         proc = subprocess.run(
@@ -199,8 +241,11 @@ def run_adb(adb_cmd, args):
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=timeout,
         )
         return proc.stdout.strip(), proc.stderr.strip(), proc.returncode
+    except subprocess.TimeoutExpired:
+        return "", f"ADB command timed out after {timeout}s: {' '.join(args)}", 124
     except Exception as e:
         return "", str(e), 1
 
@@ -209,9 +254,9 @@ def get_connected_devices(adb_cmd):
     """Returns list of (serial, status, info) tuples."""
     out, _, _ = run_adb(adb_cmd, ["devices", "-l"])
     devices = []
-    for line in out.splitlines()[1:]:
+    for line in out.splitlines():
         line = line.strip()
-        if not line:
+        if not line or line.startswith("*") or line.startswith("List of devices"):
             continue
         parts = line.split()
         if len(parts) >= 2:
@@ -220,6 +265,19 @@ def get_connected_devices(adb_cmd):
             extra = " ".join(parts[2:]) if len(parts) > 2 else ""
             devices.append((serial, status, extra))
     return devices
+
+
+def discover_mdns_wireless_endpoint(adb_cmd):
+    """Tries `adb mdns services` to find an active _adb-tls-connect endpoint after pairing."""
+    out, _, code = run_adb(adb_cmd, ["mdns", "services"], timeout=5)
+    if code != 0 or not out:
+        return None
+    for line in out.splitlines():
+        if "_adb-tls-connect" in line:
+            m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
+            if m:
+                return m.group(1)
+    return None
 
 
 def setup_wireless_debugging(adb_cmd):
@@ -237,36 +295,112 @@ def setup_wireless_debugging(adb_cmd):
     choice = safe_input("\nSelect option [1-3] (default 1): ", "1")
     if choice == "1":
         print("\nOn your phone, tap 'Pair device with pairing code'.")
-        pair_addr = safe_input("Enter Pairing IP address & Port shown in popup (e.g. 192.168.1.50:37123): ")
-        pair_code = safe_input("Enter 6-digit Wi-Fi pairing code (e.g. 123456): ")
+        pair_addr = safe_input("Enter Pairing IP:Port shown in popup (e.g. 192.168.1.50:37123): ").replace(" ", "")
+        pair_code = safe_input("Enter 6-digit Wi-Fi pairing code (e.g. 123456): ").replace(" ", "")
         if pair_addr and pair_code:
             log_info(f"Pairing with {pair_addr} ...")
-            out, err, code = run_adb(adb_cmd, ["pair", pair_addr, pair_code])
-            print(f"  {out or err}")
-            if code == 0 and ("Successfully paired" in out or "Successfully paired" in err):
+            out, err, code = run_adb(adb_cmd, ["pair", pair_addr, pair_code], timeout=15)
+            msg = out or err
+            print(f"  {msg}")
+            if code == 0 and "Successfully paired" in msg:
                 log_success("Device paired successfully!")
             else:
-                log_warn("Pairing may not have succeeded. Check the IP:Port and code.")
+                log_warn("Pairing did not confirm success. Check IP:Port & code, and stay on the pairing popup until done.")
 
-        print("\nNow look at the main 'Wireless debugging' screen under 'IP address & Port'.")
-        conn_addr = safe_input("Enter Connection IP address & Port (e.g. 192.168.1.50:41567): ")
+        time.sleep(1)
+        mdns_ep = discover_mdns_wireless_endpoint(adb_cmd)
+        if mdns_ep:
+            log_info(f"Auto-discovered Wireless Debugging endpoint via mDNS: {mdns_ep}")
+            c_out, c_err, c_code = run_adb(adb_cmd, ["connect", mdns_ep], timeout=15)
+            c_msg = c_out or c_err
+            print(f"  {c_msg}")
+            if c_code == 0 and "connected" in c_msg.lower():
+                return
+
+        ip_hint = pair_addr.rsplit(":", 1)[0] if ":" in pair_addr else "192.168.1.50"
+        print("\nLook at the main 'Wireless debugging' screen under 'IP address & Port'")
+        print(f"(Note: the Connection port is DIFFERENT from the pairing port — keep the IP {ip_hint}).")
+        conn_addr = safe_input(f"Enter Connection IP:Port (e.g. {ip_hint}:41567): ").replace(" ", "")
         if conn_addr:
-            out, err, _ = run_adb(adb_cmd, ["connect", conn_addr])
+            if ":" not in conn_addr:
+                conn_addr = f"{conn_addr}:5555"
+            out, err, _ = run_adb(adb_cmd, ["connect", conn_addr], timeout=15)
             print(f"  {out or err}")
     elif choice == "2":
-        conn_addr = safe_input("\nEnter Device IP address & Port (e.g. 192.168.1.50:5555 or 192.168.1.50:41567): ")
+        conn_addr = safe_input("\nEnter Device IP:Port (e.g. 192.168.1.50:41567 or :5555): ").replace(" ", "")
         if conn_addr:
-            out, err, _ = run_adb(adb_cmd, ["connect", conn_addr])
+            if ":" not in conn_addr:
+                conn_addr = f"{conn_addr}:5555"
+            out, err, _ = run_adb(adb_cmd, ["connect", conn_addr], timeout=15)
             print(f"  {out or err}")
 
 
-def select_device(adb_cmd):
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="CoreDPC Universal Cross-Platform Installer & Provisioner"
+    )
+    parser.add_argument("--apk", help="Path to local CoreDPC APK file")
+    parser.add_argument("--serial", help="ADB device serial (or IP:Port) to target")
+    parser.add_argument(
+        "--wireless",
+        nargs="?",
+        const="",
+        default=None,
+        help="Connect via Wireless Debugging (optionally pass IP:Port, or omit for interactive prompt)",
+    )
+    parser.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Do not download APK from GitLab if not found locally",
+    )
+    parser.add_argument(
+        "--profile-owner",
+        action="store_true",
+        help="Allow falling back to Profile Owner (User 0) without extra prompt if Device Owner is blocked",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Non-interactive mode: accept safe defaults automatically",
+    )
+    return parser.parse_args()
+
+
+def select_device(adb_cmd, preferred_serial=None, wireless_target=None, explicit_serial=False):
     """Allows choosing USB or Wireless Debugging and returns the selected device serial."""
     log_step("Connection Mode & Device Detection")
+
+    if wireless_target is not None:
+        if wireless_target:
+            addr = wireless_target if ":" in wireless_target else f"{wireless_target}:5555"
+            log_info(f"Connecting via Wireless Debugging to {addr} ...")
+            out, err, _ = run_adb(adb_cmd, ["connect", addr], timeout=15)
+            if out or err:
+                print(f"  {out or err}")
+        else:
+            setup_wireless_debugging(adb_cmd)
+
+    if preferred_serial and ":" in preferred_serial:
+        current_active = [d[0] for d in get_connected_devices(adb_cmd) if d[1] == "device"]
+        if preferred_serial not in current_active:
+            run_adb(adb_cmd, ["connect", preferred_serial], timeout=15)
+
     devices = get_connected_devices(adb_cmd)
     active = [d for d in devices if d[1] == "device"]
 
-    if not active:
+    if preferred_serial:
+        for serial, state, model in devices:
+            if serial == preferred_serial:
+                if state == "device":
+                    log_success(f"Connected to device: {Colors.BOLD}{serial}{Colors.RESET} ({model})")
+                    return serial
+                if state == "unauthorized":
+                    log_warn(f"Target device {serial} is UNAUTHORIZED. Tap 'Allow' on your phone.")
+        if explicit_serial:
+            log_warn(f"Requested device '{preferred_serial}' is not currently ready over ADB.")
+
+    if not active and wireless_target is None and not _AUTO_YES:
         print("How would you like to connect your Android device?")
         print("  [1] USB Debugging (USB Cable)")
         print("  [2] Wireless Debugging (Wi-Fi Pairing Code / IP:Port)")
@@ -278,6 +412,9 @@ def select_device(adb_cmd):
         devices = get_connected_devices(adb_cmd)
         if not devices:
             log_warn("No Android device detected over USB or Wi-Fi.")
+            if _AUTO_YES:
+                log_error("No device found in non-interactive mode. Connect a device or pass --wireless / --serial.")
+                sys.exit(1)
             print("\nOptions:")
             print("  [1] Scan again (for USB Debugging: ensure USB Debugging is ON in Developer Options)")
             print("  [2] Set up Wireless Debugging (Wi-Fi Pairing Code / IP:Port)")
@@ -293,14 +430,28 @@ def select_device(adb_cmd):
         if unauthorized:
             log_warn("Device detected but is UNAUTHORIZED.")
             print("Unlock your phone screen, check 'Always allow from this computer', and tap 'Allow'.")
+            if _AUTO_YES:
+                log_error("Device is unauthorized in non-interactive mode.")
+                sys.exit(1)
             safe_input("\nPress [Enter] after approving the prompt on your phone...")
             continue
 
         active_devices = [d for d in devices if d[1] == "device"]
         if not active_devices:
             log_warn(f"Device found in state: {devices[0][1]}")
-            safe_input("\nPress [Enter] to retry or type 'w' for Wireless Debugging: ")
+            if _AUTO_YES:
+                log_error(f"Device not ready in non-interactive mode (state: {devices[0][1]}).")
+                sys.exit(1)
+            ans = safe_input("\nPress [Enter] to retry or type 'w' for Wireless Debugging: ").lower()
+            if ans == "w":
+                setup_wireless_debugging(adb_cmd)
             continue
+
+        if preferred_serial:
+            for serial, state, model in active_devices:
+                if serial == preferred_serial:
+                    log_success(f"Connected to device: {Colors.BOLD}{serial}{Colors.RESET} ({model})")
+                    return serial
 
         if len(active_devices) == 1:
             serial = active_devices[0][0]
@@ -311,7 +462,7 @@ def select_device(adb_cmd):
             for i, d in enumerate(active_devices):
                 print(f"  [{i + 1}] {d[0]} ({d[2]})")
             print(f"  [{len(active_devices) + 1}] Connect another device via Wireless Debugging")
-            choice = safe_input("\nSelect device number (default 1): ", "1")
+            choice = safe_input("\nSelect device number (default 1): ", "1", auto_default=_AUTO_YES)
             if choice.isdigit() and int(choice) == len(active_devices) + 1:
                 setup_wireless_debugging(adb_cmd)
                 continue
@@ -365,6 +516,7 @@ def get_secondary_users(adb_cmd, serial):
 def get_device_accounts(adb_cmd, serial):
     out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "account"])
     accounts = []
+    seen = set()
     in_accounts_block = False
     for line in out.splitlines():
         line_strip = line.strip()
@@ -372,14 +524,21 @@ def get_device_accounts(adb_cmd, serial):
             in_accounts_block = True
             continue
         if in_accounts_block:
-            if not line_strip or "Accounts History" in line_strip or "AccountId" in line_strip or line_strip.startswith("User UserInfo"):
+            if (
+                not line_strip
+                or "Accounts History" in line_strip
+                or "AccountId" in line_strip
+                or line_strip.startswith("User UserInfo")
+                or (line and not line[0].isspace())
+            ):
                 in_accounts_block = False
                 continue
             m = re.match(r"Account\s*\{\s*name=([^,\}]+),\s*type=([^,\}]+)\}", line_strip)
             if m:
-                accounts.append((m.group(1).strip(), m.group(2).strip()))
-            elif not line.startswith("    "):
-                in_accounts_block = False
+                item = (m.group(1).strip(), m.group(2).strip())
+                if item not in seen:
+                    seen.add(item)
+                    accounts.append(item)
     return accounts
 
 
@@ -505,7 +664,7 @@ def backup_and_uninstall_package(adb_cmd, serial, pkg, session):
         # Prefix with index: different splits can share a basename (e.g. multiple base.apk dirs).
         local_dest = os.path.join(pkg_backup_dir, f"{idx:02d}_{os.path.basename(remote_path)}")
         log_info(f"Backing up {pkg} ({os.path.basename(remote_path)}) ...")
-        _, p_err, p_code = run_adb(adb_cmd, ["-s", serial, "pull", remote_path, local_dest])
+        _, p_err, p_code = run_adb(adb_cmd, ["-s", serial, "pull", remote_path, local_dest], timeout=120)
         if p_code != 0 or not os.path.isfile(local_dest) or os.path.getsize(local_dest) == 0:
             log_error(f"Backup of {remote_path} failed ({p_err}). {pkg} will NOT be uninstalled.")
             return False
@@ -545,7 +704,7 @@ def restore_backed_up_package(adb_cmd, serial, pkg, info):
     attempts.append(base)
     out = err = ""
     for args in attempts:
-        out, err, code = run_adb(adb_cmd, ["-s", serial] + args + apk_list)
+        out, err, code = run_adb(adb_cmd, ["-s", serial] + args + apk_list, timeout=180)
         if code == 0 and ("Success" in out or "Success" in err):
             log_success(f"Restored {pkg} successfully.")
             return True
@@ -578,9 +737,20 @@ def restore_session(adb_cmd, serial, session):
     return True
 
 
-def locate_or_download_apk():
-    """Finds local APK or downloads the latest release APK from GitLab."""
+def locate_or_download_apk(custom_apk=None, no_download=False):
+    """Finds local APK or downloads the latest release APK from GitLab into ~/.coredpc/downloads."""
+    if custom_apk:
+        expanded = os.path.abspath(os.path.expanduser(custom_apk))
+        if not os.path.isfile(expanded):
+            log_error(f"Specified APK file not found: {custom_apk}")
+            return None
+        if not is_valid_zip_or_apk(expanded, min_bytes=500_000):
+            log_error(f"Specified file is not a valid CoreDPC APK (too small or invalid archive): {expanded}")
+            return None
+        return expanded
+
     script_dir = os.path.dirname(os.path.abspath(__file__))
+    downloads_dir = os.path.join(COREDPC_HOME, "downloads")
     candidates = [
         os.path.join(script_dir, "..", "CoreDPC-v9.0.17-release.apk"),
         os.path.join(script_dir, "CoreDPC-v9.0.17-release.apk"),
@@ -589,34 +759,44 @@ def locate_or_download_apk():
         os.path.join(script_dir, "..", "TestDPC-Policy-Release.apk"),
         os.path.join(script_dir, "TestDPC-Policy-Release.apk"),
         "TestDPC-Policy-Release.apk",
+        os.path.join(downloads_dir, "TestDPC-Policy-Release.apk"),
+        os.path.join(downloads_dir, "CoreDPC-latest-release.apk"),
         os.path.join(script_dir, "..", "bazel-bin", "testdpc.apk"),
     ]
-    # Also check any CoreDPC-*.apk in current or script dir
-    for folder in [os.getcwd(), script_dir]:
+    for folder in [os.getcwd(), script_dir, os.path.dirname(script_dir), downloads_dir]:
         try:
-            for fname in os.listdir(folder):
-                if fname.lower().startswith("coredpc") and fname.lower().endswith(".apk"):
+            for fname in sorted(os.listdir(folder), reverse=True):
+                low = fname.lower()
+                if (low.startswith("coredpc") or low.startswith("testdpc")) and low.endswith(".apk"):
                     candidates.insert(0, os.path.join(folder, fname))
         except Exception:
             pass
 
+    seen_paths = set()
     for c in candidates:
-        norm = os.path.normpath(c)
-        if os.path.isfile(norm):
-            return os.path.abspath(norm)
+        norm = os.path.abspath(os.path.normpath(c))
+        if norm in seen_paths:
+            continue
+        seen_paths.add(norm)
+        if is_valid_zip_or_apk(norm, min_bytes=500_000):
+            return norm
 
-    # Not found locally -> Download from GitLab Releases
+    if no_download:
+        log_warn("Local APK not found and --no-download specified.")
+        return None
+
+    # Not found locally -> Download from GitLab Releases into ~/.coredpc/downloads
     log_info(f"Local APK not found. Fetching latest release from gitlab.com/{GITLAB_REPO} ...")
+    apk_url = None
+    apk_name = "CoreDPC-latest-release.apk"
     try:
         encoded_repo = urllib.parse.quote(GITLAB_REPO, safe="")
         api_url = f"https://gitlab.com/api/v4/projects/{encoded_repo}/releases?per_page=5"
-        req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
             releases = json.loads(resp.read().decode("utf-8"))
         if not isinstance(releases, list):
             releases = [releases] if isinstance(releases, dict) else []
-        apk_url = None
-        apk_name = "CoreDPC-latest-release.apk"
         for rel in releases:
             links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
             for link in links:
@@ -634,16 +814,40 @@ def locate_or_download_apk():
                     apk_name = os.path.basename(apk_url.split("?")[0]) or apk_name
             if apk_url:
                 break
-        if apk_url:
-            dest = os.path.join(os.getcwd(), apk_name)
-            log_info(f"Downloading {apk_name} from {apk_url} ...")
-            urllib.request.urlretrieve(apk_url, dest)
-            if os.path.isfile(dest):
-                log_success(f"Downloaded {apk_name}")
-                return os.path.abspath(dest)
     except Exception as e:
-        log_warn(f"Could not auto-download APK from GitLab: {e}")
+        log_warn(f"Could not query GitLab releases API: {e}")
 
+    urls_to_try = []
+    if apk_url:
+        urls_to_try.append((apk_url, apk_name))
+    urls_to_try.append(
+        (
+            f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
+            "TestDPC-Policy-Release.apk",
+        )
+    )
+
+    for url, raw_name in urls_to_try:
+        safe_name = os.path.basename(raw_name) or "CoreDPC-latest-release.apk"
+        dest = os.path.join(downloads_dir, safe_name)
+        try:
+            log_info(f"Downloading {safe_name} from {url} ...")
+            download_file_with_ua(url, dest, timeout=60)
+            if is_valid_zip_or_apk(dest, min_bytes=500_000):
+                log_success(f"Downloaded {safe_name} -> {dest}")
+                return os.path.abspath(dest)
+            log_warn(f"Downloaded file from {url} is not a valid APK; discarding.")
+            try:
+                os.remove(dest)
+            except Exception:
+                pass
+        except Exception as e:
+            log_warn(f"Download attempt failed ({url}): {e}")
+
+    log_warn(
+        "No published release APK could be downloaded automatically. "
+        "Pass --apk /path/to/TestDPC-Policy-Release.apk or build locally with ./scripts/build_release_apk.sh."
+    )
     return None
 
 
@@ -668,6 +872,11 @@ def offer_secondary_user_removal(adb_cmd, serial):
             removed = True
         else:
             log_warn(f"Could not remove User ID {uid}: {out} {err}")
+    if not removed:
+        print(
+            "  Tip: Secondary profiles may come from Samsung Secure Folder / Dual Messenger,\n"
+            "       Xiaomi Second Space, or Android 15 Private Space. Remove those in Settings and retry."
+        )
     return removed
 
 
@@ -705,14 +914,34 @@ def handle_blocking_accounts(adb_cmd, serial, session_holder):
         for pkg, accs in sorted(removable.items()):
             print(f"    - {pkg}: {', '.join(accs)}")
 
+    if not accounts:
+        log_warn("Android reported accounts blocking Device Owner, though none matched the standard list.")
+        print("  Tip: Check Settings -> Passwords & accounts (and Samsung/Mi/Huawei vendor accounts).")
+        if _AUTO_YES:
+            return "skip"
+        print("\nOptions:")
+        print("  [1] Open 'Accounts' settings screen on your phone now")
+        print("  [R] Retry Device Owner now")
+        print("  [S] Skip Device Owner (continue with partial setup)")
+        c = safe_input("\nSelect (default 1): ", "1").lower()
+        if c == "1":
+            run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
+            safe_input("Remove the remaining account(s) on your phone, then press [Enter] to retry...")
+            return "retry"
+        if c == "r":
+            return "retry"
+        return "skip"
+
     print("\nOptions:")
     print("  [1] Open 'Accounts' settings screen on your phone now")
     if removable:
-        print("  [2] Temporarily uninstall the apps above (APKs backed up, app DATA KEPT on the phone),")
+        rec = " (recommended)" if not manual else ""
+        print(f"  [2] Temporarily uninstall the apps above{rec} (APKs backed up, app DATA KEPT on the phone),")
         print("      then retry Device Owner and automatically reinstall them afterwards")
     print("  [R] Retry Device Owner now")
     print("  [S] Skip Device Owner (continue with partial setup)")
-    c = safe_input("\nSelect (default 1): ", "1").lower()
+    default_opt = "2" if (removable and not manual) else ("s" if _AUTO_YES else "1")
+    c = safe_input(f"\nSelect (default {default_opt.upper() if default_opt == 's' else default_opt}): ", default_opt, auto_default=_AUTO_YES).lower()
 
     if c == "1":
         run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-a", "android.settings.SYNC_SETTINGS"])
@@ -740,7 +969,7 @@ def handle_blocking_accounts(adb_cmd, serial, session_holder):
     return "retry"
 
 
-def provision_device_owner(adb_cmd, serial, session_holder):
+def provision_device_owner(adb_cmd, serial, session_holder, allow_profile_owner=False):
     """Tries Device Owner FIRST and only touches users/accounts when Android actually refuses.
     (Some accounts are allowed by Android and don't block provisioning, so nothing is removed
     unnecessarily.) Returns True if CoreDPC is Device Owner."""
@@ -755,29 +984,93 @@ def provision_device_owner(adb_cmd, serial, session_holder):
         if "already set" in low or "device owner is already" in low:
             log_error("A Device Owner is already set on this device. It must be removed before CoreDPC can take over.")
             return False
+        if "profile owner" in low:
+            log_warn("A Profile Owner is already set on this user, so Device Owner cannot be set via ADB.")
+            return False
         if "accounts" in low:
             if handle_blocking_accounts(adb_cmd, serial, session_holder) == "skip":
-                return False
+                break
             continue
         if "users" in low:
             if offer_secondary_user_removal(adb_cmd, serial):
                 continue
             log_error("Secondary users/profiles still exist. Remove Dual Apps / Secure Folder / Guest user and re-run.")
-            return False
-        if confirm("Attempt Profile Owner on Primary User (User 0) fallback?"):
-            po_out, po_err, po_code = run_adb(
-                adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT]
-            )
-            if po_code == 0 and "Success" in po_out:
-                log_success("PROFILE OWNER (USER 0) PROVISIONED!")
+            break
+        if any(k in low for k in ("securityexception", "neither user", "not allowed", "permission")):
+            print("\nOEM security restriction detected while running `dpm set-device-owner`:")
+            print("  - Xiaomi/Redmi/Poco: Enable Developer Options -> 'USB debugging (Security settings)'")
+            print("                       and turn OFF 'Turn on system optimization' (MIUI optimization).")
+            print("  - Oppo/OnePlus/Realme: Enable Developer Options -> 'Disable permission monitoring'.")
+            if not _AUTO_YES:
+                print("\nOptions:")
+                print("  [R] Retry Device Owner after toggling the setting")
+                print("  [P] Attempt Profile Owner (User 0) fallback")
+                print("  [S] Skip (continue with partial setup)")
+                c = safe_input("\nSelect (default R): ", "r").lower()
+                if c == "r":
+                    continue
+                if c != "p":
+                    return False
+                allow_profile_owner = True
+                break
+            if not allow_profile_owner:
+                return False
+            break
+
+        break
+    else:
+        log_error("Giving up on Device Owner after repeated attempts.")
+
+    if allow_profile_owner or (not _AUTO_YES and confirm("Attempt Profile Owner on Primary User (User 0) fallback?")):
+        po_out, po_err, po_code = run_adb(
+            adb_cmd, ["-s", serial, "shell", "dpm", "set-profile-owner", "--user", "0", RECEIVER_COMPONENT]
+        )
+        if po_code == 0 and "Success" in po_out:
+            log_success("PROFILE OWNER (USER 0) PROVISIONED!")
+        else:
+            log_error(f"Profile Owner failed: {po_out or po_err}")
+    return False
+
+
+def install_apk_with_recovery(adb_cmd, serial, apk_path, sdk_int, is_do, is_po, other_do, is_xiaomi, is_oppo_group):
+    """Installs CoreDPC APK, handling API 21-22 `-g` fallback, signature mismatches, and OEM install blocks."""
+    for _attempt in range(3):
+        install_args = ["-s", serial, "install", "-r", "-d"] + (["-g"] if sdk_int >= 23 else []) + [apk_path]
+        with PlayProtectAdbBypass(adb_cmd, serial):
+            out, err, code = run_adb(adb_cmd, install_args, timeout=120)
+            if (code != 0 or "Success" not in out) and sdk_int >= 23:
+                low_check = (out + " " + err).lower()
+                if "unknown option" in low_check or "illegalargument" in low_check:
+                    out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", apk_path], timeout=120)
+
+        if code == 0 and "Success" in out:
+            return True
+
+        msg = f"{out} {err}".strip()
+        log_warn(f"APK installation attempt returned: {msg}")
+        if ("INSTALL_FAILED_UPDATE_INCOMPATIBLE" in msg or "signatures do not match" in msg.lower()) and not (is_do or is_po or other_do):
+            if confirm("Existing CoreDPC build uses a different signing key. Uninstall it cleanly and reinstall?", default_yes=True):
+                run_adb(adb_cmd, ["-s", serial, "uninstall", PACKAGE_NAME], timeout=30)
+                continue
+        if "INSTALL_FAILED_USER_RESTRICTED" in msg or "INSTALL_FAILED_ABORTED" in msg:
+            print("  Install was blocked on the phone:")
+            if is_xiaomi:
+                print("  - Xiaomi: Enable Developer Options -> 'Install via USB' and accept any phone popup.")
+            elif is_oppo_group:
+                print("  - Oppo/OnePlus/Realme: Enable Developer Options -> 'Disable permission monitoring'.")
             else:
-                log_error(f"Profile Owner failed: {po_out or po_err}")
-        return False
-    log_error("Giving up on Device Owner after repeated attempts.")
+                print("  - Check your phone screen for an install/Play Protect confirmation prompt.")
+            if not _AUTO_YES and confirm("Retry APK installation now?", default_yes=True):
+                continue
+        break
     return False
 
 
 def main():
+    global _AUTO_YES
+    args = parse_args()
+    _AUTO_YES = args.yes
+
     print(f"{Colors.BOLD}{Colors.HEADER}")
     print("=" * 68)
     print("      CoreDPC Universal Cross-Platform Installer & Provisioner      ")
@@ -795,9 +1088,15 @@ def main():
             sys.exit(1)
 
     log_success(f"Using ADB binary: {Colors.BOLD}{adb_cmd}{Colors.RESET}")
+    run_adb(adb_cmd, ["start-server"], timeout=15)
 
     # 2. Select Device (USB or Wireless Debugging)
-    serial = select_device(adb_cmd)
+    serial = select_device(
+        adb_cmd,
+        preferred_serial=args.serial or os.environ.get("ANDROID_SERIAL"),
+        wireless_target=args.wireless,
+        explicit_serial=bool(args.serial),
+    )
 
     # 2b. Restore apps left uninstalled by a previous interrupted run
     for old in AppBackupSession.load_pending(serial):
@@ -812,20 +1111,28 @@ def main():
     manufacturer = get_device_prop(adb_cmd, serial, "ro.product.manufacturer")
     android_ver = get_device_prop(adb_cmd, serial, "ro.build.version.release")
     sdk_ver = get_device_prop(adb_cmd, serial, "ro.build.version.sdk")
+    sdk_int = int(sdk_ver) if sdk_ver.isdigit() else 30
     warranty_bit = get_device_prop(adb_cmd, serial, "ro.boot.warranty_bit")
 
     print(f"  - Device Model:    {Colors.BOLD}{brand} {model}{Colors.RESET}")
     print(f"  - Android Version: {Colors.BOLD}Android {android_ver} (API {sdk_ver}){Colors.RESET}")
 
-    is_xiaomi = any(
-        k in (brand + " " + manufacturer).lower()
-        for k in ("xiaomi", "redmi", "poco")
-    )
+    vendor_blob = (brand + " " + manufacturer).lower()
+    is_xiaomi = any(k in vendor_blob for k in ("xiaomi", "redmi", "poco"))
+    is_oppo_group = any(k in vendor_blob for k in ("oppo", "oneplus", "realme"))
+    is_vivo = any(k in vendor_blob for k in ("vivo", "iqoo"))
+
     if is_xiaomi:
         log_warn("Xiaomi / Redmi / Poco (MIUI / HyperOS) device detected.")
         print("  Important on Xiaomi devices:")
         print("  1. In Developer Options, enable 'USB debugging (Security settings)' and 'Install via USB'.")
         print("  2. Scroll to the bottom of Developer Options and turn OFF 'Turn on system optimization' (MIUI optimization).")
+    elif is_oppo_group:
+        log_warn("Oppo / OnePlus / Realme device detected.")
+        print("  Important: In Developer Options, enable 'Disable permission monitoring' before setup.")
+    elif is_vivo:
+        log_warn("Vivo / iQOO device detected.")
+        print("  Important: In Developer Options, enable 'USB debugging (security settings)' before setup.")
 
     if warranty_bit:
         knox_tripped = warranty_bit in ("1", "0x1")
@@ -846,32 +1153,34 @@ def main():
         log_warn("CoreDPC cannot become Device Owner until it is removed; no accounts/apps will be touched.")
 
     # 5. Locate & install the CoreDPC APK BEFORE anything destructive happens
-    #    (previously apps were uninstalled first, and a missing/failed APK exited with them still removed).
     log_step("Installing CoreDPC APK...")
-    apk_path = locate_or_download_apk()
-    if not apk_path:
-        custom_apk = safe_input("Enter path to CoreDPC APK file: ")
-        if os.path.isfile(custom_apk):
-            apk_path = os.path.abspath(custom_apk)
-        else:
-            log_error(f"APK file not found: {custom_apk}")
+    apk_path = locate_or_download_apk(custom_apk=args.apk, no_download=args.no_download)
+    while not apk_path:
+        if _AUTO_YES:
+            log_error("CoreDPC APK not found and cannot prompt in non-interactive mode.")
             sys.exit(1)
+        custom_apk = safe_input("Enter path to CoreDPC APK file: ").strip().strip('"').strip("'")
+        expanded = os.path.abspath(os.path.expanduser(custom_apk)) if custom_apk else ""
+        if expanded and is_valid_zip_or_apk(expanded, min_bytes=500_000):
+            apk_path = expanded
+        else:
+            log_error(f"Valid CoreDPC APK not found at: {custom_apk or '(empty)'}")
 
     log_info(f"Installing {os.path.basename(apk_path)} ...")
-    # Suppress Google Play Protect prompt for ADB installations (original values restored afterwards)
-    with PlayProtectAdbBypass(adb_cmd, serial):
-        out, err, code = run_adb(adb_cmd, ["-s", serial, "install", "-r", "-d", "-g", apk_path])
-    if code != 0 or "Success" not in out:
-        log_error(f"APK installation failed: {out} {err}")
+    if not install_apk_with_recovery(adb_cmd, serial, apk_path, sdk_int, is_do, is_po, other_do, is_xiaomi, is_oppo_group):
+        log_error("APK installation failed.")
         sys.exit(1)
     log_success("CoreDPC APK installed successfully.")
 
     # 6. Provision Device Owner (apps temporarily removed are ALWAYS restored, even on error / Ctrl+C)
     session_holder = [None]
-    final_do = is_do
-    if not is_do and not other_do:
+    if is_po:
+        log_info("CoreDPC is already Profile Owner on User 0; skipping Device Owner step and updating permissions.")
+    elif not is_do and not other_do:
         try:
-            final_do = provision_device_owner(adb_cmd, serial, session_holder)
+            provision_device_owner(
+                adb_cmd, serial, session_holder, allow_profile_owner=args.profile_owner
+            )
         except KeyboardInterrupt:
             print("\nCancelled. Restoring any temporarily removed apps before exiting...")
             raise
@@ -889,13 +1198,21 @@ def main():
         log_success("Granted WRITE_SECURE_SETTINGS (enables silent <5ms Accessibility auto-recovery).")
     else:
         log_warn(f"Could not grant WRITE_SECURE_SETTINGS: {err}")
-        if is_xiaomi:
-            print("  Tip (Xiaomi): Enable 'USB debugging (Security settings)' in Developer Options and re-run.")
+        if is_xiaomi or is_vivo:
+            print("  Tip: Enable 'USB debugging (Security settings)' in Developer Options and re-run.")
+        elif is_oppo_group:
+            print("  Tip: Enable 'Disable permission monitoring' in Developer Options and re-run.")
 
     # PACKAGE_USAGE_STATS (AppOps)
     _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "GET_USAGE_STATS", "allow"])
     if code == 0:
         log_success("Granted Usage Access (GET_USAGE_STATS) for Daily Quotas & Focus Auto-Detect.")
+
+    # Android 13+ Restricted Settings & Display Over Other Apps (AppOps)
+    _, _, rcode = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "ACCESS_RESTRICTED_SETTINGS", "allow"])
+    if rcode == 0:
+        log_success("Allowed Restricted Settings (ACCESS_RESTRICTED_SETTINGS) for Android 13+ guards.")
+    run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "SYSTEM_ALERT_WINDOW", "allow"])
 
     # Unrestricted Battery / Doze Whitelist
     _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{PACKAGE_NAME}"])
@@ -903,17 +1220,19 @@ def main():
         log_success("Added CoreDPC to Doze / Battery Optimization whitelist.")
 
     # Notifications (Android 13+)
-    run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, "android.permission.POST_NOTIFICATIONS"])
+    if sdk_int >= 33:
+        run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, "android.permission.POST_NOTIFICATIONS"])
 
-    # Auto-enable CoreDPC Accessibility Service
+    # Auto-enable CoreDPC Accessibility Service (duplicate-safe for both full and short component formats)
+    a11y_short = f"{PACKAGE_NAME}/.policy.selfcontrol.SelfControlAccessibilityService"
     cur_a11y, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"])
-    if not cur_a11y or cur_a11y == "null":
-        new_a11y = A11Y_SERVICE_COMPONENT
-    elif A11Y_SERVICE_COMPONENT not in cur_a11y:
-        new_a11y = f"{cur_a11y}:{A11Y_SERVICE_COMPONENT}"
+    existing = [s.strip() for s in cur_a11y.split(":") if s.strip() and s.strip() != "null"]
+    if A11Y_SERVICE_COMPONENT not in existing and a11y_short not in existing:
+        existing.append(A11Y_SERVICE_COMPONENT)
+        new_a11y = ":".join(existing)
+        _, _, a11y_code = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y])
     else:
-        new_a11y = cur_a11y
-    _, _, a11y_code = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y])
+        a11y_code = 0
     run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
     a11y_ok = a11y_code == 0
     if a11y_ok:
@@ -927,7 +1246,7 @@ def main():
     log_success("CoreDPC is now open on your phone.")
 
     # Final Verification
-    final_is_do, _, _, _ = check_management_status(adb_cmd, serial)
+    final_is_do, final_is_po, _, _ = check_management_status(adb_cmd, serial)
     if final_is_do:
         print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
         print("                 COREDPC SETUP COMPLETE & VERIFIED                  ")
@@ -936,6 +1255,15 @@ def main():
         print("  1. Re-add your Google or other accounts in Settings -> Accounts (and sign back in to any reinstalled apps).")
         print("  2. Configure your filters, DNS, and apps in CoreDPC (keep delay at 0m or 5m while testing).")
         print("  3. Once verified, increase your Cooldown Delay (e.g. 1 hour to 24 hours).\n")
+    elif final_is_po:
+        print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
+        print("           COREDPC PROFILE OWNER SETUP COMPLETE & VERIFIED          ")
+        print("=" * 68 + f"{Colors.RESET}")
+        print("\nStatus:")
+        print("  - Management Mode: Profile Owner (User 0)")
+        print(f"  - Accessibility Guard Service: {'Enabled' if a11y_ok else 'NOT enabled'}")
+        print(f"  - WRITE_SECURE_SETTINGS: {'Granted' if wss_ok else 'NOT granted'}")
+        print("\nNote: Most CoreDPC shields, DNS/URL filters, and Accessibility Guards work in Profile Owner mode.\n")
     else:
         print(f"\n{Colors.BOLD}{Colors.YELLOW}" + "=" * 68)
         print("       COREDPC INSTALLED (PARTIAL SETUP - DEVICE OWNER PENDING)     ")

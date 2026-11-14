@@ -130,10 +130,11 @@ If you already have `adb` installed and prefer running the commands manually:
    ```
 3. Install the APK, activate Device Owner, and grant permissions:
    ```console
-   adb install -r CoreDPC-v9.0.17-release.apk
+   adb install -r TestDPC-Policy-Release.apk
    adb shell dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver
    adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS
    adb shell appops set com.afwsamples.testdpc GET_USAGE_STATS allow
+   adb shell appops set com.afwsamples.testdpc ACCESS_RESTRICTED_SETTINGS allow
    adb shell dumpsys deviceidle whitelist +com.afwsamples.testdpc
    ```
 
