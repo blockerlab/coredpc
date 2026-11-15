@@ -1844,12 +1844,129 @@ public class PendingChangeTest {
   public void filterBlockedUrlsByExceptions_alignsBrowserBlocklistWithWhitelist() {
     java.util.List<String> custom =
         java.util.Arrays.asList(
-            "https://reddit.com/r/android", "*.example.com/*", "youtube.com", "sub.badsite.org");
+            "https://reddit.com/r/android",
+            "*.example.com/*",
+            "youtube.com",
+            "sub.badsite.org",
+            "bad.org/badpath");
     java.util.Set<String> exceptions =
-        new java.util.HashSet<>(java.util.Arrays.asList("reddit.com", "example.com"));
+        new java.util.HashSet<>(
+            java.util.Arrays.asList("reddit.com", "example.com", "bad.org/badpath"));
     java.util.List<String> filtered =
         SelfControlManager.filterBlockedUrlsByExceptions(custom, exceptions);
     assertThat(filtered).containsExactly("youtube.com", "sub.badsite.org").inOrder();
+  }
+
+  @Test
+  public void urlAllowlist_matchesDomainSubpageExactAndWildcardPrecedence() {
+    // Domain & subdomain + path boundary checks
+    assertThat(SelfControlManager.matchesUrlPattern("https://en.wikipedia.org/wiki/Java", "wikipedia.org"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://m.reddit.com/r/learnprogramming/comments/123",
+                "reddit.com/r/learnprogramming"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://reddit.com/r/articles/top", "reddit.com/r/art"))
+        .isFalse();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://sub.example.com/home", ".example.com"))
+        .isFalse();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://example.com/home", ".example.com"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://www.youtube.com/watch?v=AbC123", "youtube.com/watch?v=AbC123"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "https://www.youtube.com/watch?v=abc123", "youtube.com/watch?v=AbC123"))
+        .isFalse();
+
+    // Specificity / Allowlist-Only Web (*) precedence: allow >= block wins
+    java.util.List<String> allowlist =
+        java.util.Arrays.asList("reddit.com/r/learnprogramming", "docs.python.org");
+    java.util.List<String> blocklist =
+        java.util.Arrays.asList("*", "reddit.com", "reddit.com/r/shorts");
+
+    String allowedUrl = "https://www.reddit.com/r/learnprogramming/wiki/index";
+    String matchedAllow = SelfControlManager.findMatchingUrlAllowlistRule(allowedUrl, allowlist);
+    assertThat(matchedAllow).isEqualTo("reddit.com/r/learnprogramming");
+    int allowScore =
+        SelfControlManager.getUrlPatternSpecificity(
+            SelfControlManager.normalizeUrlPatternForPolicy(matchedAllow));
+    int blockScore =
+        SelfControlManager.findLongestBlockedUrlMatchLength(allowedUrl, blocklist);
+    assertThat(allowScore).isAtLeast(blockScore);
+
+    String blockedSubpage = "https://www.reddit.com/r/shorts/abc";
+    assertThat(SelfControlManager.findMatchingUrlAllowlistRule(blockedSubpage, allowlist))
+        .isNull();
+    assertThat(SelfControlManager.findLongestBlockedUrlMatchLength(blockedSubpage, blocklist))
+        .isGreaterThan(0);
+
+    // Non-domain plain keywords are excluded from URLAllowlist generation, '*' & paths stay intact
+    java.util.List<String> effectiveAllowed =
+        SelfControlManager.buildEffectiveAllowedUrlsFromEntries(
+            java.util.Arrays.asList(
+                "breast cancer",
+                "docs.python.org/3/*",
+                "youtube.com/watch?v=AbCdEf123",
+                "ualberta.ca"));
+    assertThat(effectiveAllowed)
+        .containsExactly("docs.python.org/3", "youtube.com/watch?v=AbCdEf123", "ualberta.ca")
+        .inOrder();
+  }
+
+  @Test
+  public void omniboxExtractorAndEventCandidate_handlesCleanedHostsAndErrors() {
+    assertThat(
+            SelfControlManager.extractNormalizedUrlFromOmniboxText(
+                "https://reddit.com/r/learnprogramming?sort=top"))
+        .isEqualTo("reddit.com/r/learnprogramming?sort=top");
+    SelfControlManager.BlockedEvent urlEv =
+        new SelfControlManager.BlockedEvent(
+            1000L, "com.android.chrome", "Blocked Domain (Pack)", "https://Example.com/path/abc");
+    SelfControlManager.ExceptionCandidate urlCand =
+        SelfControlManager.extractExceptionCandidateFromBlockedEvent(urlEv);
+    assertThat(urlCand).isNotNull();
+    assertThat(urlCand.value).isEqualTo("example.com");
+
+    SelfControlManager.BlockedEvent errEv =
+        new SelfControlManager.BlockedEvent(
+            1000L, "com.android.chrome", "Blocked URL", "ERR_BLOCKED_BY_ADMINISTRATOR");
+    SelfControlManager.ExceptionCandidate errCand =
+        SelfControlManager.extractExceptionCandidateFromBlockedEvent(errEv);
+    if (errCand != null) {
+      assertThat(errCand.actionType)
+          .isNotEqualTo(SelfControlManager.ExceptionCandidate.ACTION_WHITELIST_TERM);
+    }
+
+    SelfControlManager.BlockedEvent blockedSiteEv =
+        new SelfControlManager.BlockedEvent(1000L, "", "Blocked URL", "blocked-site");
+    assertThat(SelfControlManager.extractExceptionCandidateFromBlockedEvent(blockedSiteEv))
+        .isNull();
+  }
+
+  @Test
+  public void compiledKeywordIndex_supportsPathRulesAndAllowlistSuppression() {
+    SelfControlAccessibilityService.CompiledKeywordIndex idx =
+        new SelfControlAccessibilityService.CompiledKeywordIndex();
+    idx.addPathRule("reddit.com/r/shorts");
+    assertThat(idx.match("https://reddit.com/r/shorts/watch")).isEqualTo("reddit.com/r/shorts");
+    assertThat(idx.match("https://reddit.com/r/learnprogramming")).isNull();
+
+    SelfControlAccessibilityService.CompiledKeywordIndex hostIdx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile("wikipedia.org");
+    java.util.Set<String> suppressed =
+        SelfControlManager.buildAllowlistSuppressionTokens("en.wikipedia.org/wiki/Biology", false);
+    assertThat(suppressed).contains("wikipedia.org");
+    assertThat(hostIdx.match("https://en.wikipedia.org/wiki/Biology", suppressed)).isNull();
   }
 
   private static final class InMemorySharedPreferences

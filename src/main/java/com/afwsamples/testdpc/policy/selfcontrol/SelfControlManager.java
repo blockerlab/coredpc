@@ -2078,6 +2078,20 @@ public class SelfControlManager {
     return getPrefs(context).getString(KEY_BUILTIN_PACK_EXCEPTIONS, "");
   }
 
+  public static List<String> getBuiltinPackExceptionsPreservingCase(Context context) {
+    String raw = getBuiltinPackExceptionsRaw(context);
+    List<String> list = new ArrayList<>();
+    if (!TextUtils.isEmpty(raw)) {
+      for (String part : raw.split("[,\\n\\r]+")) {
+        String trimmed = part.trim();
+        if (!trimmed.isEmpty()) {
+          list.add(trimmed);
+        }
+      }
+    }
+    return list;
+  }
+
   public static Set<String> getBuiltinPackExceptionsSet(Context context) {
     String raw = getBuiltinPackExceptionsRaw(context);
     Set<String> set = new HashSet<>();
@@ -4230,13 +4244,20 @@ public class SelfControlManager {
         clean = clean.substring(0, slashIdx);
       }
       clean = clean.trim().toLowerCase(Locale.US);
-      if (!clean.isEmpty() && clean.length() <= 120 && !clean.contains(" ")) {
+      if (!clean.isEmpty()
+          && !"err_blocked_by_administrator".equals(clean)
+          && !"blocked-site".equals(clean)
+          && clean.length() <= 120
+          && !clean.contains(" ")) {
         return new ExceptionCandidate(
             ExceptionCandidate.ACTION_WHITELIST_TERM,
             clean,
             "Allow \"" + clean + "\" in Whitelist");
       }
-      if (!clean.isEmpty() && clean.length() <= 64) {
+      if (!clean.isEmpty()
+          && !"err_blocked_by_administrator".equals(clean)
+          && !"blocked-site".equals(clean)
+          && clean.length() <= 64) {
         return new ExceptionCandidate(
             ExceptionCandidate.ACTION_WHITELIST_TERM,
             clean,
@@ -5724,16 +5745,19 @@ public class SelfControlManager {
     return true;
   }
 
-  /**
-   * Extracts a normalized domain host (e.g. {@code "youtube.com"}) from browser address bar text
-   * or URLs, returning {@code ""} when the text is a search phrase, placeholder, or internal page.
-   */
-  public static String extractDomainHostFromUrlText(String rawUrl) {
+  private static String stripOmniboxStatusSuffix(String rawUrl) {
     if (rawUrl == null) {
       return "";
     }
-    String s = rawUrl.trim().toLowerCase(Locale.ROOT);
-    if (s.isEmpty() || s.startsWith("about:") || s.startsWith("chrome:") || s.startsWith("edge:")) {
+    String s = rawUrl.trim();
+    String lower = s.toLowerCase(Locale.ROOT);
+    if (lower.isEmpty()
+        || lower.startsWith("about:")
+        || lower.startsWith("chrome:")
+        || lower.startsWith("edge:")
+        || lower.startsWith("file:")
+        || lower.startsWith("javascript:")
+        || lower.startsWith("data:")) {
       return "";
     }
     // Strip accessibility status suffixes browsers append to the omnibox
@@ -5746,7 +5770,7 @@ public class SelfControlManager {
       }
     }
     if (spaceIdx > 0) {
-      String afterSpace = s.substring(spaceIdx + 1).trim();
+      String afterSpace = lower.substring(spaceIdx + 1).trim();
       if (afterSpace.startsWith("connection is ")
           || afterSpace.startsWith("not secure")
           || afterSpace.startsWith("site information")
@@ -5761,7 +5785,71 @@ public class SelfControlManager {
     }
     int schemeIdx = s.indexOf("://");
     if (schemeIdx >= 0) {
+      String scheme = s.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+      if (!"http".equals(scheme) && !"https".equals(scheme)) {
+        return "";
+      }
       s = s.substring(schemeIdx + 3);
+    }
+    return s;
+  }
+
+  private static boolean isFourOctetIpv4(String host) {
+    String[] parts = host.split("\\.", -1);
+    if (parts.length != 4) {
+      return false;
+    }
+    for (String part : parts) {
+      if (part.isEmpty() || part.length() > 3) {
+        return false;
+      }
+      try {
+        int val = Integer.parseInt(part);
+        if (val < 0 || val > 255) {
+          return false;
+        }
+      } catch (NumberFormatException e) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static boolean isValidUrlHost(String host) {
+    if (host == null) {
+      return false;
+    }
+    if (host.length() < 3 || host.length() > 120 || !host.contains(".") || host.startsWith(".") || host.endsWith(".")) {
+      return false;
+    }
+    for (int i = 0; i < host.length(); i++) {
+      char c = host.charAt(i);
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+        return false;
+      }
+    }
+    int lastDot = host.lastIndexOf('.');
+    String tld = host.substring(lastDot + 1);
+    if (tld.length() < 2) {
+      return isFourOctetIpv4(host);
+    }
+    for (int i = 0; i < tld.length(); i++) {
+      char c = tld.charAt(i);
+      if (c >= 'a' && c <= 'z') {
+        return true;
+      }
+    }
+    return isFourOctetIpv4(host);
+  }
+
+  /**
+   * Extracts a normalized domain host (e.g. {@code "youtube.com"}) from browser address bar text
+   * or URLs, returning {@code ""} when the text is a search phrase, placeholder, or internal page.
+   */
+  public static String extractDomainHostFromUrlText(String rawUrl) {
+    String s = stripOmniboxStatusSuffix(rawUrl);
+    if (s.isEmpty()) {
+      return "";
     }
     // Reject multi-word search queries or address-bar placeholders before any path delimiter
     for (int i = 0; i < s.length(); i++) {
@@ -5774,19 +5862,78 @@ public class SelfControlManager {
         return "";
       }
     }
+    s = s.toLowerCase(Locale.ROOT);
     if (s.startsWith("www.")) {
       s = s.substring(4);
     }
-    if (s.length() < 3 || s.length() > 120 || !s.contains(".") || s.startsWith(".") || s.endsWith(".")) {
+    return isValidUrlHost(s) ? s : "";
+  }
+
+  /**
+   * Extracts a normalized {@code host} or {@code host/path?query} from browser address bar text or
+   * WebView URLs while preserving path/query casing, returning {@code ""} when not a web URL.
+   */
+  public static String extractNormalizedUrlFromOmniboxText(String rawUrl) {
+    String s = stripOmniboxStatusSuffix(rawUrl);
+    if (s.isEmpty()) {
       return "";
     }
+    int hostEnd = s.length();
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);
-      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) {
+      if (c == '/' || c == '?' || c == '#' || c == ':') {
+        hostEnd = i;
+        break;
+      }
+      if (Character.isWhitespace(c) || c == '@') {
         return "";
       }
     }
-    return s;
+    String host = s.substring(0, hostEnd).toLowerCase(Locale.ROOT);
+    if (host.startsWith("www.")) {
+      host = host.substring(4);
+    }
+    if (!isValidUrlHost(host)) {
+      return "";
+    }
+    int restStart = hostEnd;
+    if (restStart < s.length() && s.charAt(restStart) == ':') {
+      restStart++;
+      while (restStart < s.length()) {
+        char c = s.charAt(restStart);
+        if (c == '/' || c == '?' || c == '#') {
+          break;
+        }
+        if (c < '0' || c > '9') {
+          return "";
+        }
+        restStart++;
+      }
+    }
+    if (restStart >= s.length()) {
+      return host;
+    }
+    String rest = s.substring(restStart);
+    int fragIdx = rest.indexOf('#');
+    if (fragIdx >= 0) {
+      rest = rest.substring(0, fragIdx);
+    }
+    for (int i = 0; i < rest.length(); i++) {
+      if (Character.isWhitespace(rest.charAt(i))) {
+        rest = rest.substring(0, i);
+        break;
+      }
+    }
+    while (rest.endsWith("/") && rest.length() > 1 && !rest.contains("?")) {
+      rest = rest.substring(0, rest.length() - 1);
+    }
+    if (rest.isEmpty() || "/".equals(rest)) {
+      return host;
+    }
+    if (rest.startsWith("/?")) {
+      rest = rest.substring(1);
+    }
+    return host + rest;
   }
 
   private static String unescapeXmlAttr(String val) {
@@ -6086,6 +6233,352 @@ public class SelfControlManager {
     return out[0];
   }
 
+  /**
+   * Normalizes a domain/URL policy pattern (e.g. {@code "https://www.reddit.com/r/learn/*"} ->
+   * {@code "reddit.com/r/learn"}) while preserving path/query casing and rejecting plain keyword
+   * exceptions that contain no domain host. Preserves standalone {@code "*"} for Allowlist-Only
+   * blocklist rules.
+   */
+  public static String normalizeUrlPatternForPolicy(String rawEntry) {
+    if (rawEntry == null) {
+      return "";
+    }
+    String s = rawEntry.trim();
+    if (s.isEmpty()) {
+      return "";
+    }
+    if ("*".equals(s)) {
+      return "*";
+    }
+    int schemeIdx = s.indexOf("://");
+    if (schemeIdx >= 0) {
+      String scheme = s.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+      if (!"http".equals(scheme) && !"https".equals(scheme)) {
+        return "";
+      }
+      s = s.substring(schemeIdx + 3);
+    }
+    boolean exactHostOnly = s.startsWith(".");
+    if (exactHostOnly) {
+      s = s.substring(1);
+    } else if (s.startsWith("*.")) {
+      s = s.substring(2);
+    }
+    int hostEnd = s.length();
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == '/' || c == '?' || c == '#' || c == ':') {
+        hostEnd = i;
+        break;
+      }
+      if (Character.isWhitespace(c) || c == '@') {
+        return "";
+      }
+    }
+    String host = s.substring(0, hostEnd).toLowerCase(Locale.ROOT);
+    if (!exactHostOnly && host.startsWith("www.")) {
+      host = host.substring(4);
+    }
+    if (!isValidUrlHost(host)) {
+      return "";
+    }
+    int restStart = hostEnd;
+    if (restStart < s.length() && s.charAt(restStart) == ':') {
+      restStart++;
+      while (restStart < s.length()) {
+        char c = s.charAt(restStart);
+        if (c == '/' || c == '?' || c == '#') {
+          break;
+        }
+        if (c < '0' || c > '9') {
+          return "";
+        }
+        restStart++;
+      }
+    }
+    String rest = restStart < s.length() ? s.substring(restStart) : "";
+    int fragIdx = rest.indexOf('#');
+    if (fragIdx >= 0) {
+      rest = rest.substring(0, fragIdx);
+    }
+    for (int i = 0; i < rest.length(); i++) {
+      if (Character.isWhitespace(rest.charAt(i))) {
+        return "";
+      }
+    }
+    if (!rest.contains("?")) {
+      if (rest.endsWith("/*")) {
+        rest = rest.substring(0, rest.length() - 2);
+      } else if (rest.endsWith("*")) {
+        rest = rest.substring(0, rest.length() - 1);
+      }
+      while (rest.endsWith("/") && rest.length() > 1) {
+        rest = rest.substring(0, rest.length() - 1);
+      }
+    } else if (rest.startsWith("/?")) {
+      rest = rest.substring(1);
+    }
+    if ("/".equals(rest)) {
+      rest = "";
+    }
+    return (exactHostOnly ? "." : "") + host + rest;
+  }
+
+  private static boolean hostMatchesPattern(
+      String candidateHostLower, String patternHostLower, boolean exactHostOnly) {
+    if (exactHostOnly) {
+      return candidateHostLower.equals(patternHostLower);
+    }
+    if (candidateHostLower.equals(patternHostLower)
+        || candidateHostLower.endsWith("." + patternHostLower)) {
+      return true;
+    }
+    if (patternHostLower.startsWith("m.")) {
+      String desktopPat = patternHostLower.substring(2);
+      if (isValidUrlHost(desktopPat)
+          && (candidateHostLower.equals(desktopPat)
+              || candidateHostLower.endsWith("." + desktopPat))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Matches an active URL (or domain host) against a domain or subpage URL pattern with path/query
+   * boundary checking.
+   */
+  public static boolean matchesUrlPattern(String candidateUrl, String rawOrNormalizedPattern) {
+    String cand = extractNormalizedUrlFromOmniboxText(candidateUrl);
+    if (cand.isEmpty()) {
+      return false;
+    }
+    String pat = normalizeUrlPatternForPolicy(rawOrNormalizedPattern);
+    if (pat.isEmpty()) {
+      return false;
+    }
+    if ("*".equals(pat)) {
+      return true;
+    }
+    boolean exactHostOnly = pat.startsWith(".");
+    String patNoDot = exactHostOnly ? pat.substring(1) : pat;
+
+    int candSep = cand.indexOf('/');
+    int candQ = cand.indexOf('?');
+    if (candSep < 0 || (candQ >= 0 && candQ < candSep)) {
+      candSep = candQ;
+    }
+    String candHostLower =
+        (candSep >= 0 ? cand.substring(0, candSep) : cand).toLowerCase(Locale.ROOT);
+    String candRest = candSep >= 0 ? cand.substring(candSep) : "";
+
+    int patSep = patNoDot.indexOf('/');
+    int patQ = patNoDot.indexOf('?');
+    if (patSep < 0 || (patQ >= 0 && patQ < patSep)) {
+      patSep = patQ;
+    }
+    String patHostLower =
+        (patSep >= 0 ? patNoDot.substring(0, patSep) : patNoDot).toLowerCase(Locale.ROOT);
+    String patRest = patSep >= 0 ? patNoDot.substring(patSep) : "";
+
+    if (!hostMatchesPattern(candHostLower, patHostLower, exactHostOnly)) {
+      return false;
+    }
+    if (patRest.isEmpty()) {
+      return true;
+    }
+    if (patRest.endsWith("*")) {
+      String prefix = patRest.substring(0, patRest.length() - 1);
+      return candRest.startsWith(prefix);
+    }
+    if (!candRest.startsWith(patRest)) {
+      return false;
+    }
+    if (candRest.length() == patRest.length()) {
+      return true;
+    }
+    char nextChar = candRest.charAt(patRest.length());
+    if (patRest.contains("?")) {
+      return nextChar == '&';
+    }
+    return nextChar == '/' || nextChar == '?';
+  }
+
+  static int getUrlPatternSpecificity(String normalizedPattern) {
+    if (normalizedPattern == null || normalizedPattern.isEmpty()) {
+      return 0;
+    }
+    if ("*".equals(normalizedPattern)) {
+      return 1;
+    }
+    return normalizedPattern.startsWith(".")
+        ? normalizedPattern.length() - 1
+        : normalizedPattern.length();
+  }
+
+  public static String findMatchingUrlAllowlistRule(
+      String candidateUrl, java.util.Collection<String> exceptionEntries) {
+    if (candidateUrl == null
+        || candidateUrl.isEmpty()
+        || exceptionEntries == null
+        || exceptionEntries.isEmpty()) {
+      return null;
+    }
+    String bestRule = null;
+    int bestScore = 0;
+    for (String entry : exceptionEntries) {
+      String normPat = normalizeUrlPatternForPolicy(entry);
+      if (normPat.isEmpty() || "*".equals(normPat)) {
+        continue;
+      }
+      if (matchesUrlPattern(candidateUrl, normPat)) {
+        int score = getUrlPatternSpecificity(normPat);
+        if (score > bestScore) {
+          bestScore = score;
+          bestRule = normPat;
+        }
+      }
+    }
+    return bestRule;
+  }
+
+  public static int findLongestBlockedUrlMatchLength(
+      String candidateUrl, java.util.Collection<String> blocklistEntries) {
+    if (candidateUrl == null
+        || candidateUrl.isEmpty()
+        || blocklistEntries == null
+        || blocklistEntries.isEmpty()) {
+      return 0;
+    }
+    int bestScore = 0;
+    for (String entry : blocklistEntries) {
+      String normPat = normalizeUrlPatternForPolicy(entry);
+      if (normPat.isEmpty()) {
+        continue;
+      }
+      if (matchesUrlPattern(candidateUrl, normPat)) {
+        int score = getUrlPatternSpecificity(normPat);
+        if (score > bestScore) {
+          bestScore = score;
+        }
+      }
+    }
+    return bestScore;
+  }
+
+  public static boolean hasCustomBlocklistWildcardAll(Context context) {
+    for (String entry : getBrowserUrlBlocklist(context)) {
+      if ("*".equals(entry != null ? entry.trim() : "")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static List<String> buildEffectiveAllowedUrlsFromEntries(
+      java.util.Collection<String> exceptionEntries) {
+    java.util.LinkedHashSet<String> allowed = new java.util.LinkedHashSet<>();
+    if (exceptionEntries != null) {
+      for (String raw : exceptionEntries) {
+        if (allowed.size() >= COREDPC_URL_BLOCKLIST_SAFE_CAP) {
+          break;
+        }
+        String norm = normalizeUrlPatternForPolicy(raw);
+        if (norm.isEmpty() || "*".equals(norm)) {
+          continue;
+        }
+        allowed.add(norm);
+        // Also emit desktop host when user pasted a mobile m.* URL so links work across views
+        if (norm.startsWith("m.") && allowed.size() < COREDPC_URL_BLOCKLIST_SAFE_CAP) {
+          String strippedM = norm.substring(2);
+          int sep = strippedM.indexOf('/');
+          int q = strippedM.indexOf('?');
+          if (sep < 0 || (q >= 0 && q < sep)) {
+            sep = q;
+          }
+          String hostPart = (sep >= 0 ? strippedM.substring(0, sep) : strippedM).toLowerCase(Locale.ROOT);
+          if (isValidUrlHost(hostPart)) {
+            allowed.add(strippedM);
+          }
+        }
+      }
+    }
+    return new ArrayList<>(allowed);
+  }
+
+  public static List<String> buildEffectiveAllowedUrls(Context context) {
+    return buildEffectiveAllowedUrlsFromEntries(getBuiltinPackExceptionsPreservingCase(context));
+  }
+
+  /**
+   * Builds the set of host/stem tokens in an active allowlisted URL rule that Accessibility should
+   * suppress while the user remains on that explicitly permitted domain or subpage.
+   */
+  public static Set<String> buildAllowlistSuppressionTokens(
+      String matchedAllowRule, boolean includeBrandStem) {
+    Set<String> tokens = new HashSet<>();
+    String norm = normalizeUrlPatternForPolicy(matchedAllowRule).toLowerCase(Locale.ROOT);
+    if (norm.isEmpty() || "*".equals(norm)) {
+      return tokens;
+    }
+    tokens.add(norm);
+    if (norm.startsWith(".")) {
+      norm = norm.substring(1);
+      tokens.add(norm);
+    }
+    int sep = norm.indexOf('/');
+    int q = norm.indexOf('?');
+    if (sep < 0 || (q >= 0 && q < sep)) {
+      sep = q;
+    }
+    String host = sep >= 0 ? norm.substring(0, sep) : norm;
+    if (!host.isEmpty()) {
+      tokens.add(host);
+      tokens.add("www." + host);
+      if (host.startsWith("m.")) {
+        String desktopHost = host.substring(2);
+        if (isValidUrlHost(desktopHost)) {
+          tokens.add(desktopHost);
+          tokens.add("www." + desktopHost);
+          host = desktopHost;
+        }
+      } else {
+        tokens.add("m." + host);
+      }
+      // Also suppress parent domains (e.g. "wikipedia.org" for "en.wikipedia.org") while on the
+      // matched allowlist screen so broader parent-domain blocks do not override specific allows.
+      String parentCandidate = host.startsWith("www.") ? host.substring(4) : host;
+      while (true) {
+        int nextDot = parentCandidate.indexOf('.');
+        if (nextDot < 0) {
+          break;
+        }
+        String parent = parentCandidate.substring(nextDot + 1);
+        int parentDot = parent.indexOf('.');
+        if (parentDot <= 0) {
+          break;
+        }
+        int lastDot = parent.lastIndexOf('.');
+        String sld = parent.substring(0, lastDot);
+        String tld = parent.substring(lastDot + 1);
+        if (!(sld.length() <= 3 && tld.length() == 2 && sld.indexOf('.') < 0)) {
+          tokens.add(parent);
+        }
+        parentCandidate = parent;
+      }
+      if (includeBrandStem) {
+        int dot = host.indexOf('.');
+        if (dot > 0) {
+          String stem = host.substring(0, dot);
+          if (shouldIndexUrlStemAsKeyword(stem)) {
+            tokens.add(stem);
+          }
+        }
+      }
+    }
+    return tokens;
+  }
+
   static String normalizeBlockedUrlEntry(String rawEntry) {
     if (rawEntry == null) {
       return "";
@@ -6112,15 +6605,24 @@ public class SelfControlManager {
     if (customList == null || customList.isEmpty() || exceptions == null || exceptions.isEmpty()) {
       return customList != null ? customList : new ArrayList<>();
     }
+    Set<String> normalizedExceptions = new HashSet<>();
+    for (String ex : exceptions) {
+      String normEx = normalizeUrlPatternForPolicy(ex);
+      if (!normEx.isEmpty()) {
+        normalizedExceptions.add(normEx.toLowerCase(Locale.ROOT));
+      }
+    }
     List<String> filtered = new ArrayList<>(customList.size());
     for (String entry : customList) {
       if (entry == null) {
         continue;
       }
       String rawLower = entry.trim().toLowerCase(Locale.ROOT);
-      String normalized = normalizeBlockedUrlEntry(entry);
+      String normalizedHost = normalizeBlockedUrlEntry(entry);
+      String normalizedPattern = normalizeUrlPatternForPolicy(entry).toLowerCase(Locale.ROOT);
       if (exceptions.contains(rawLower)
-          || (!normalized.isEmpty() && exceptions.contains(normalized))) {
+          || (!normalizedHost.isEmpty() && exceptions.contains(normalizedHost))
+          || (!normalizedPattern.isEmpty() && normalizedExceptions.contains(normalizedPattern))) {
         continue;
       }
       filtered.add(entry);
@@ -6261,6 +6763,12 @@ public class SelfControlManager {
       browserRestrictions.putStringArray("URLBlocklist", blockedArray);
       browserRestrictions.putStringArray("URLBlacklist", blockedArray);
     }
+    List<String> allowedUrls = buildEffectiveAllowedUrls(context);
+    String[] allowedArray = allowedUrls.toArray(new String[0]);
+    if (!allowedUrls.isEmpty()) {
+      browserRestrictions.putStringArray("URLAllowlist", allowedArray);
+      browserRestrictions.putStringArray("URLWhitelist", allowedArray);
+    }
 
     String dohMode = getBrowserDohMode(context);
     String dohTemplate = getBrowserDohTemplate(context);
@@ -6349,6 +6857,10 @@ public class SelfControlManager {
           if (!blockedUrls.isEmpty()) {
             updated.putStringArray(webViewPrefix + "URLBlocklist", blockedArray);
             updated.putStringArray(webViewPrefix + "URLBlacklist", blockedArray);
+          }
+          if (!allowedUrls.isEmpty()) {
+            updated.putStringArray(webViewPrefix + "URLAllowlist", allowedArray);
+            updated.putStringArray(webViewPrefix + "URLWhitelist", allowedArray);
           }
         }
         dpm.setApplicationRestrictions(admin, hostPkg, updated);

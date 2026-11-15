@@ -1469,7 +1469,7 @@
     <string name="self_control_browser_history_info">Prevents clearing browsing history in supported Chromium browsers.\n\nTurning this off requires waiting out your cooldown delay.</string>
     <string name="self_control_browser_blocklist_title">Website URL Blocklist</string>
     <string name="self_control_browser_blocklist_empty">No websites blocked — Tap to add domains</string>
-    <string name="self_control_browser_blocklist_info">Pushes an enterprise URLBlocklist directly into Chromium browsers and Android WebView (e.g. reddit.com, twitter.com).\n\nAdding new blocked domains takes effect immediately; removing domains requires waiting out your cooldown delay and tapping Apply Now.</string>
+    <string name="self_control_browser_blocklist_info">Pushes enterprise URLBlocklist and URLAllowlist policies into Chromium browsers, Android WebView, and CoreDPC screen guards. Block whole domains (reddit.com), exact hosts (.example.com), or specific subpage trees (reddit.com/r/shorts) — or enter * to run Allowlist-Only Web with Allowed Websites &amp; Keywords.\n\nAdding new blocked URLs takes effect immediately; removing them requires waiting out your cooldown delay and tapping Apply Now.</string>
     <string name="self_control_pending_url_blocklist">Update Website URL Blocklist</string>
     <string name="self_control_smart_webview_title">Smart WebView Policy Injection</string>
     <string name="self_control_smart_webview_summary">🛡️ In-app browser protection — Enforces URL blocklist &amp; SafeSearch inside everyday apps (Reddit, news, social feeds)</string>
@@ -1693,7 +1693,7 @@
     <string name="self_control_pending_lock_accessibility">%1$s Lock Accessibility Guard in Settings</string>
     <string name="self_control_keyword_exempt_apps_title">Exempt Trusted Apps from Keyword Scanner</string>
     <string name="self_control_keyword_exempt_apps_summary">No exempt apps (Tap to exempt trusted study/work/PDF apps)</string>
-    <string name="self_control_keyword_exempt_apps_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword scanner.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
+    <string name="self_control_keyword_exempt_apps_info">Lets you exempt trusted productivity, medical/study PDF, email, or coding apps (e.g. Docs, Acrobat, Gmail, Slack, Termux) from the on-screen keyword and mini-browser text scanner. To keep an app allowed while blocking only addictive tabs inside it, use the in-app shields menu instead.\n\n• Removing an app from the exempt list is instant.\n• Adding an app to the exempt list requires waiting out your cooldown delay.</string>
     <string name="self_control_toast_mode_summary">Brief popup on 1st-hit back-outs, cleared typed text &amp; Settings ejects</string>
 
     <!-- Minimum Delay for Critical Protections -->

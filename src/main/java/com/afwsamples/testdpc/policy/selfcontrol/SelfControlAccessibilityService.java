@@ -130,6 +130,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private String mLastKnownBrowserPkg = "";
   private String mLastKnownBrowserHost = "";
   private long mLastKnownBrowserHostUpdatedMs = 0L;
+  private String mLastKnownBrowserUrl = "";
+  private long mLastKnownBrowserUrlUpdatedMs = 0L;
   private String mLastInspectedProtectedCompanionPkg = "";
   private long mLastInspectedProtectedCompanionMs = 0L;
   private String mActiveProtectedAppInfoPkg = "";
@@ -466,6 +468,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     final Set<String> singleWords = new HashSet<>();
     final Map<String, List<String[]>> phrasesByFirstWord = new HashMap<>();
     final List<String> prefixWildcards = new ArrayList<>();
+    final List<String> urlPathBlockPrefixes = new ArrayList<>();
     final Set<String> exactBlockedHosts = new HashSet<>();
     final Set<String> explicitBlockedRoots = new HashSet<>();
     final List<String> highYieldSubstrings = new ArrayList<>();
@@ -753,22 +756,57 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
 
+    public void addPathRule(String pathRule) {
+      String norm = SelfControlManager.normalizeUrlPatternForPolicy(pathRule).toLowerCase(Locale.ROOT);
+      if (!norm.isEmpty()
+          && (norm.contains("/") || norm.contains("?"))
+          && !urlPathBlockPrefixes.contains(norm)) {
+        urlPathBlockPrefixes.add(norm);
+        isEmpty = false;
+      }
+    }
+
+    private static boolean isMatchSuppressed(String candidate, Set<String> suppressedMatches) {
+      if (suppressedMatches == null || suppressedMatches.isEmpty() || candidate == null) {
+        return false;
+      }
+      if (suppressedMatches.contains(candidate)) {
+        return true;
+      }
+      return candidate.indexOf(' ') != -1
+          && suppressedMatches.contains(candidate.replace(' ', '.'));
+    }
+
     /**
      * Matches any single word, multi-word actor name/phrase, or prefix wildcard in O(TextWords)
      * time.
      */
     public String match(String rawText) {
+      return match(rawText, null);
+    }
+
+    public String match(String rawText, Set<String> suppressedMatches) {
       if (isEmpty || rawText == null || rawText.isEmpty()) {
         return null;
       }
       String cleaned = stripInvisibleFormatting(rawText).toLowerCase(Locale.ROOT);
+
+      // 0. Check explicit URL path rules (e.g. reddit.com/r/shorts) before domain/word matching
+      if (!urlPathBlockPrefixes.isEmpty()
+          && cleaned.indexOf('.') != -1
+          && (cleaned.indexOf('/') != -1 || cleaned.indexOf('?') != -1)) {
+        String matchedPath = matchUrlPathCandidates(cleaned, suppressedMatches);
+        if (matchedPath != null) {
+          return matchedPath;
+        }
+      }
 
       // 1. O(1) Exact Subdomain & Root Domain lookup when text contains a dot (URL bars, links)
       if ((!exactBlockedHosts.isEmpty()
               || !explicitBlockedRoots.isEmpty()
               || !highYieldSubstrings.isEmpty())
           && cleaned.indexOf('.') != -1) {
-        String matchedHost = matchHostCandidates(cleaned);
+        String matchedHost = matchHostCandidates(cleaned, suppressedMatches);
         if (matchedHost != null) {
           return matchedHost;
         }
@@ -778,7 +816,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       // body/clothing terms using whole-word tokens (and honoring user whitelist exceptions).
       if (imageSearchGuardEnabled && isImageSearchUrl(cleaned)) {
         String imgHit = matchSensitiveImageSearchTerm(cleaned);
-        if (imgHit != null) {
+        if (imgHit != null && !isMatchSuppressed(imgHit, suppressedMatches)) {
           return imgHit;
         }
       }
@@ -793,27 +831,27 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
 
         // O(1) single-word lookup
-        if (singleWords.contains(w)) {
+        if (singleWords.contains(w) && !isMatchSuppressed(w, suppressedMatches)) {
           return w;
         }
 
         // O(1) first-word lookup for multi-word actor names & phrases
         String phraseHit = matchCandidatePhrases(phrasesByFirstWord.get(w), words, i, wordCount);
-        if (phraseHit != null) {
+        if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
           return phraseHit;
         }
         if (w.length() >= 4 && w.endsWith("s")) {
           phraseHit =
               matchCandidatePhrases(
                   phrasesByFirstWord.get(w.substring(0, w.length() - 1)), words, i, wordCount);
-          if (phraseHit != null) {
+          if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
             return phraseHit;
           }
         } else if (w.length() >= 3 && !w.endsWith("s")) {
           phraseHit =
               matchCandidatePhrases(
                   phrasesByFirstWord.get(w + "s"), words, i, wordCount);
-          if (phraseHit != null) {
+          if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
             return phraseHit;
           }
         }
@@ -821,9 +859,49 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         // Check explicit prefix* rules if any exist
         for (int p = 0; p < prefixWildcards.size(); p++) {
           String prefix = prefixWildcards.get(p);
-          if (w.startsWith(prefix)) {
-            return prefix + "*";
+          String fullPat = prefix + "*";
+          if (w.startsWith(prefix) && !isMatchSuppressed(fullPat, suppressedMatches)) {
+            return fullPat;
           }
+        }
+      }
+      return null;
+    }
+
+    private String matchUrlPathCandidates(String cleanedLower, Set<String> suppressedMatches) {
+      String directUrl = SelfControlManager.extractNormalizedUrlFromOmniboxText(cleanedLower);
+      if (!directUrl.isEmpty()) {
+        for (int i = 0; i < urlPathBlockPrefixes.size(); i++) {
+          String pat = urlPathBlockPrefixes.get(i);
+          if ((suppressedMatches == null || !suppressedMatches.contains(pat))
+              && SelfControlManager.matchesUrlPattern(directUrl, pat)) {
+            return pat;
+          }
+        }
+      }
+      int len = cleanedLower.length();
+      int start = -1;
+      for (int i = 0; i <= len; i++) {
+        char c = i < len ? cleanedLower.charAt(i) : ' ';
+        if (!Character.isWhitespace(c)) {
+          if (start == -1) {
+            start = i;
+          }
+        } else if (start != -1) {
+          String tok = cleanedLower.substring(start, i);
+          if (tok.indexOf('.') != -1 && (tok.indexOf('/') != -1 || tok.indexOf('?') != -1)) {
+            String tokUrl = SelfControlManager.extractNormalizedUrlFromOmniboxText(tok);
+            if (!tokUrl.isEmpty()) {
+              for (int p = 0; p < urlPathBlockPrefixes.size(); p++) {
+                String pat = urlPathBlockPrefixes.get(p);
+                if ((suppressedMatches == null || !suppressedMatches.contains(pat))
+                    && SelfControlManager.matchesUrlPattern(tokUrl, pat)) {
+                  return pat;
+                }
+              }
+            }
+          }
+          start = -1;
         }
       }
       return null;
@@ -910,7 +988,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return tokens;
     }
 
-    private String matchHostCandidates(String lowerText) {
+    private String matchHostCandidates(String lowerText, Set<String> suppressedMatches) {
       int len = lowerText.length();
       int start = -1;
       boolean hasDot = false;
@@ -926,7 +1004,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
         } else if (start != -1) {
           if (hasDot && (i - start) >= 4) {
-            String hit = checkSingleHostCandidate(lowerText.substring(start, i));
+            String hit = checkSingleHostCandidate(lowerText.substring(start, i), suppressedMatches);
             if (hit != null) {
               return hit;
             }
@@ -938,7 +1016,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return null;
     }
 
-    private String checkSingleHostCandidate(String candidate) {
+    private String checkSingleHostCandidate(String candidate, Set<String> suppressedMatches) {
       int s = 0;
       int e = candidate.length();
       while (s < e && (candidate.charAt(s) == '.' || candidate.charAt(s) == '-')) {
@@ -954,18 +1032,25 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (host.indexOf('.') == -1) {
         return null;
       }
+      String cleanHost = host.startsWith("www.") ? host.substring(4) : host;
+      if (suppressedMatches != null
+          && (suppressedMatches.contains(host) || suppressedMatches.contains(cleanHost))) {
+        return null;
+      }
       // 1. Exact hostname/subdomain match (blocks specific subdomains like xyz.tumblr.com without
       // blocking tumblr.com!)
       if (exactBlockedHosts.contains(host)) {
         return host;
       }
-      String cleanHost = host.startsWith("www.") ? host.substring(4) : host;
       if (exactBlockedHosts.contains(cleanHost)) {
         return cleanHost;
       }
       // 2. Explicit adult & proxy root-domain match (blocks any *.blockedroot.com)
       if (!explicitBlockedRoots.isEmpty()) {
         String root = extractRootDomain(cleanHost);
+        if (suppressedMatches != null && suppressedMatches.contains(root)) {
+          return null;
+        }
         if (explicitBlockedRoots.contains(root)) {
           return root;
         }
@@ -974,7 +1059,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (!highYieldSubstrings.isEmpty()) {
         for (int i = 0; i < highYieldSubstrings.size(); i++) {
           String sub = highYieldSubstrings.get(i);
-          if (cleanHost.contains(sub)) {
+          if (cleanHost.contains(sub)
+              && (suppressedMatches == null || !suppressedMatches.contains(sub))) {
             return sub;
           }
         }
@@ -1092,8 +1178,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         Set<String> subs = new HashSet<>();
         for (String u : urls) {
           String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+          if ("*".equals(rawLower)) {
+            // Standalone '*' is Allowlist-Only Web Mode, enforced directly against active URLs.
+            continue;
+          }
+          String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
+          String normPatLower = normPat.toLowerCase(Locale.ROOT);
           String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
-          if (clean.isEmpty() || exceptions.contains(rawLower) || exceptions.contains(clean)) {
+          if (clean.isEmpty()
+              || exceptions.contains(rawLower)
+              || exceptions.contains(clean)
+              || (!normPatLower.isEmpty() && exceptions.contains(normPatLower))) {
+            continue;
+          }
+          if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
+            // Preserve subpage path rules (e.g. reddit.com/r/shorts) rather than blocking whole host.
+            idx.addPathRule(normPatLower);
             continue;
           }
           if (clean.contains(".")) {
@@ -1671,6 +1771,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           if (!TextUtils.equals(activePkg, mLastKnownBrowserPkg)) {
             mLastKnownBrowserHost = "";
             mLastKnownBrowserHostUpdatedMs = 0L;
+            mLastKnownBrowserUrl = "";
+            mLastKnownBrowserUrlUpdatedMs = 0L;
             mLastMatchedBrowserShieldMs = 0L;
             mCachedScrollScreenTextMillis = 0L;
           }
@@ -2817,11 +2919,71 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean isSearchResults = isSearchResultsWindow(scanRoot, pkg);
       boolean isSearchEntry = !isSearchResults && isSearchEntryWindow(scanRoot, pkg);
 
+      // Extract active loaded URL (host/path) for subpage allowlist & Allowlist-Only ('*') checks
+      String activePageUrl = "";
+      if (isBrowser) {
+        boolean[] seenUrlNode = new boolean[] {false};
+        activePageUrl = extractUnfocusedBrowserUrlFromTree(scanRoot, seenUrlNode);
+        long nowUrlMs = System.currentTimeMillis();
+        if (!activePageUrl.isEmpty()) {
+          mLastKnownBrowserPkg = pkg;
+          mLastKnownBrowserUrl = activePageUrl;
+          mLastKnownBrowserUrlUpdatedMs = nowUrlMs;
+        } else if (!seenUrlNode[0]
+            && TextUtils.equals(pkg, mLastKnownBrowserPkg)
+            && !TextUtils.isEmpty(mLastKnownBrowserUrl)
+            && (nowUrlMs - mLastKnownBrowserUrlUpdatedMs) < 15_000L) {
+          activePageUrl = mLastKnownBrowserUrl;
+        }
+      } else if (scanRoot != root) {
+        activePageUrl = extractWebViewUrlFromTree(scanRoot, 0, new int[] {320});
+      }
+
+      List<String> exceptionEntries =
+          !activePageUrl.isEmpty()
+              ? SelfControlManager.getBuiltinPackExceptionsPreservingCase(this)
+              : Collections.emptyList();
+      String matchedAllowRule =
+          !activePageUrl.isEmpty()
+              ? SelfControlManager.findMatchingUrlAllowlistRule(activePageUrl, exceptionEntries)
+              : null;
+
+      // 4b-pre. Allowlist-Only Web Mode ('*' in Website URL Blocklist) across all browsers & WebViews
+      if (SelfControlManager.hasCustomBlocklistWildcardAll(this)
+          && !activePageUrl.isEmpty()
+          && matchedAllowRule == null) {
+        String activeHost = SelfControlManager.extractDomainHostFromUrlText(activePageUrl);
+        triggerSmartExit(
+            pkg,
+            "Allowlist-Only Web: site not on whitelist",
+            !activeHost.isEmpty() ? activeHost : activePageUrl,
+            forceHomeOnBlock);
+        return true;
+      }
+
+      Set<String> suppressedUrlTokens = null;
+      Set<String> suppressedBuiltinHostTokens = null;
+      if (matchedAllowRule != null) {
+        int allowScore = SelfControlManager.getUrlPatternSpecificity(matchedAllowRule);
+        int blockScore =
+            SelfControlManager.findLongestBlockedUrlMatchLength(
+                activePageUrl, SelfControlManager.getBrowserUrlBlocklist(this));
+        if (allowScore >= blockScore) {
+          suppressedUrlTokens =
+              SelfControlManager.buildAllowlistSuppressionTokens(
+                  matchedAllowRule, SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this));
+        }
+        suppressedBuiltinHostTokens =
+            SelfControlManager.buildAllowlistSuppressionTokens(matchedAllowRule, false);
+      }
+
       // 4b. Check Custom Website URL Blocklist (also checked before search-box focus exemption so
       // blocked websites with focused search inputs are always blocked immediately)
       CompiledKeywordIndex urlIdx = getUrlBlocklistIndex();
       if (!urlIdx.isEmpty) {
-        String matchedUrl = findCompiledMatchInTree(scanRoot, urlIdx, true, 0, pkg, isSearchResults, isSearchEntry);
+        String matchedUrl =
+            findCompiledMatchInTree(
+                scanRoot, urlIdx, true, 0, pkg, isSearchResults, isSearchEntry, suppressedUrlTokens);
         if (matchedUrl != null) {
           triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, forceHomeOnBlock);
           return true;
@@ -2837,7 +2999,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (SelfControlManager.isBuiltinAdultPackEnabled(this)
           && !(isTelegram && isWhitelistedTelegramChannel)) {
         String builtinHit =
-            findCompiledMatchInTree(scanRoot, getBuiltinNsfwIndex(), true, 0, pkg, isSearchResults, isSearchEntry);
+            findCompiledMatchInTree(
+                scanRoot,
+                getBuiltinNsfwIndex(),
+                true,
+                0,
+                pkg,
+                isSearchResults,
+                isSearchEntry,
+                suppressedBuiltinHostTokens);
         if (builtinHit != null) {
           boolean isDomainHit =
               builtinHit.contains(".")
@@ -2859,7 +3029,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
         if (!kwIdx.isEmpty) {
           String matchedKeyword =
-              findCompiledMatchInTree(scanRoot, kwIdx, true, 0, pkg, isSearchResults, isSearchEntry);
+              findCompiledMatchInTree(
+                  scanRoot,
+                  kwIdx,
+                  true,
+                  0,
+                  pkg,
+                  isSearchResults,
+                  isSearchEntry,
+                  suppressedUrlTokens);
           if (matchedKeyword != null) {
             triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword, forceHomeOnBlock);
             return true;
@@ -5549,6 +5727,19 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       String pkg,
       boolean isSearchResults,
       boolean isSearchEntry) {
+    return findCompiledMatchInTree(
+        node, index, clearEditableOnMatch, depth, pkg, isSearchResults, isSearchEntry, null);
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      String pkg,
+      boolean isSearchResults,
+      boolean isSearchEntry,
+      Set<String> suppressedMatches) {
     int[] budget = new int[] {3000};
     StringBuilder inlineFlowSb = new StringBuilder(512);
     String directHit =
@@ -5562,12 +5753,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             inlineFlowSb,
             pkg,
             isSearchResults,
-            isSearchEntry);
+            isSearchEntry,
+            suppressedMatches);
     if (directHit != null) {
       return directHit;
     }
     if (!isSearchEntry && inlineFlowSb.length() >= 4) {
-      String flowHit = index.match(inlineFlowSb.toString());
+      String flowHit = index.match(inlineFlowSb.toString(), suppressedMatches);
       if (flowHit != null) {
         if (clearEditableOnMatch) {
           clearUnfocusedEditablesInTree(node, 0);
@@ -5588,7 +5780,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       StringBuilder inlineFlowSb,
       String windowPkg,
       boolean isSearchResults,
-      boolean isSearchEntry) {
+      boolean isSearchEntry,
+      Set<String> suppressedMatches) {
     if (node == null || depth > 64 || budget[0] <= 0) {
       return null;
     }
@@ -5644,7 +5837,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CharSequence text = node.getText();
       if (!TextUtils.isEmpty(text)) {
         String textStr = text.toString();
-        String matched = index.match(textStr);
+        String matched = index.match(textStr, suppressedMatches);
         if (matched != null) {
           Rect matchBounds = new Rect();
           node.getBoundsInScreen(matchBounds);
@@ -5682,7 +5875,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CharSequence desc = node.getContentDescription();
       if (!TextUtils.isEmpty(desc)) {
         String descStr = desc.toString();
-        String matched = index.match(descStr);
+        String matched = index.match(descStr, suppressedMatches);
         if (matched != null) {
           Rect matchBounds = new Rect();
           node.getBoundsInScreen(matchBounds);
@@ -5714,7 +5907,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CharSequence hint = node.getHintText();
       if (!TextUtils.isEmpty(hint)) {
         String hintStr = hint.toString();
-        String matched = index.match(hintStr);
+        String matched = index.match(hintStr, suppressedMatches);
         if (matched != null) {
           if (!isSearchResults
               && ((node.isEditable() && (isSearchEntry || node.isFocused()))
@@ -5729,14 +5922,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (extras != null) {
           CharSequence targetUrl = extras.getCharSequence("AccessibilityNodeInfo.targetUrl");
           if (!TextUtils.isEmpty(targetUrl)) {
-            String matched = index.match(targetUrl.toString());
+            String matched = index.match(targetUrl.toString(), suppressedMatches);
             if (matched != null) {
               return matched;
             }
           }
           CharSequence pageUrl = extras.getCharSequence("url");
           if (!TextUtils.isEmpty(pageUrl)) {
-            String matched = index.match(pageUrl.toString());
+            String matched = index.match(pageUrl.toString(), suppressedMatches);
             if (matched != null) {
               return matched;
             }
@@ -5763,7 +5956,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 inlineFlowSb,
                 windowPkg,
                 isSearchResults,
-                isSearchEntry);
+                isSearchEntry,
+                suppressedMatches);
         child.recycle();
         if (found != null) {
           return found;
@@ -8641,26 +8835,47 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     "mozac_browser_toolbar_url_view"
   };
 
-  private static String extractHostFromNodeTextOrDesc(AccessibilityNodeInfo node) {
+  private static String extractUrlFromNodeTextOrDesc(
+      AccessibilityNodeInfo node, boolean extractFullUrl) {
     if (node == null) {
       return "";
     }
     CharSequence t = node.getText();
     if (!TextUtils.isEmpty(t)) {
-      String host = SelfControlManager.extractDomainHostFromUrlText(t.toString());
-      if (!host.isEmpty()) {
-        return host;
+      String resolved =
+          extractFullUrl
+              ? SelfControlManager.extractNormalizedUrlFromOmniboxText(t.toString())
+              : SelfControlManager.extractDomainHostFromUrlText(t.toString());
+      if (!resolved.isEmpty()) {
+        return resolved;
       }
     }
     CharSequence desc = node.getContentDescription();
     if (!TextUtils.isEmpty(desc)) {
-      return SelfControlManager.extractDomainHostFromUrlText(desc.toString());
+      return extractFullUrl
+          ? SelfControlManager.extractNormalizedUrlFromOmniboxText(desc.toString())
+          : SelfControlManager.extractDomainHostFromUrlText(desc.toString());
     }
     return "";
   }
 
   static String extractBrowserHostFromTree(
       AccessibilityNodeInfo node, int depth, int[] visited) {
+    return extractBrowserUrlInternal(node, depth, visited, false, false, null);
+  }
+
+  private static String extractUnfocusedBrowserUrlFromTree(
+      AccessibilityNodeInfo node, boolean[] urlNodeSeenOut) {
+    return extractBrowserUrlInternal(node, 0, new int[] {0}, true, true, urlNodeSeenOut);
+  }
+
+  private static String extractBrowserUrlInternal(
+      AccessibilityNodeInfo node,
+      int depth,
+      int[] visited,
+      boolean skipFocused,
+      boolean extractFullUrl,
+      boolean[] urlNodeSeenOut) {
     if (node == null || depth > 24 || visited[0] > 240) {
       return "";
     }
@@ -8672,12 +8887,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           List<AccessibilityNodeInfo> urlNodes =
               node.findAccessibilityNodeInfosByViewId(pkg + ":id/" + idSuffix);
           if (urlNodes != null && !urlNodes.isEmpty()) {
+            if (urlNodeSeenOut != null && urlNodeSeenOut.length > 0) {
+              urlNodeSeenOut[0] = true;
+            }
             String resolved = "";
             for (AccessibilityNodeInfo u : urlNodes) {
               if (u != null) {
                 try {
-                  if (resolved.isEmpty()) {
-                    resolved = extractHostFromNodeTextOrDesc(u);
+                  if (resolved.isEmpty() && (!skipFocused || !u.isFocused())) {
+                    resolved = extractUrlFromNodeTextOrDesc(u, extractFullUrl);
                   }
                 } finally {
                   u.recycle();
@@ -8706,9 +8924,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               || lowerId.contains("omnibox_text")
               || lowerId.contains("address_bar")
               || lowerId.contains("mozac_browser_toolbar_url_view"))) {
-        String host = extractHostFromNodeTextOrDesc(node);
-        if (!host.isEmpty()) {
-          return host;
+        if (urlNodeSeenOut != null && urlNodeSeenOut.length > 0) {
+          urlNodeSeenOut[0] = true;
+        }
+        if (!skipFocused || !node.isFocused()) {
+          String resolved = extractUrlFromNodeTextOrDesc(node, extractFullUrl);
+          if (!resolved.isEmpty()) {
+            return resolved;
+          }
         }
       }
     }
@@ -8717,7 +8940,52 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
         try {
-          String found = extractBrowserHostFromTree(child, depth + 1, visited);
+          String found =
+              extractBrowserUrlInternal(
+                  child, depth + 1, visited, skipFocused, extractFullUrl, urlNodeSeenOut);
+          if (!found.isEmpty()) {
+            return found;
+          }
+        } finally {
+          child.recycle();
+        }
+      }
+    }
+    return "";
+  }
+
+  private static String extractWebViewUrlFromTree(
+      AccessibilityNodeInfo node, int depth, int[] budget) {
+    if (node == null || depth > 24 || budget[0] <= 0) {
+      return "";
+    }
+    budget[0]--;
+    Bundle extras = node.getExtras();
+    if (extras != null) {
+      CharSequence pageUrl = extras.getCharSequence("url");
+      if (!TextUtils.isEmpty(pageUrl)) {
+        String u = SelfControlManager.extractNormalizedUrlFromOmniboxText(pageUrl.toString());
+        if (!u.isEmpty()) {
+          return u;
+        }
+      }
+      CharSequence targetUrl = extras.getCharSequence("AccessibilityNodeInfo.targetUrl");
+      if (!TextUtils.isEmpty(targetUrl)) {
+        String u = SelfControlManager.extractNormalizedUrlFromOmniboxText(targetUrl.toString());
+        if (!u.isEmpty()) {
+          return u;
+        }
+      }
+    }
+    int count = node.getChildCount();
+    for (int i = 0; i < count; i++) {
+      if (budget[0] <= 0) {
+        break;
+      }
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child != null) {
+        try {
+          String found = extractWebViewUrlFromTree(child, depth + 1, budget);
           if (!found.isEmpty()) {
             return found;
           }
