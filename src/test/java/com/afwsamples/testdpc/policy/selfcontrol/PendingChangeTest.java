@@ -1969,6 +1969,32 @@ public class PendingChangeTest {
     assertThat(hostIdx.match("https://en.wikipedia.org/wiki/Biology", suppressed)).isNull();
   }
 
+  @Test
+  public void shouldSkipKeywordsOnMatchedUrl_requiresToggleAndWinningAllowlistRule() {
+    assertThat(
+            SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                false, "reddit.com/r/learnprogramming", 30, 0))
+        .isFalse();
+    assertThat(
+            SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                true, null, 0, 0))
+        .isFalse();
+    // Explicit child block (reddit.com/r/shorts, longer score) must beat parent allow (reddit.com)
+    assertThat(
+            SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                true, "reddit.com", 10, 19))
+        .isFalse();
+    // Equal or more specific allow rule with toggle ON skips blocked-word checks on that page
+    assertThat(
+            SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                true, "reddit.com/r/learnprogramming", 30, 10))
+        .isTrue();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
+  }
+
   private static final class InMemorySharedPreferences
       implements android.content.SharedPreferences {
     private final java.util.Map<String, Object> map = new java.util.HashMap<>();

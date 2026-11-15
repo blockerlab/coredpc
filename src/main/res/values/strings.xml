@@ -1469,7 +1469,7 @@
     <string name="self_control_browser_history_info">Prevents clearing browsing history in supported Chromium browsers.\n\nTurning this off requires waiting out your cooldown delay.</string>
     <string name="self_control_browser_blocklist_title">Website URL Blocklist</string>
     <string name="self_control_browser_blocklist_empty">No websites blocked — Tap to add domains</string>
-    <string name="self_control_browser_blocklist_info">Pushes enterprise URLBlocklist and URLAllowlist policies into Chromium browsers, Android WebView, and CoreDPC screen guards. Block whole domains (reddit.com), exact hosts (.example.com), or specific subpage trees (reddit.com/r/shorts) — or enter * to run Allowlist-Only Web with Allowed Websites &amp; Keywords.\n\nAdding new blocked URLs takes effect immediately; removing them requires waiting out your cooldown delay and tapping Apply Now.</string>
+    <string name="self_control_browser_blocklist_info">Blocks websites in Chrome, other browsers, and CoreDPC screen checks. Block whole websites (reddit.com), exact hosts (.example.com), or one section of a site (reddit.com/r/shorts) — or enter * to block all websites except your whitelist.\n\nAdding new blocked URLs takes effect immediately; removing them waits out your cooldown delay.</string>
     <string name="self_control_pending_url_blocklist">Update Website URL Blocklist</string>
     <string name="self_control_smart_webview_title">Smart WebView Policy Injection</string>
     <string name="self_control_smart_webview_summary">🛡️ In-app browser protection — Enforces URL blocklist &amp; SafeSearch inside everyday apps (Reddit, news, social feeds)</string>

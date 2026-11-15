@@ -2963,6 +2963,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
       Set<String> suppressedUrlTokens = null;
       Set<String> suppressedBuiltinHostTokens = null;
+      boolean skipKeywordsOnThisPage = false;
       if (matchedAllowRule != null) {
         int allowScore = SelfControlManager.getUrlPatternSpecificity(matchedAllowRule);
         int blockScore =
@@ -2972,6 +2973,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           suppressedUrlTokens =
               SelfControlManager.buildAllowlistSuppressionTokens(
                   matchedAllowRule, SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this));
+          skipKeywordsOnThisPage =
+              SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                  SelfControlManager.isAllowlistExemptsKeywordsEnabled(this),
+                  matchedAllowRule,
+                  allowScore,
+                  blockScore);
         }
         suppressedBuiltinHostTokens =
             SelfControlManager.buildAllowlistSuppressionTokens(matchedAllowRule, false);
@@ -3014,7 +3021,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || builtinHit.contains("/")
                   || getBuiltinNsfwIndex().exactBlockedHosts.contains(builtinHit)
                   || getBuiltinNsfwIndex().explicitBlockedRoots.contains(builtinHit);
-          if (!isSafeAppDomainOnly || isDomainHit) {
+          if (!(skipKeywordsOnThisPage && !isDomainHit)
+              && (!isSafeAppDomainOnly || isDomainHit)) {
             String builtinReason =
                 isDomainHit ? "Built-in Domain Shield triggered" : "Built-in Keyword Shield triggered";
             triggerSmartExit(pkg, builtinReason, builtinHit, forceHomeOnBlock);
@@ -3024,8 +3032,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
 
       // 6. Check User-Configured On-Screen Keyword & Actor Name Blocker (O(1) HashSet/HashMap)
-      // In Safe Apps Domain-Only Mode, skip plain-text keyword scanning so saved notes/tasks are never locked out!
-      if (!isSafeAppDomainOnly) {
+      // In Safe Apps Domain-Only Mode (or when an allowed page explicitly skips keywords), skip plain-text keyword scanning.
+      if (!isSafeAppDomainOnly && !skipKeywordsOnThisPage) {
         CompiledKeywordIndex kwIdx = getUserKeywordsIndex();
         if (!kwIdx.isEmpty) {
           String matchedKeyword =

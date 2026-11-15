@@ -191,6 +191,7 @@ public class SelfControlManager {
   private static final String KEY_PACK_SUB_AI_NSFW = "pack_sub_ai_nsfw";
   private static final String KEY_PACK_SUB_ANON_VIEWERS = "pack_sub_anon_viewers";
   private static final String KEY_BUILTIN_PACK_EXCEPTIONS = "builtin_pack_exceptions";
+  private static final String KEY_ALLOWLIST_EXEMPTS_KEYWORDS = "allowlist_exempts_keywords";
   private static final String KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS =
       "builtin_pack_domain_as_keywords";
   private static final String KEY_URL_BLOCKLIST_AS_KEYWORDS = "url_blocklist_as_keywords";
@@ -361,6 +362,8 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_PACK_SUB_CATEGORIES = "set_pack_sub_categories";
   public static final String ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS =
       "set_builtin_pack_exceptions";
+  public static final String ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS =
+      "set_allowlist_exempts_keywords";
   public static final String ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS =
       "set_builtin_domains_as_keywords";
   public static final String ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS =
@@ -828,6 +831,7 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_BUILTIN_ADULT_PACK:
       case ACTION_TYPE_SET_PACK_SUB_CATEGORIES:
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
+      case ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS:
       case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
         return BASELINE_POLICY_ADULT_PACK;
 
@@ -2111,6 +2115,20 @@ public class SelfControlManager {
     sLastBuiltinPackConfigSignature = null;
     removePendingChange(context, ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS);
     applyBrowserAndWebViewPolicies(context);
+  }
+
+  public static boolean isAllowlistExemptsKeywordsEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, false);
+  }
+
+  public static void setAllowlistExemptsKeywordsDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS);
+  }
+
+  static boolean shouldSkipKeywordsOnMatchedUrl(
+      boolean allowlistExemptsKeywords, String matchedAllowRule, int allowScore, int blockScore) {
+    return allowlistExemptsKeywords && matchedAllowRule != null && allowScore >= blockScore;
   }
 
   public static boolean isBuiltinPackDomainsAsKeywordsEnabled(Context context) {
@@ -8913,6 +8931,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS:
+        setAllowlistExemptsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
         setBuiltinPackDomainsAsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
@@ -9372,6 +9395,7 @@ public class SelfControlManager {
       root.put(KEY_PACK_SUB_AI_NSFW, isPackSubAiNsfwEnabled(context));
       root.put(KEY_PACK_SUB_ANON_VIEWERS, isPackSubAnonViewersEnabled(context));
       root.put(KEY_BUILTIN_PACK_EXCEPTIONS, getBuiltinPackExceptionsRaw(context));
+      root.put(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, isAllowlistExemptsKeywordsEnabled(context));
       root.put(
           KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS,
           isBuiltinPackDomainsAsKeywordsEnabled(context));
@@ -9732,6 +9756,11 @@ public class SelfControlManager {
       if (root.has(KEY_BUILTIN_PACK_EXCEPTIONS)) {
         editor.putString(
             KEY_BUILTIN_PACK_EXCEPTIONS, root.optString(KEY_BUILTIN_PACK_EXCEPTIONS, ""));
+      }
+      if (root.has(KEY_ALLOWLIST_EXEMPTS_KEYWORDS)) {
+        editor.putBoolean(
+            KEY_ALLOWLIST_EXEMPTS_KEYWORDS,
+            root.optBoolean(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, false));
       }
       if (root.has(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS)) {
         editor.putBoolean(

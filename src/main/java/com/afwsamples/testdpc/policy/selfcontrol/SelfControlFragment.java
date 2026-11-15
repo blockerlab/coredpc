@@ -2069,13 +2069,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "🌐 How Website & Subpage Blocking Works",
-            "• Whole Site & Subdomains:  reddit.com  or  *.badsite.com  blocks the domain & subdomains.\n"
-                + "• Specific URL + Subpages:  reddit.com/r/shorts  or  youtube.com/shorts  blocks only that path and its subpages.\n"
-                + "• Exact Host Only:  .example.com  matches example.com without subdomains.\n"
-                + "• Allowlist-Only Web Mode:  Add  *  to block ALL websites except sites or subpages in Allowed Websites & Keywords (longest domain/path wins; ties allow).\n"
-                + "• Enforced across Chromium browsers (URLBlocklist), WebViews & non-Chromium screen scanners.\n"
-                + "• Toggle below to also screen 5+ letter site names (e.g. 'reddit', ignoring short stems like 'box')."));
+            "🌐 What You Can Block Here",
+            "• Whole website:  reddit.com  (also blocks m.reddit.com, old.reddit.com, etc.)\n"
+                + "• One section of a site:  reddit.com/r/shorts  (blocks only that section and pages inside it)\n"
+                + "• Only that exact web address:  .example.com  (without blocking subdomains)\n"
+                + "• Block ALL websites except your whitelist:  Enter  *  here, then list only allowed sites under Whitelist & Trusted Apps."));
 
     final boolean[] asKeywordsState = {
       SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity)
@@ -2083,15 +2081,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createSwitchCard(
             activity,
-            "Also Block 5+ Letter Brand Stems on Screen",
-            "ON: Distinct 5+ letter stems (e.g. 'reddit', 'onlyfans') trigger everywhere on screen.\nOFF: Blocks URLs/domains & mini-browsers cleanly without keyword hits.",
+            "Also Block Long Site Names (5+ Letters) Everywhere",
+            "ON: Distinct site names like 'reddit' or 'onlyfans' are also blocked across apps and searches (short words like 'box' are ignored).\nOFF: Only blocks the website links themselves.",
             asKeywordsState[0],
             (btn, isChecked) -> asKeywordsState[0] = isChecked));
 
     final EditText input =
         SelfControlDialogUi.createStyledInput(
             activity,
-            "e.g. reddit.com/r/shorts, twitter.com, *.badsite.com, or * (Allowlist-Only Web)",
+            "e.g. reddit.com/r/shorts, twitter.com, or * (block all except whitelist)",
             SelfControlManager.getBrowserUrlBlocklistRaw(activity));
     input.setMinLines(4);
     sc.body.addView(input);
@@ -5987,8 +5985,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
-            "✅ Allowlisted Site & Word Exceptions (" + allowlistCount + ")",
-            "Directly allowlist specific false-positive words or domains from this pack.",
+            "✅ Allowed Websites, Pages & Ignored Words (" + allowlistCount + ")",
+            "Allow specific websites/sections or fix false-alarm words blocked by this filter.",
             false,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -6261,18 +6259,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "✅ Website & App Allowing Guide",
-            "• Websites & Subpages: Allow a whole site (wikipedia.org), one section + all subpages (reddit.com/r/learnprogramming), or an exact page (youtube.com/watch?v=...). Put '*' in Blocked Websites to run Allowlist-Only Web.\n"
-                + "• Apps: Apps run normally unless added to App Blocker, Schedules, or Timed Kiosk. To keep an app usable while hiding addictive tabs or prompts inside it, use Card 2 below.\n"
-                + "• Tip: Not sure why something got blocked? Tap '📋 Check Log' below to allowlist it in 1 tap."));
+            "✅ Allowing Websites & Apps",
+            "• Allow websites, sections, or fix false-alarm words → Card 1\n"
+                + "• Keep an app open, block parts inside it → Card 2\n"
+                + "• Blocked by mistake? Tap '📋 Check Log' below to allow it in 1 tap."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
-            "🌐 Allowed Websites, Subpages & Keywords (" + ex.size() + " items)",
-            "Allow a whole domain (wikipedia.org), a URL + all subpages (reddit.com/r/learnprogramming), an exact page, or a safe word across Built-in & Custom filters.",
+            "🌐 Allowed Websites, Pages & Ignored Words (" + ex.size() + " items)",
+            "Allow a whole site (wikipedia.org), one section (reddit.com/r/learnprogramming), one video, or a word blocked by mistake.",
             true,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -6282,8 +6280,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
-            "🧩 Allow App, Block Distracting Tabs Inside It",
-            "Keep apps like Reddit, YouTube, or Android Settings allowed while blocking only specific website subpages, risky Settings panes, or custom on-screen UI buttons/tabs.",
+            "🧩 Keep App Allowed, Block Parts Inside It",
+            "Keep browsers or Settings open while blocking only specific web sections, risky Settings panes, or specific on-screen tabs/buttons.",
             false,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -6296,7 +6294,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "📱 Trusted Apps Exempt from Text Scanner ("
                 + (exemptApps.isEmpty() ? "Safe defaults" : (exemptApps.size() + " custom"))
                 + ")",
-            "Skip 100% of Accessibility keyword & mini-browser text scanning in trusted note, PDF, email, or work apps (OS-level Chromium URLBlocklist still applies if enabled).",
+            "Turn off blocked-word scanning completely inside trusted note, PDF, email, or work apps (Docs, Acrobat, Gmail, Termux).",
             false,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -6324,8 +6322,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "🧩 Keep the App, Block Only the Distracting Parts",
-            "Instead of fragile per-screen Activity rules that break on app updates, keep your apps allowed in App Blocker and choose exactly which distracting UI buttons, Settings panes, or web paths to block:"));
+            "🧩 Block Parts Inside an App",
+            "Keep your apps usable in App Blocker and choose only the specific sections, buttons, or pages you want to block:"));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
@@ -6715,25 +6713,35 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "✅ How Website, Subpage & Keyword Allowing Works",
-            "• Whole Website & Subdomains:  wikipedia.org  or  *.edu\n"
-                + "• URL + All Subpages:  reddit.com/r/learnprogramming  or  docs.python.org/3  (allows that section & every subpage under it, even if the parent domain or '*' is blocked).\n"
-                + "• Exact Page / Video:  youtube.com/watch?v=dQw4w9WgXcQ  (path casing & query parameters are preserved).\n"
-                + "• Allowlist-Only Web Mode:  Put  *  in Blocked Website URLs, then list only approved sites or subpages here.\n"
-                + "• Safe Keywords:  ualberta.ca, breast cancer, biology  (skips Built-in 22,300+ Pack & On-Screen Scanner hits).\n"
-                + "• Note on Body Keywords: Allowing a URL exempts that URL/domain (and brand stem), while separate blocked words inside page text still scan unless that word is also added here.\n"
-                + "• Longest match wins (ties favor Allowed Websites). Adding entries follows your cooldown delay; external DNS filters (e.g. CleanBrowsing) remain controlled by the DNS server."));
+            "How This Whitelist Works",
+            "Type anything you want to keep allowed (separated by commas or new lines):\n"
+                + "• Whole website:  wikipedia.org\n"
+                + "• One section of a site:  reddit.com/r/learnprogramming  (opens even if reddit.com is blocked)\n"
+                + "• One exact video or page:  youtube.com/watch?v=...\n"
+                + "• Word blocked by mistake:  chicken breast, ualberta.ca  (unblocks false alarms)\n\n"
+                + "💡 Block everything except this list: Put  *  in Blocked Websites, then list only the sites you want here."));
+
+    final boolean[] skipKeywordsState = {
+      SelfControlManager.isAllowlistExemptsKeywordsEnabled(activity)
+    };
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "Skip Blocked-Word Checks on Allowed Pages",
+            "ON: Allowed websites and pages won't be scanned for blocked words (warning: bad searches on allowed Google/Reddit would also be skipped).\nOFF: Allowed websites stay open, but blocked words on the page still trigger unless added below.",
+            skipKeywordsState[0],
+            (btn, isChecked) -> skipKeywordsState[0] = isChecked));
 
     final EditText input =
         SelfControlDialogUi.createStyledInput(
             activity,
-            "e.g. wikipedia.org, reddit.com/r/learnprogramming, youtube.com/watch?v=..., medical term",
+            "e.g. wikipedia.org, reddit.com/r/learnprogramming, youtube.com/watch?v=..., ualberta.ca",
             SelfControlManager.getBuiltinPackExceptionsRaw(activity));
     input.setMinLines(4);
     sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
-        .setTitle("✅ Allowed Websites, Subpages & Keywords")
+        .setTitle("✅ Allowed Websites, Pages & Ignored Words")
         .setView(sc.scrollView)
         .setNeutralButton(
             "📋 Check Log",
@@ -6741,6 +6749,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
+              boolean prevSkipKw = SelfControlManager.isAllowlistExemptsKeywordsEnabled(activity);
+              boolean wantSkipKw = skipKeywordsState[0];
+              if (wantSkipKw != prevSkipKw) {
+                requestUpdateAllowlistExemptsKeywords(wantSkipKw);
+              }
+              String oldRaw = SelfControlManager.getBuiltinPackExceptionsRaw(activity).trim();
               String newRaw = input.getText().toString().trim();
               Set<String> oldSet = SelfControlManager.getBuiltinPackExceptionsSet(activity);
               Set<String> newSet = new HashSet<>();
@@ -6749,28 +6763,29 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   newSet.add(part.trim().toLowerCase(Locale.ROOT));
                 }
               }
-              // Tightening = removing exceptions (oldSet contains all of newSet)
-              boolean isTightening = oldSet.containsAll(newSet);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS, "");
+              if (!newRaw.equals(oldRaw) || !oldSet.equals(newSet)) {
+                // Tightening = removing exceptions (oldSet contains all of newSet)
+                boolean isTightening = oldSet.containsAll(newSet);
+                boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+                int delayMin =
+                    SelfControlManager.getEffectiveDelayMinutesForAction(
+                        activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS, "");
 
-              if ((isTightening && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
-                Toast.makeText(activity, "Allowed exceptions updated", Toast.LENGTH_SHORT)
-                    .show();
-              } else {
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
-                    SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
-                    "",
-                    newRaw,
-                    getString(R.string.self_control_pending_pack_exceptions));
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
+                if ((isTightening && instantAllowed) || delayMin == 0) {
+                  SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
+                  Toast.makeText(activity, "Whitelist updated", Toast.LENGTH_SHORT).show();
+                } else {
+                  SelfControlManager.queuePendingChange(
+                      activity,
+                      SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
+                      SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
+                      "",
+                      newRaw,
+                      getString(R.string.self_control_pending_pack_exceptions));
+                  Toast.makeText(
+                          activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                      .show();
+                }
               }
               refreshAllUi();
             })
@@ -8660,6 +8675,38 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           "",
           String.valueOf(enable),
           (enable ? "Enable" : "Disable") + " Blocking Custom Domains as On-Screen Keywords");
+      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    }
+  }
+
+  private void requestUpdateAllowlistExemptsKeywords(boolean enable) {
+    Context context = getActivity();
+    if (context == null) {
+      return;
+    }
+    // Tightening = disabling exemption so blocked-word checks apply again
+    boolean isTightening = !enable;
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS, "");
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setAllowlistExemptsKeywordsDirect(context, enable);
+      Toast.makeText(
+              context,
+              enable
+                  ? "Allowed pages now skip blocked-word checks"
+                  : "Allowed pages now check blocked words again",
+              Toast.LENGTH_SHORT)
+          .show();
+    } else {
+      SelfControlManager.queuePendingChange(
+          context,
+          SelfControlManager.ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS,
+          SelfControlManager.ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS,
+          "",
+          String.valueOf(enable),
+          (enable ? "Skip" : "Require") + " Blocked-Word Checks on Allowed Pages");
       Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
   }

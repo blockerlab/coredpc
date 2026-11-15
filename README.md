@@ -58,12 +58,12 @@ By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enfor
 CoreDPC lets you allow entire websites, specific URL subtrees, or keep apps usable while blocking only addictive sections inside them:
 
 ### Websites & Specific Subpages
-Open **Web & Keywords → ✅ Whitelist & Trusted Apps → 🌐 Allowed Websites, Subpages & Keywords**:
-* **Whole Domain & Subdomains**: Enter `wikipedia.org` or `*.edu` to allow an entire site and its subdomains (overrides Built-in Pack & custom domain blocks).
-* **URL + All Subpages**: Enter `reddit.com/r/learnprogramming` or `docs.python.org/3` to allow that section and every subpage under it—even when `reddit.com` (or `*`) is blocked in Website URL Blocklist.
-* **Exact Page / Video**: Enter `youtube.com/watch?v=dQw4w9WgXcQ` to allow a single page or video (path casing & query parameters are preserved).
-* **Allowlist-Only Web Mode (`*`)**: Enter `*` in **Custom Blocked Websites & Keywords → 🌐 Edit / Import Website URL List**, then list only approved domains or subpages in **Allowed Websites, Subpages & Keywords**. Longest matching domain/path wins, and ties favor Allowed Websites.
-* **Safe Keywords & False Positives**: Enter safe words (e.g. `ualberta.ca`, `breast cancer`, `biology`) to prevent Built-in Pack or On-Screen Scanner false positives, or inspect blocks in **📋 Check Log** to allow in 1 tap. Allowing a URL exempts that site/domain (and brand stem), while unrelated blocked words in page body text still scan unless also allowlisted.
+Open **Web & Keywords → ✅ Whitelist & Trusted Apps → 🌐 Allowed Websites, Pages & Ignored Words**:
+* **Whole Website**: Enter `wikipedia.org` to allow the entire site.
+* **One Section of a Site**: Enter `reddit.com/r/learnprogramming` to allow that section and pages inside it—even when `reddit.com` (or `*`) is blocked.
+* **One Exact Video / Page**: Enter `youtube.com/watch?v=dQw4w9WgXcQ` to allow a single page or video while keeping the rest of the site blocked.
+* **Block Everything Except This List (`*`)**: Enter `*` under **Blocked Websites**, then list only the sites or sections you want to allow here.
+* **Words Blocked by Mistake & Keyword Exemption Toggle**: Enter false-alarm words (e.g. `ualberta.ca`, `chicken breast`) here or tap **Check Log → Allow** in 1 tap—or enable **Skip Blocked-Word Checks on Allowed Pages** to stop keyword scanning on all whitelisted pages.
 
 ### Apps & In-App Sections
 * **Apps Work Normally by Default**: Apps stay allowed unless added to **App Blocker**, **Schedules**, or **Timed Kiosk** (use **Temporary Unsuspend** for timed breaks).
