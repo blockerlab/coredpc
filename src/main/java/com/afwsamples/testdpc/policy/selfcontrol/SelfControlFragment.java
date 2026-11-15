@@ -442,15 +442,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             false,
             () ->
                 showInfoDialog(
-                    "App Content & In-App Browser Shield",
-                    "Controls two things cleanly:\n\n"
+                    "App Shield & Trusted Apps",
+                    "Controls how each app on your phone is checked:\n\n"
                         + "1. Screen Scanning per App:\n"
-                        + "• Full Scan: Social media & browsers get full screen keyword/domain scanning.\n"
-                        + "• Mini-Browsers Only (Default): Everyday apps (Notes, Email, Banking) stay completely untouched unless they open an embedded browser.\n"
-                        + "• Trusted / Exempt: Ignored completely.\n\n"
-                        + "2. In-App Mini-Browsers:\n"
-                        + "Filter links silently inside mini-browsers (Recommended), block mini-browsers in specific distracting apps, or force-close all mini-browsers."));
-    mAppShieldPreference.setTitle("📱 App Content & In-App Browser Shield");
+                        + "• Full Scan: Social media & browsers get full screen keyword/website scanning.\n"
+                        + "• Links & Mini-Browsers Only (Default): Notes, Email & Banking stay untouched unless they open links or a mini-browser.\n"
+                        + "• Trusted Exempt: Skips 100% of text scanning inside chosen work, PDF, or study apps.\n\n"
+                        + "2. Blocking Only Parts Inside an App:\n"
+                        + "Keep browsers or Settings open while blocking only specific web sections, Settings panes, or UI buttons."));
+    mAppShieldPreference.setTitle("📱 App Shield & Trusted Apps");
     mAppShieldPreference.setKey("app_shield_hub");
     mAppShieldPreference.setOnPreferenceClickListener(
         pref -> {
@@ -498,13 +498,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             false,
             () ->
                 showInfoDialog(
-                    R.string.self_control_keyword_exempt_apps_title,
-                    R.string.self_control_keyword_exempt_apps_info));
-    mKeywordExemptAppsPreference.setTitle("✅ Whitelist & Trusted Apps");
+                    "✅ Allowed Websites, Pages & Ignored Words",
+                    "One place to allow websites (wikipedia.org), specific sections (reddit.com/r/learnprogramming), exact videos/pages, or fix words blocked by mistake.\n\n"
+                        + "Tip: To exempt an entire app (like Docs or Acrobat) from text scanning, use 📱 App Shield & Trusted Apps above."));
+    mKeywordExemptAppsPreference.setTitle("✅ Allowed Websites, Pages & Ignored Words");
     mKeywordExemptAppsPreference.setKey("keyword_exempt_apps");
     mKeywordExemptAppsPreference.setOnPreferenceClickListener(
         pref -> {
-          showWhitelistAndExceptionsHubDialog();
+          showBuiltinPackExceptionsDialog();
           return true;
         });
     contentCategory.addPreference(mKeywordExemptAppsPreference);
@@ -1339,27 +1340,32 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       boolean smartWeb = SelfControlManager.isSmartWebViewEnforcementEnabled(context);
       boolean blockAllWeb = SelfControlManager.isBlockInAppBrowsersEnabled(context);
       Set<String> targetedWeb = SelfControlManager.getBlockedInAppWebViewPackages(context);
+      Set<String> exempt = SelfControlManager.getKeywordExemptPackages(context);
       String wvStatus =
           blockAllWeb
               ? "Mini-Browsers: Force-Closed Everywhere"
               : (!targetedWeb.isEmpty()
                   ? "Mini-Browsers: Closed in " + targetedWeb.size() + " app(s)"
                   : (smartWeb ? "Mini-Browsers: Scanned & Filtered" : "Mini-Browsers: Off"));
-      mAppShieldPreference.setSummary(modeName + " • " + wvStatus);
+      String appStr =
+          exempt.isEmpty()
+              ? "Trusted Apps: Default set"
+              : ("Trusted Apps: " + exempt.size() + " custom");
+      mAppShieldPreference.setSummary(modeName + " • " + wvStatus + " • " + appStr);
     }
     if (mKeywordExemptAppsPreference != null) {
       Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(context);
-      Set<String> exempt = SelfControlManager.getKeywordExemptPackages(context);
+      boolean skipKw = SelfControlManager.isAllowlistExemptsKeywordsEnabled(context);
       String wlStr =
           ex.isEmpty()
-              ? "Whitelist: 0 domains/words"
-              : ("Whitelist: " + ex.size() + " domain/word exception(s)");
-      String appStr =
-          exempt.isEmpty()
-              ? "Safe Apps: Default set"
-              : ("Safe Apps: " + exempt.size() + " custom exempt");
+              ? "0 allowed sites/words"
+              : (ex.size() + " allowed site(s)/word(s)");
+      String kwModeStr =
+          skipKw
+              ? "Keywords on allowed pages: Skipped"
+              : "Keywords on allowed pages: Checked";
       mKeywordExemptAppsPreference.setSummary(
-          wlStr + " • " + appStr + " (Tap to manage or check 📋 Log)");
+          wlStr + " • " + kwModeStr + " (Tap to edit or check 📋 Log)");
     }
     if (mProtectedCompanionsPreference != null) {
       Set<String> companions = SelfControlManager.getProtectedCompanionApps(context);
@@ -2073,7 +2079,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "• Whole website:  reddit.com  (also blocks m.reddit.com, old.reddit.com, etc.)\n"
                 + "• One section of a site:  reddit.com/r/shorts  (blocks only that section and pages inside it)\n"
                 + "• Only that exact web address:  .example.com  (without blocking subdomains)\n"
-                + "• Block ALL websites except your whitelist:  Enter  *  here, then list only allowed sites under Whitelist & Trusted Apps."));
+                + "• Block ALL websites except your whitelist:  Enter  *  here, then list only allowed sites under Allowed Websites, Pages & Ignored Words."));
 
     final boolean[] asKeywordsState = {
       SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity)
@@ -5938,7 +5944,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         SelfControlDialogUi.createInfoBanner(
             activity,
             "22,300+ Built-in Adult & Proxy Shield",
-            "Blocks adult sites, performer names, explicit search phrases, proxies, AI-NSFW tools, and anonymous viewers automatically."));
+            "Blocks adult sites, performer names, explicit search phrases, proxies, AI-NSFW tools, and anonymous viewers automatically.\n\nTo allow a specific website/page or fix a word blocked by mistake ("
+                + allowlistCount
+                + " saved), use '✅ Allowed Websites, Pages & Ignored Words' on the main screen."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
@@ -5980,17 +5988,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               showCustomizeBuiltinPackDialog();
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "✅ Allowed Websites, Pages & Ignored Words (" + allowlistCount + ")",
-            "Allow specific websites/sections or fix false-alarm words blocked by this filter.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showBuiltinPackExceptionsDialog();
             }));
 
     AlertDialog dlg =
@@ -6233,66 +6230,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               showDefaultUncategorizedTierDialog(activity);
             }));
 
-    AlertDialog dlg =
-        new AlertDialog.Builder(activity)
-            .setTitle("📱 App Content & In-App Browser Shield")
-            .setView(sc.scrollView)
-            .setPositiveButton("Done", (d, w) -> refreshAllUi())
-            .create();
-    dlgRef[0] = dlg;
-    dlg.show();
-  }
-
-  private void showWhitelistAndSafeAppsHubDialog() {
-    showWhitelistAndExceptionsHubDialog();
-  }
-
-  private void showWhitelistAndExceptionsHubDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    Set<String> ex = SelfControlManager.getBuiltinPackExceptionsSet(activity);
-    Set<String> exemptApps = SelfControlManager.getKeywordExemptPackages(activity);
-
-    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
-    sc.body.addView(
-        SelfControlDialogUi.createInfoBanner(
-            activity,
-            "✅ Allowing Websites & Apps",
-            "• Allow websites, sections, or fix false-alarm words → Card 1\n"
-                + "• Keep an app open, block parts inside it → Card 2\n"
-                + "• Blocked by mistake? Tap '📋 Check Log' below to allow it in 1 tap."));
-
-    final AlertDialog[] dlgRef = new AlertDialog[1];
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🌐 Allowed Websites, Pages & Ignored Words (" + ex.size() + " items)",
-            "Allow a whole site (wikipedia.org), one section (reddit.com/r/learnprogramming), one video, or a word blocked by mistake.",
-            true,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showBuiltinPackExceptionsDialog();
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🧩 Keep App Allowed, Block Parts Inside It",
-            "Keep browsers or Settings open while blocking only specific web sections, risky Settings panes, or specific on-screen tabs/buttons.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showInAppFeatureShieldsMenuDialog();
-            }));
-
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
             "📱 Trusted Apps Exempt from Text Scanner ("
-                + (exemptApps.isEmpty() ? "Safe defaults" : (exemptApps.size() + " custom"))
+                + (exemptApps.isEmpty() ? "Default safe apps" : (exemptApps.size() + " custom"))
                 + ")",
             "Turn off blocked-word scanning completely inside trusted note, PDF, email, or work apps (Docs, Acrobat, Gmail, Termux).",
             false,
@@ -6301,15 +6243,33 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               showKeywordExemptAppsPicker();
             }));
 
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🧩 Keep App Allowed, Block Parts Inside It",
+            "Keep browsers or Settings open while blocking only specific web sections, risky Settings panes, or specific UI tabs/buttons.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showInAppFeatureShieldsMenuDialog();
+            }));
+
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
-            .setTitle("✅ Whitelist & Trusted Apps")
+            .setTitle("📱 App Shield & Trusted Apps")
             .setView(sc.scrollView)
-            .setNeutralButton("📋 Check Log", (d, w) -> showBlockedEventsLogDialog())
-            .setPositiveButton("Done", null)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
             .create();
     dlgRef[0] = dlg;
     dlg.show();
+  }
+
+  private void showWhitelistAndSafeAppsHubDialog() {
+    showBuiltinPackExceptionsDialog();
+  }
+
+  private void showWhitelistAndExceptionsHubDialog() {
+    showBuiltinPackExceptionsDialog();
   }
 
   private void showInAppFeatureShieldsMenuDialog() {
@@ -6364,7 +6324,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         new AlertDialog.Builder(activity)
             .setTitle("🧩 Allow App, Block Distracting Tabs")
             .setView(sc.scrollView)
-            .setNeutralButton("← Back", (d, w) -> showWhitelistAndExceptionsHubDialog())
+            .setNeutralButton("← Back", (d, w) -> showAppProtectionTiersHubDialog())
             .setPositiveButton("Done", null)
             .create();
     dlgRef[0] = dlg;
@@ -8304,8 +8264,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .setView(scrollView)
             .setPositiveButton(android.R.string.ok, null)
             .setNegativeButton(
-                "✅ Whitelist Center…",
-                (dialog, which) -> showWhitelistAndExceptionsHubDialog())
+                "✅ Allowed Sites & Words…",
+                (dialog, which) -> showBuiltinPackExceptionsDialog())
             .setNeutralButton(
                 "Clear Logs",
                 (dialog, which) -> {

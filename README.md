@@ -58,7 +58,7 @@ By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enfor
 CoreDPC lets you allow entire websites, specific URL subtrees, or keep apps usable while blocking only addictive sections inside them:
 
 ### Websites & Specific Subpages
-Open **Web & Keywords → ✅ Whitelist & Trusted Apps → 🌐 Allowed Websites, Pages & Ignored Words**:
+Open **App Shield & Content Filtering → ✅ Allowed Websites, Pages & Ignored Words**:
 * **Whole Website**: Enter `wikipedia.org` to allow the entire site.
 * **One Section of a Site**: Enter `reddit.com/r/learnprogramming` to allow that section and pages inside it—even when `reddit.com` (or `*`) is blocked.
 * **One Exact Video / Page**: Enter `youtube.com/watch?v=dQw4w9WgXcQ` to allow a single page or video while keeping the rest of the site blocked.
@@ -67,8 +67,8 @@ Open **Web & Keywords → ✅ Whitelist & Trusted Apps → 🌐 Allowed Websites
 
 ### Apps & In-App Sections
 * **Apps Work Normally by Default**: Apps stay allowed unless added to **App Blocker**, **Schedules**, or **Timed Kiosk** (use **Temporary Unsuspend** for timed breaks).
-* **Skip Text / Mini-Browser Scanning**: Add trusted productivity, PDF, note, or coding apps (`Docs`, `Acrobat`, `Gmail`, `Termux`) under **✅ Whitelist & Trusted Apps → 📱 Trusted Apps Exempt from Text Scanner**.
-* **Keep App Allowed, Block Distracting Tabs Inside It**: Under **✅ Whitelist & Trusted Apps → 🧩 Allow App, Block Distracting Tabs Inside It**, keep apps usable while blocking only specific **UI buttons/tabs**, **Android Settings panes**, or distracting **website subpages** (e.g. `reddit.com/r/shorts`).
+* **Trusted Apps (Skip Text / Mini-Browser Scanning)**: Add trusted productivity, PDF, note, or coding apps (`Docs`, `Acrobat`, `Gmail`, `Termux`) under **App Shield & Content Filtering → 📱 App Shield & Trusted Apps → 📱 Trusted Apps Exempt from Text Scanner**.
+* **Keep App Allowed, Block Distracting Parts Inside It**: Under **App Shield & Content Filtering → 📱 App Shield & Trusted Apps → 🧩 Keep App Allowed, Block Parts Inside It**, keep apps usable while blocking only specific **UI buttons/tabs**, **Android Settings panes**, or distracting **website subpages** (e.g. `reddit.com/r/shorts`).
 
 ---
 
