@@ -1164,6 +1164,57 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_TRANSFER_OWNERSHIP, "");
+    if (delayMin > 0 && !SelfControlManager.isTransferOwnershipWindowActive(activity)) {
+      long now = System.currentTimeMillis();
+      for (SelfControlManager.PendingChange pending :
+          SelfControlManager.getPendingChanges(activity)) {
+        if (SelfControlManager.ACTION_TYPE_TRANSFER_OWNERSHIP.equals(pending.actionType)) {
+          if (pending.isReady(now)) {
+            SelfControlManager.applyPendingChange(activity, pending, false);
+          } else {
+            Toast.makeText(
+                    activity,
+                    "Device Ownership transfer is already queued ("
+                        + SelfControlManager.formatDuration(pending.getRemainingMillis(now))
+                        + " remaining).",
+                    Toast.LENGTH_LONG)
+                .show();
+            return;
+          }
+          break;
+        }
+      }
+      if (!SelfControlManager.isTransferOwnershipWindowActive(activity)) {
+        new AlertDialog.Builder(activity)
+            .setTitle("Transfer Device Ownership")
+            .setMessage(
+                "Queueing Device Ownership transfer requires waiting out your "
+                    + formatMinutesLabel(delayMin)
+                    + " cooldown delay before opening the DPC picker.\n\nProceed?")
+            .setPositiveButton(
+                "Queue Unlock (" + formatMinutesLabel(delayMin) + ")",
+                (d, w) -> {
+                  SelfControlManager.queuePendingChange(
+                      activity,
+                      SelfControlManager.ACTION_TYPE_TRANSFER_OWNERSHIP,
+                      SelfControlManager.ACTION_TYPE_TRANSFER_OWNERSHIP,
+                      "",
+                      "true",
+                      getString(R.string.self_control_pending_transfer_ownership));
+                  Toast.makeText(
+                          activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                      .show();
+                  refreshUi();
+                })
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+        return;
+      }
+    }
+
     SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
     sc.body.addView(
         SelfControlDialogUi.createWarnBanner(
@@ -1177,12 +1228,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .setView(sc.scrollView)
         .setPositiveButton(
             "Continue to DPC Picker",
-            (d, w) ->
-                getFragmentManager()
-                    .beginTransaction()
-                    .addToBackStack(PickTransferComponentFragment.class.getName())
-                    .replace(R.id.container, new PickTransferComponentFragment())
-                    .commit())
+            (d, w) -> {
+              SelfControlManager.clearTransferOwnershipWindow(activity);
+              getFragmentManager()
+                  .beginTransaction()
+                  .addToBackStack(PickTransferComponentFragment.class.getName())
+                  .replace(R.id.container, new PickTransferComponentFragment())
+                  .commit();
+            })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
   }
@@ -1385,7 +1438,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
     long fortyEightHoursMs = TimeUnit.HOURS.toMillis(48);
-    long delayMs = Math.min(SelfControlManager.getDelayMillis(activity), fortyEightHoursMs);
+    long delayMs =
+        Math.min(
+            SelfControlManager.getEffectiveDelayMillisForAction(
+                activity, SelfControlManager.ACTION_TYPE_EMERGENCY_RESET, ""),
+            fortyEightHoursMs);
     if (delayMs == 0) {
       new AlertDialog.Builder(activity)
           .setTitle(R.string.self_control_emergency_reset_title)
@@ -1623,7 +1680,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER, "");
     int authMode = SelfControlManager.getAuthorityMode(activity);
     boolean isWorkProfile = (authMode == SelfControlManager.AUTHORITY_WORK_PROFILE_PO);
     String authorityType =
@@ -1900,7 +1959,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           .show();
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_RESTORE_BACKUP, "");
     if (delayMin == 0) {
       if (SelfControlManager.applyImportedConfigJsonDirect(activity, trimmed)) {
         Toast.makeText(activity, "Configuration restored successfully", Toast.LENGTH_SHORT).show();
@@ -2298,10 +2359,29 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             autoCheck ? "Enabled — tap to pause" : "Disabled — tap to enable",
             false,
             () -> {
-              GitHubUpdateManager.setAutoCheckEnabledDirect(activity, !autoCheck);
+              boolean nextAutoCheck = !autoCheck;
+              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
+              if (!nextAutoCheck && delayMin > 0) {
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
+                    "auto_check",
+                    "false",
+                    getString(R.string.self_control_pending_github_update_config));
+                return;
+              }
+              if (nextAutoCheck && !instant && delayMin > 0) {
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
+                    "auto_check",
+                    "true",
+                    getString(R.string.self_control_pending_github_update_config));
+                return;
+              }
+              GitHubUpdateManager.setAutoCheckEnabledDirect(activity, nextAutoCheck);
               Toast.makeText(
                       activity,
-                      !autoCheck
+                      nextAutoCheck
                           ? "Automatic update checks enabled"
                           : "Automatic update checks disabled",
                       Toast.LENGTH_SHORT)
@@ -2341,8 +2421,21 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
-              String slug = input.getText().toString().trim();
-              GitHubUpdateManager.setRepoSlugDirect(activity, slug);
+              String rawSlug = input.getText().toString().trim();
+              String normalized = GitHubUpdateManager.normalizeRepoSlug(rawSlug);
+              String currentSlug = GitHubUpdateManager.getRepoSlug(activity);
+              if (normalized.equals(currentSlug)) {
+                return;
+              }
+              if (SelfControlManager.getDelayMinutes(activity) > 0) {
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
+                    "repo_slug",
+                    normalized,
+                    getString(R.string.self_control_pending_github_update_config));
+                return;
+              }
+              GitHubUpdateManager.setRepoSlugDirect(activity, normalized);
               Toast.makeText(activity, "Repository updated.", Toast.LENGTH_SHORT).show();
               refreshUi();
             })

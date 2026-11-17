@@ -54,7 +54,9 @@ public class SelfControlBackupAgent extends BackupAgent {
         byte[] buffer = new byte[dataSize];
         data.readEntityData(buffer, 0, dataSize);
         String json = new String(buffer, StandardCharsets.UTF_8);
-        if (SelfControlManager.getDelayMinutes(this) == 0) {
+        if (SelfControlManager.getEffectiveDelayMinutesForAction(
+                this, SelfControlManager.ACTION_TYPE_RESTORE_BACKUP, "")
+            == 0) {
           SelfControlManager.applyImportedConfigJsonDirect(this, json);
           Log.i(TAG, "Restored Self Control config from Google Account Backup");
         } else {

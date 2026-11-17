@@ -92,7 +92,9 @@ public class UserRestrictionsDisplayFragment extends BaseSearchablePolicyPrefere
     String restriction = preference.getKey();
     boolean enabled = newValue.equals(true);
     Context context = getActivity();
-    if (SelfControlManager.isSelfControlGuardActive(context)
+    if ((SelfControlManager.getEffectiveDelayMinutesForAction(
+                context, SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restriction)
+            > 0)
         && (!enabled || !SelfControlManager.isInstantTighteningAllowed(context))) {
       String title =
           preference.getTitle() != null ? preference.getTitle().toString() : restriction;

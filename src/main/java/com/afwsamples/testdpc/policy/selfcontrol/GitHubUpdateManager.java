@@ -47,10 +47,9 @@ public class GitHubUpdateManager {
   public static final String KEY_AUTO_CHECK_UPDATES = "self_control_auto_check_updates";
   public static final String KEY_LAST_UPDATE_CHECK_TIME = "self_control_last_update_check_time";
   public static final int NOTIFICATION_ID_UPDATE_AVAILABLE = 10100;
-  private static final String LEGACY_GITHUB_REPO_SLUG = "John889/coredpc";
   private static final Pattern APK_URL_IN_MARKDOWN =
       Pattern.compile(
-          "((?:https?://[^\\s)\\]\"'<>]+\\.apk[^\\s)\\]\"'<>]*)|(?:/uploads/[^\\s)\\]\"'<>]+\\.apk))",
+          "((?:https://[^\\s)\\]\"'<>]+\\.apk[^\\s)\\]\"'<>]*)|(?:/uploads/[^\\s)\\]\"'<>]+\\.apk))",
           Pattern.CASE_INSENSITIVE);
 
   private static volatile Handler sMainHandler;
@@ -140,9 +139,7 @@ public class GitHubUpdateManager {
       cleaned = cleaned.substring(0, dashIdx);
     }
     cleaned = cleaned.replaceAll("^/+|/+$", "");
-    if (cleaned.isEmpty()
-        || LEGACY_GITHUB_REPO_SLUG.equalsIgnoreCase(cleaned)
-        || cleaned.toLowerCase(Locale.ROOT).endsWith("github.com/john889/coredpc")) {
+    if (cleaned.isEmpty()) {
       return DEFAULT_REPO_SLUG;
     }
     return cleaned;
@@ -157,7 +154,7 @@ public class GitHubUpdateManager {
       if (ghSlug.endsWith("/releases")) {
         ghSlug = ghSlug.substring(0, ghSlug.length() - "/releases".length());
       }
-      if (LEGACY_GITHUB_REPO_SLUG.equalsIgnoreCase(ghSlug)) {
+      if (isEmpty(ghSlug)) {
         return resolveRepoEndpoint(DEFAULT_REPO_SLUG);
       }
       return new RepoEndpoint(
@@ -172,7 +169,7 @@ public class GitHubUpdateManager {
     if (lower.startsWith("https://") || lower.startsWith("http://")) {
       try {
         URL u = new URL(norm);
-        baseHost = u.getProtocol() + "://" + u.getAuthority();
+        baseHost = "https://" + u.getAuthority();
         pathSlug = u.getPath() != null ? u.getPath().replaceAll("^/+|/+$", "") : "";
       } catch (Exception ignored) {
       }
@@ -359,9 +356,12 @@ public class GitHubUpdateManager {
           String direct = link.optString("direct_asset_url", "").trim();
           String url = !direct.isEmpty() ? direct : link.optString("url", "").trim();
           if (isApkLink(name, url)) {
-            apkDownloadUrl = resolveUrl(url, webBaseUrl);
-            if (isPreferredReleaseApkName(name) || isPreferredReleaseApkName(url)) {
-              break;
+            String resolved = resolveUrl(url, webBaseUrl);
+            if (!isEmpty(resolved)) {
+              apkDownloadUrl = resolved;
+              if (isPreferredReleaseApkName(name) || isPreferredReleaseApkName(resolved)) {
+                break;
+              }
             }
           }
         }
@@ -377,10 +377,13 @@ public class GitHubUpdateManager {
           if (asset != null) {
             String name = asset.optString("name", "");
             if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
-              apkDownloadUrl = asset.optString("browser_download_url", null);
-              apkSize = asset.optLong("size", 0);
-              if (isPreferredReleaseApkName(name)) {
-                break;
+              String resolved = resolveUrl(asset.optString("browser_download_url", null), webBaseUrl);
+              if (!isEmpty(resolved)) {
+                apkDownloadUrl = resolved;
+                apkSize = asset.optLong("size", 0);
+                if (isPreferredReleaseApkName(name)) {
+                  break;
+                }
               }
             }
           }
@@ -428,14 +431,18 @@ public class GitHubUpdateManager {
     if (rawUrl == null) return null;
     String trimmed = rawUrl.trim();
     if (trimmed.isEmpty()) return null;
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    if (trimmed.toLowerCase(Locale.ROOT).startsWith("https://")) {
       return trimmed;
     }
-    if (trimmed.startsWith("/") && !isEmpty(webBaseUrl)) {
+    if (trimmed.toLowerCase(Locale.ROOT).startsWith("http://")) {
+      return null;
+    }
+    if (trimmed.startsWith("/") && !isEmpty(webBaseUrl)
+        && webBaseUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
       String base = webBaseUrl.replaceAll("/+$", "");
       return base + trimmed;
     }
-    return trimmed;
+    return null;
   }
 
   /**
@@ -621,8 +628,11 @@ public class GitHubUpdateManager {
   private static HttpURLConnection openConnectionWithRedirects(
       String urlStr, java.util.Map<String, String> extraHeaders) throws IOException {
     URL url = new URL(urlStr);
+    if (!"https".equalsIgnoreCase(url.getProtocol())) {
+      throw new IOException("Only HTTPS URLs are permitted for updates.");
+    }
     HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-    conn.setInstanceFollowRedirects(true);
+    conn.setInstanceFollowRedirects(false);
     conn.setRequestProperty("User-Agent", "TestDPC-SelfControl-Updater");
     if (extraHeaders != null) {
       for (java.util.Map.Entry<String, String> entry : extraHeaders.entrySet()) {
@@ -643,9 +653,12 @@ public class GitHubUpdateManager {
       String newUrl = conn.getHeaderField("Location");
       conn.disconnect();
       if (newUrl == null) break;
-      url = new URL(newUrl);
+      url = new URL(url, newUrl);
+      if (!"https".equalsIgnoreCase(url.getProtocol())) {
+        throw new IOException("Redirect to insecure HTTP URL blocked.");
+      }
       conn = (HttpURLConnection) url.openConnection();
-      conn.setInstanceFollowRedirects(true);
+      conn.setInstanceFollowRedirects(false);
       conn.setRequestProperty("User-Agent", "TestDPC-SelfControl-Updater");
       if (extraHeaders != null) {
         for (java.util.Map.Entry<String, String> entry : extraHeaders.entrySet()) {

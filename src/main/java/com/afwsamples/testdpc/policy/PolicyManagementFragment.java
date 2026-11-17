@@ -1170,6 +1170,10 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
             || SET_TIME_KEY.equals(key)
             || SET_TIME_ZONE_KEY.equals(key)
             || SET_ACCESSIBILITY_SERVICES_KEY.equals(key)
+            || TRANSFER_OWNERSHIP_KEY.equals(key)
+            || SET_ALWAYS_ON_VPN_KEY.equals(key)
+            || MANAGE_LOCK_TASK_LIST_KEY.equals(key)
+            || SET_LOCK_TASK_FEATURES_KEY.equals(key)
             || (STOP_LOCK_TASK.equals(key)
                 && SelfControlManager.isKioskSessionActive(getActivity())))) {
       showToast(R.string.self_control_raw_bypass_blocked_toast, Toast.LENGTH_LONG);
@@ -1757,6 +1761,16 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   @SuppressLint("NewApi")
   public boolean onPreferenceChange(Preference preference, Object newValue) {
     String key = preference.getKey();
+
+    if (SelfControlManager.isSelfControlGuardActive(getActivity())
+        && !Boolean.TRUE.equals(newValue)
+        && (SET_AUTO_TIME_REQUIRED_KEY.equals(key)
+            || SET_AUTO_TIME_KEY.equals(key)
+            || SET_AUTO_TIME_ZONE_KEY.equals(key))) {
+      showToast(R.string.self_control_raw_bypass_blocked_toast, Toast.LENGTH_LONG);
+      showFragment(new SelfControlFragment());
+      return false;
+    }
 
     switch (key) {
       case OVERRIDE_KEY_SELECTION_KEY:

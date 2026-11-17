@@ -24,6 +24,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -48,6 +50,8 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.inputmethod.InputMethodInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -133,6 +137,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private String mLastKnownBrowserUrl = "";
   private long mLastKnownBrowserUrlUpdatedMs = 0L;
   private String mLastInspectedProtectedCompanionPkg = "";
+  private volatile Set<String> mCachedImeAndLauncherPackages = Collections.emptySet();
+  private volatile long mCachedImeAndLauncherAtMs = 0L;
   private long mLastInspectedProtectedCompanionMs = 0L;
   private String mActiveProtectedAppInfoPkg = "";
   private String mActiveProtectedAppInfoLabel = "";
@@ -2036,10 +2042,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return false;
     }
 
-    if (getPackageName().equals(pkg)
-        || pkg.contains("inputmethod")
-        || pkg.contains("keyboard")
-        || pkg.contains("launcher")) {
+    if (getPackageName().equals(pkg) || isRegisteredImeOrLauncherPackage(pkg)) {
       if (isActiveWindow && TextUtils.equals(pkg, mCurrentPackage)) {
         dismissMicroShieldOverlays();
       }
@@ -2916,10 +2919,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
 
-      boolean isSearchResults = isSearchResultsWindow(scanRoot, pkg);
-      boolean isSearchEntry = !isSearchResults && isSearchEntryWindow(scanRoot, pkg);
-
-      // Extract active loaded URL (host/path) for subpage allowlist & Allowlist-Only ('*') checks
+      // Extract active loaded URL (host/path) for search-entry vs search-results detection,
+      // subpage allowlist & Allowlist-Only ('*') checks
       String activePageUrl = "";
       if (isBrowser) {
         boolean[] seenUrlNode = new boolean[] {false};
@@ -2938,6 +2939,21 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       } else if (scanRoot != root) {
         activePageUrl = extractWebViewUrlFromTree(scanRoot, 0, new int[] {320});
       }
+
+      boolean isSearchResults = isSearchResultsWindow(scanRoot, pkg);
+      int searchFocusKind = getFocusedSearchInputKind(scanRoot, pkg);
+      boolean isBrowserUrlBarFocused = (searchFocusKind == SEARCH_FOCUS_BROWSER_URL_BAR);
+      boolean isSearchEntry = !isSearchResults && (searchFocusKind != SEARCH_FOCUS_NONE);
+      boolean isDedicatedSearchEntryUrl =
+          isSearchEntry
+              && !isSearchResults
+              && isDedicatedSearchEntryUrl(activePageUrl.toLowerCase(Locale.ROOT));
+      SearchScanContext searchCtx =
+          new SearchScanContext(
+              isSearchResults,
+              isSearchEntry,
+              isBrowserUrlBarFocused,
+              isDedicatedSearchEntryUrl);
 
       List<String> exceptionEntries =
           !activePageUrl.isEmpty()
@@ -2990,7 +3006,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (!urlIdx.isEmpty) {
         String matchedUrl =
             findCompiledMatchInTree(
-                scanRoot, urlIdx, true, 0, pkg, isSearchResults, isSearchEntry, suppressedUrlTokens);
+                scanRoot, urlIdx, true, 0, pkg, searchCtx, suppressedUrlTokens);
         if (matchedUrl != null) {
           triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, forceHomeOnBlock);
           return true;
@@ -3012,8 +3028,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 true,
                 0,
                 pkg,
-                isSearchResults,
-                isSearchEntry,
+                searchCtx,
                 suppressedBuiltinHostTokens);
         if (builtinHit != null) {
           boolean isDomainHit =
@@ -3043,8 +3058,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   true,
                   0,
                   pkg,
-                  isSearchResults,
-                  isSearchEntry,
+                  searchCtx,
                   suppressedUrlTokens);
           if (matchedKeyword != null) {
             triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword, forceHomeOnBlock);
@@ -3073,12 +3087,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (TextUtils.isEmpty(pkg) || TextUtils.isEmpty(cls)) {
       return false;
     }
-    // Never block TestDPC itself, SystemUI, or keyboards
+    // Never block TestDPC itself, SystemUI, or registered keyboards / home launchers
     if (getPackageName().equals(pkg)
         || "com.android.systemui".equals(pkg)
-        || pkg.contains("inputmethod")
-        || pkg.contains("keyboard")
-        || pkg.contains("launcher")) {
+        || isRegisteredImeOrLauncherPackage(pkg)) {
       return false;
     }
 
@@ -5079,6 +5091,31 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return !TextUtils.isEmpty(node.getText()) || !TextUtils.isEmpty(node.getContentDescription());
   }
 
+  private static final int SEARCH_FOCUS_NONE = 0;
+  private static final int SEARCH_FOCUS_WEB_OR_APP = 1;
+  private static final int SEARCH_FOCUS_BROWSER_URL_BAR = 2;
+
+  private static final class SearchScanContext {
+    final boolean isSearchResults;
+    final boolean isSearchEntry;
+    final boolean isBrowserUrlBarFocused;
+    final boolean isDedicatedSearchEntryUrl;
+
+    SearchScanContext(
+        boolean isSearchResults,
+        boolean isSearchEntry,
+        boolean isBrowserUrlBarFocused,
+        boolean isDedicatedSearchEntryUrl) {
+      this.isSearchResults = isSearchResults;
+      this.isSearchEntry = isSearchEntry;
+      this.isBrowserUrlBarFocused = isBrowserUrlBarFocused;
+      this.isDedicatedSearchEntryUrl = isDedicatedSearchEntryUrl;
+    }
+
+    static final SearchScanContext EMPTY =
+        new SearchScanContext(false, false, false, false);
+  }
+
   private boolean isSearchResultsWindow(AccessibilityNodeInfo root, String pkg) {
     if (root == null) {
       return false;
@@ -5094,14 +5131,86 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (urlTextLower == null || urlTextLower.isEmpty()) {
       return false;
     }
-    return urlTextLower.contains("/search")
-        || urlTextLower.contains("search?")
-        || urlTextLower.contains("?q=")
+    if (urlTextLower.contains("?q=")
         || urlTextLower.contains("&q=")
         || urlTextLower.contains("?p=")
+        || urlTextLower.contains("&p=")
+        || urlTextLower.contains("?query=")
+        || urlTextLower.contains("&query=")
         || urlTextLower.contains("bing.com/images")
         || urlTextLower.contains("bing.com/videos")
-        || urlTextLower.contains("google.com/search");
+        || urlTextLower.contains("google.com/search")) {
+      return true;
+    }
+    int searchIdx = urlTextLower.indexOf("/search");
+    while (searchIdx >= 0) {
+      int after = searchIdx + "/search".length();
+      if (after < urlTextLower.length()) {
+        char next = urlTextLower.charAt(after);
+        if (next == '?') {
+          if (hasSearchQueryParam(urlTextLower.substring(after + 1))) {
+            return true;
+          }
+        } else if (next == '/') {
+          int subStart = after + 1;
+          int qMark = urlTextLower.indexOf('?', subStart);
+          int hash = urlTextLower.indexOf('#', subStart);
+          int end = urlTextLower.length();
+          if (qMark >= 0 && qMark < end) {
+            end = qMark;
+          }
+          if (hash >= 0 && hash < end) {
+            end = hash;
+          }
+          String subPath = urlTextLower.substring(subStart, end).trim();
+          if (!subPath.isEmpty()) {
+            return true;
+          }
+          if (qMark >= 0 && hasSearchQueryParam(urlTextLower.substring(qMark + 1))) {
+            return true;
+          }
+        }
+      }
+      searchIdx = urlTextLower.indexOf("/search", after);
+    }
+    return false;
+  }
+
+  static boolean isDedicatedSearchEntryUrl(String urlTextLower) {
+    if (urlTextLower == null || urlTextLower.isEmpty() || isSearchResultsUrlText(urlTextLower)) {
+      return false;
+    }
+    int searchIdx = urlTextLower.indexOf("/search");
+    while (searchIdx >= 0) {
+      int after = searchIdx + "/search".length();
+      if (after == urlTextLower.length()) {
+        return true;
+      }
+      char next = urlTextLower.charAt(after);
+      if (next == '/' || next == '?' || next == '#') {
+        return true;
+      }
+      searchIdx = urlTextLower.indexOf("/search", after);
+    }
+    return false;
+  }
+
+  private static boolean hasSearchQueryParam(String query) {
+    if (query == null || query.isEmpty()) {
+      return false;
+    }
+    return query.startsWith("q=")
+        || query.contains("&q=")
+        || query.startsWith("p=")
+        || query.contains("&p=")
+        || query.startsWith("query=")
+        || query.contains("&query=")
+        || query.startsWith("s=")
+        || query.contains("&s=")
+        || query.startsWith("term=")
+        || query.contains("&term=")
+        || query.startsWith("keyword=")
+        || query.contains("&keyword=");
   }
 
   private boolean hasUnfocusedSearchResultsUrlBar(AccessibilityNodeInfo root, String pkg) {
@@ -5159,26 +5268,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           || d.contains("results for")
           || d.contains("related searches")
           || d.contains("visual search")
-          || d.startsWith("filter ")
           || d.contains("filter all")
           || d.contains("see all people")
           || d.contains("search filter")
-          || d.contains("search filters")
-          || (d.contains("tab")
-              && (d.contains("all")
-                  || d.contains("images")
-                  || d.contains("posts")
-                  || d.contains("groups")
-                  || d.contains("reels")
-                  || d.contains("people")
-                  || d.contains("photos")
-                  || d.contains("videos")
-                  || d.contains("news")
-                  || d.contains("shopping")
-                  || d.contains("pages")
-                  || d.contains("الكل")
-                  || d.contains("منشورات")
-                  || d.contains("مجموعات")))) {
+          || d.contains("search filters")) {
         return true;
       }
     }
@@ -5206,27 +5299,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           || t.startsWith("نتائج البحث عن ")) {
         return true;
       }
-      if (desc != null) {
-        String d = desc.toString().trim().toLowerCase(Locale.ROOT);
-        if ((t.equals("all")
-                || t.equals("posts")
-                || t.equals("groups")
-                || t.equals("reels")
-                || t.equals("people")
-                || t.equals("photos")
-                || t.equals("videos")
-                || t.equals("pages")
-                || t.equals("الكل")
-                || t.equals("مجموعات")
-                || t.equals("منشورات"))
-            && (d.contains("tab")
-                || d.contains("search")
-                || d.contains("filter")
-                || d.contains("1 of")
-                || d.contains("selected"))) {
-          return true;
-        }
-      }
     }
 
     int count = node.getChildCount();
@@ -5247,64 +5319,119 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   }
 
   private boolean hasSearchResultTabChildren(AccessibilityNodeInfo tabContainer) {
-    if (tabContainer == null) {
+    if (tabContainer == null || hasSocialPostActionChildren(tabContainer)) {
       return false;
     }
     int count = tabContainer.getChildCount();
-    for (int i = 0; i < count && i < 10; i++) {
+    List<String> labels = new ArrayList<>(Math.min(count, 12));
+    for (int i = 0; i < count && i < 12; i++) {
       AccessibilityNodeInfo child = tabContainer.getChild(i);
       if (child != null) {
         CharSequence d = child.getContentDescription();
         CharSequence t = child.getText();
-        String s =
-            ((d != null ? d.toString() : "") + " " + (t != null ? t.toString() : ""))
-                .toLowerCase(Locale.ROOT);
+        String combined =
+            ((d != null ? d.toString() : "") + " " + (t != null ? t.toString() : "")).trim();
         child.recycle();
-        if (s.contains("search results")
-            || s.contains("filter all")
-            || s.contains("images")
-            || s.contains("posts")
-            || s.contains("groups")
-            || s.contains("reels")
-            || s.contains("people")
-            || s.contains("photos")
-            || s.contains("videos")
-            || s.contains("news")
-            || s.contains("shopping")
-            || s.contains("pages")
-            || s.contains("channels")
-            || s.contains("shorts")
-            || s.contains("accounts")
-            || s.contains("الكل")
-            || s.contains("منشورات")
-            || s.contains("أشخاص")
-            || s.contains("مجموعات")
-            || s.contains("ريلز")
-            || s.contains("صفحات")
-            || s.contains("فيديوهات")) {
-          return true;
+        if (!combined.isEmpty()) {
+          labels.add(combined);
         }
       }
     }
-    return false;
+    return isSearchResultTabSet(labels);
   }
 
-  private boolean isSearchEntryWindow(AccessibilityNodeInfo root, String pkg) {
-    if (root == null) {
+  private static final Set<String> SEARCH_RESULT_TAB_CATEGORIES =
+      new HashSet<>(
+          Arrays.asList(
+              "images",
+              "posts",
+              "groups",
+              "reels",
+              "people",
+              "photos",
+              "videos",
+              "news",
+              "shopping",
+              "pages",
+              "channels",
+              "shorts",
+              "accounts",
+              "منشورات",
+              "أشخاص",
+              "مجموعات",
+              "ريلز",
+              "صفحات",
+              "فيديوهات"));
+
+  static boolean isSearchResultTabSet(List<String> tabLabels) {
+    if (tabLabels == null || tabLabels.isEmpty()) {
       return false;
+    }
+    boolean hasAll = false;
+    Set<String> matchedCategories = new HashSet<>();
+    for (String raw : tabLabels) {
+      if (raw == null) {
+        continue;
+      }
+      String s = raw.trim().toLowerCase(Locale.ROOT);
+      if (s.isEmpty() || s.length() > 48) {
+        continue;
+      }
+      if (s.contains("search results") || s.contains("filter all") || s.contains("نتائج البحث")) {
+        return true;
+      }
+      String[] tokens = s.split("[^\\p{L}\\p{N}]+");
+      for (String tok : tokens) {
+        if ("all".equals(tok) || "الكل".equals(tok)) {
+          hasAll = true;
+        } else if (SEARCH_RESULT_TAB_CATEGORIES.contains(tok)) {
+          matchedCategories.add(tok);
+        }
+      }
+    }
+    return (hasAll && !matchedCategories.isEmpty()) || matchedCategories.size() >= 3;
+  }
+
+  private int getFocusedSearchInputKind(AccessibilityNodeInfo root, String pkg) {
+    if (root == null) {
+      return SEARCH_FOCUS_NONE;
     }
     // Only treat the window as active query-entry mode when a search/URL bar is actually focused;
     // otherwise unfocused URL bars or page search boxes on results pages would suppress blocking.
     try {
       AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
       if (focused != null) {
-        boolean isSearch = isSearchInputNode(focused);
-        focused.recycle();
-        return isSearch;
+        try {
+          if (isBrowserPackage(pkg) && isBrowserNativeUrlBarNode(focused)) {
+            return SEARCH_FOCUS_BROWSER_URL_BAR;
+          }
+          if (isSearchInputNode(focused)) {
+            return SEARCH_FOCUS_WEB_OR_APP;
+          }
+        } finally {
+          focused.recycle();
+        }
       }
     } catch (Exception ignored) {
     }
-    return false;
+    return SEARCH_FOCUS_NONE;
+  }
+
+  private static boolean isBrowserNativeUrlBarNode(AccessibilityNodeInfo node) {
+    if (node == null || !node.isEditable()) {
+      return false;
+    }
+    String id = node.getViewIdResourceName();
+    if (id == null) {
+      return false;
+    }
+    String lower = id.toLowerCase(Locale.ROOT);
+    return lower.contains(":id/")
+        && (lower.contains("url_bar")
+            || lower.contains("location_bar")
+            || lower.contains("omnibox")
+            || lower.contains("address_bar")
+            || lower.contains("search_box"));
   }
 
   private static boolean isSearchInputNode(AccessibilityNodeInfo node) {
@@ -5313,6 +5440,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     if (isSearchIdentifierOrHint(node)) {
       return true;
+    }
+    Bundle extras = node.getExtras();
+    if (extras != null) {
+      CharSequence roleCs = extras.getCharSequence("AccessibilityNodeInfo.chromeRole");
+      if (roleCs != null) {
+        String role = roleCs.toString().toLowerCase(Locale.ROOT);
+        if ("searchbox".equals(role) || role.contains("search")) {
+          return true;
+        }
+      }
     }
     CharSequence desc = node.getContentDescription();
     if (desc != null) {
@@ -5379,7 +5516,36 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return false;
   }
 
-  private boolean isRecentSearchOrSuggestionContainer(AccessibilityNodeInfo node, String pkg) {
+  static boolean isSearchSuggestionLabelText(String rawLower) {
+    if (rawLower == null || rawLower.isEmpty() || rawLower.length() > 160) {
+      return false;
+    }
+    return rawLower.contains("search suggestion")
+        || rawLower.contains("recent search")
+        || rawLower.contains("search history")
+        || rawLower.startsWith("search for ")
+        || rawLower.startsWith("see results for ")
+        || rawLower.startsWith("بحث عن ");
+  }
+
+  private static boolean isWebSearchSuggestionRole(AccessibilityNodeInfo node) {
+    if (node == null) {
+      return false;
+    }
+    Bundle extras = node.getExtras();
+    if (extras == null) {
+      return false;
+    }
+    CharSequence roleCs = extras.getCharSequence("AccessibilityNodeInfo.chromeRole");
+    if (roleCs == null) {
+      return false;
+    }
+    String role = roleCs.toString().toLowerCase(Locale.ROOT);
+    return "listbox".equals(role) || "option".equals(role) || "search".equals(role);
+  }
+
+  private boolean isRecentSearchOrSuggestionContainer(
+      AccessibilityNodeInfo node, String pkg, boolean isSearchEntry) {
     if (node == null) {
       return false;
     }
@@ -5396,6 +5562,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return true;
     }
     if (isBrowserOmniboxSuggestionNode(node)) {
+      return true;
+    }
+    if (isSearchEntry && isWebSearchSuggestionRole(node)) {
       return true;
     }
     // Check autocomplete / search suggestion / recent search containers across all apps
@@ -5421,24 +5590,29 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     CharSequence desc = node.getContentDescription();
     if (desc != null) {
-      String d = desc.toString().toLowerCase(Locale.ROOT);
+      String d = desc.toString().trim().toLowerCase(Locale.ROOT);
       if (d.contains("search suggestion")
           || d.contains("recent search")
           || d.contains("search for ")
+          || d.contains("see results for ")
           || d.contains("بحث عن")
           || d.contains("search history")) {
         return true;
       }
     }
+    CharSequence text = node.getText();
+    if (text != null && isSearchSuggestionLabelText(text.toString().trim().toLowerCase(Locale.ROOT))) {
+      return true;
+    }
     return false;
   }
 
   private boolean hasDeleteOrClearActionDescendant(AccessibilityNodeInfo node, int depth) {
-    if (node == null || depth > 2) {
+    if (node == null || depth > 4) {
       return false;
     }
     int count = node.getChildCount();
-    for (int i = 0; i < count && i < 8; i++) {
+    for (int i = 0; i < count && i < 12; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
         boolean del =
@@ -5454,7 +5628,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return false;
   }
 
-  private boolean isInsideSearchSuggestionOrHistoryRow(AccessibilityNodeInfo node, String pkg) {
+  private boolean isInsideSearchSuggestionOrHistoryRow(
+      AccessibilityNodeInfo node, String pkg, boolean isSearchEntry) {
     if (node == null) {
       return false;
     }
@@ -5465,7 +5640,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return true;
     }
     AccessibilityNodeInfo parent = node.getParent();
-    for (int i = 0; i < 3 && parent != null; i++) {
+    for (int i = 0; i < 5 && parent != null; i++) {
       if (hasSocialPostActionChildren(parent)) {
         parent.recycle();
         return false;
@@ -5474,7 +5649,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         parent.recycle();
         return true;
       }
-      if (isRecentSearchOrSuggestionContainer(parent, pkg)) {
+      if (isRecentSearchOrSuggestionContainer(parent, pkg, isSearchEntry)) {
         parent.recycle();
         return true;
       }
@@ -5482,7 +5657,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       parent.recycle();
       parent = next;
     }
-    return isRecentSearchOrSuggestionContainer(node, pkg);
+    return isRecentSearchOrSuggestionContainer(node, pkg, isSearchEntry);
   }
 
   private static boolean matchesSocialOrResultKeywords(CharSequence cs) {
@@ -5621,14 +5796,14 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   }
 
   private boolean hasFocusedEditableInBar(AccessibilityNodeInfo node, int depth) {
-    if (node == null || depth > 5) {
+    if (node == null || depth > 7) {
       return false;
     }
     if (node.isEditable() && (node.isFocused() || node.isAccessibilityFocused())) {
       return true;
     }
     int count = node.getChildCount();
-    for (int i = 0; i < count && i < 8; i++) {
+    for (int i = 0; i < count && i < 16; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
         boolean found = hasFocusedEditableInBar(child, depth + 1);
@@ -5639,6 +5814,64 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     return false;
+  }
+
+  private boolean hasAncestorWithSocialPostActions(AccessibilityNodeInfo node, int maxHops) {
+    if (node == null) {
+      return false;
+    }
+    AccessibilityNodeInfo parent = node.getParent();
+    for (int i = 0; i < maxHops && parent != null; i++) {
+      if (hasSocialPostActionChildren(parent)) {
+        parent.recycle();
+        return true;
+      }
+      AccessibilityNodeInfo next = parent.getParent();
+      parent.recycle();
+      parent = next;
+    }
+    return false;
+  }
+
+  private boolean isCompactSearchEntrySuggestionNode(AccessibilityNodeInfo node) {
+    if (node == null || node.isScrollable() || hasSocialPostActionChildren(node)) {
+      return false;
+    }
+    Rect bounds = new Rect();
+    node.getBoundsInScreen(bounds);
+    if (bounds.height() <= 0 || bounds.height() > 450) {
+      return false;
+    }
+    return !hasAncestorWithSocialPostActions(node, 3);
+  }
+
+  private boolean isDedicatedSearchEntrySuggestion(
+      AccessibilityNodeInfo node, SearchScanContext searchCtx, boolean currentInWebView) {
+    return searchCtx.isSearchEntry
+        && !searchCtx.isSearchResults
+        && searchCtx.isDedicatedSearchEntryUrl
+        && currentInWebView
+        && isCompactSearchEntrySuggestionNode(node);
+  }
+
+  private boolean shouldExemptMatchedNode(
+      AccessibilityNodeInfo node,
+      String windowPkg,
+      SearchScanContext searchCtx,
+      boolean currentInWebView) {
+    if (node.isEditable() && (node.isFocused() || node.isAccessibilityFocused())) {
+      return true;
+    }
+    if (searchCtx.isSearchResults) {
+      return false;
+    }
+    if (node.isEditable() && searchCtx.isSearchEntry) {
+      return true;
+    }
+    if (isInsideSearchSuggestionOrHistoryRow(node, windowPkg, searchCtx.isSearchEntry)) {
+      return true;
+    }
+    return isDedicatedSearchEntrySuggestion(node, searchCtx, currentInWebView);
   }
 
   private static boolean isWebBlockBoundaryNode(AccessibilityNodeInfo node) {
@@ -5705,7 +5938,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       CompiledKeywordIndex index,
       boolean clearEditableOnMatch,
       int depth) {
-    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, mCurrentPackage, false);
+    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, mCurrentPackage, SearchScanContext.EMPTY, null);
   }
 
   private String findCompiledMatchInTree(
@@ -5714,7 +5947,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean clearEditableOnMatch,
       int depth,
       String pkg) {
-    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, pkg, false);
+    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, pkg, SearchScanContext.EMPTY, null);
   }
 
   private String findCompiledMatchInTree(
@@ -5723,31 +5956,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       boolean clearEditableOnMatch,
       int depth,
       String pkg,
-      boolean isSearchResults) {
-    return findCompiledMatchInTree(node, index, clearEditableOnMatch, depth, pkg, isSearchResults, false);
-  }
-
-  private String findCompiledMatchInTree(
-      AccessibilityNodeInfo node,
-      CompiledKeywordIndex index,
-      boolean clearEditableOnMatch,
-      int depth,
-      String pkg,
-      boolean isSearchResults,
-      boolean isSearchEntry) {
-    return findCompiledMatchInTree(
-        node, index, clearEditableOnMatch, depth, pkg, isSearchResults, isSearchEntry, null);
-  }
-
-  private String findCompiledMatchInTree(
-      AccessibilityNodeInfo node,
-      CompiledKeywordIndex index,
-      boolean clearEditableOnMatch,
-      int depth,
-      String pkg,
-      boolean isSearchResults,
-      boolean isSearchEntry,
+      SearchScanContext searchCtx,
       Set<String> suppressedMatches) {
+    SearchScanContext effectiveCtx = searchCtx != null ? searchCtx : SearchScanContext.EMPTY;
     int[] budget = new int[] {3000};
     StringBuilder inlineFlowSb = new StringBuilder(512);
     String directHit =
@@ -5760,13 +5971,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             budget,
             inlineFlowSb,
             pkg,
-            isSearchResults,
-            isSearchEntry,
+            effectiveCtx,
             suppressedMatches);
     if (directHit != null) {
       return directHit;
     }
-    if (!isSearchEntry && inlineFlowSb.length() >= 4) {
+    if (!effectiveCtx.isSearchEntry && inlineFlowSb.length() >= 4) {
       String flowHit = index.match(inlineFlowSb.toString(), suppressedMatches);
       if (flowHit != null) {
         if (clearEditableOnMatch) {
@@ -5787,30 +5997,41 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       int[] budget,
       StringBuilder inlineFlowSb,
       String windowPkg,
-      boolean isSearchResults,
-      boolean isSearchEntry,
+      SearchScanContext searchCtx,
       Set<String> suppressedMatches) {
     if (node == null || depth > 64 || budget[0] <= 0) {
       return null;
     }
     budget[0]--;
 
-    // Skip passive screen-ejection on browser autocomplete/history suggestion dropdowns
-    // (if the user actually taps a blocked suggestion, handleBlockedClick blocks it).
-    // Never skips content on a search results page!
-    if (!isSearchResults && isRecentSearchOrSuggestionContainer(node, windowPkg)) {
+    // Actively focused editable inputs (search bars, URL bars, page inputs) and their internal
+    // children are always exempt while typing, even if a search results page is open behind them.
+    if (node.isEditable() && (node.isFocused() || node.isAccessibilityFocused())) {
       return null;
     }
-    // If the user is actively typing/editing inside a browser URL bar container, skip scanning
-    // the bar subtree to prevent Edge/Chrome inline-autocomplete phantom overlays.
-    if (isBrowserPackage(windowPkg) && !isSearchResults) {
+
+    // Skip passive screen-ejection on browser autocomplete/history suggestion dropdowns
+    // (if the user actually taps a blocked suggestion, handleBlockedClick blocks it).
+    // Never skips non-omnibox content on a search results page!
+    if (!searchCtx.isSearchResults
+        && isRecentSearchOrSuggestionContainer(node, windowPkg, searchCtx.isSearchEntry)) {
+      return null;
+    }
+    if (isBrowserPackage(windowPkg)) {
+      if (searchCtx.isBrowserUrlBarFocused && isBrowserOmniboxSuggestionNode(node)) {
+        return null;
+      }
+      // If the user is actively typing/editing inside a browser URL bar container, skip scanning
+      // the bar subtree to prevent Edge/Chrome inline-autocomplete phantom overlays.
       String nodeViewId = node.getViewIdResourceName();
       if (nodeViewId != null) {
         String lowerId = nodeViewId.toLowerCase(Locale.ROOT);
         if (lowerId.contains(":id/")
             && (lowerId.contains("location_bar")
                 || lowerId.contains("url_bar")
-                || lowerId.contains("omnibox"))
+                || lowerId.contains("omnibox")
+                || lowerId.contains("address_bar")
+                || lowerId.contains("search_box"))
             && hasFocusedEditableInBar(node, 0)) {
           return null;
         }
@@ -5860,23 +6081,21 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   + ", bounds="
                   + matchBounds
                   + ", isSearchResults="
-                  + isSearchResults
+                  + searchCtx.isSearchResults
                   + ", isSearchEntry="
-                  + isSearchEntry
+                  + searchCtx.isSearchEntry
                   + ", isFocused="
                   + node.isFocused()
                   + ", isEditable="
                   + node.isEditable());
-          // Strategy B: While actively focused in an editable search box or browsing a suggestion
-          // row before submission, do not auto-clear input text. Non-editable page cards always block.
-          if (!isSearchResults
-              && ((node.isEditable() && (isSearchEntry || node.isFocused()))
-                  || isInsideSearchSuggestionOrHistoryRow(node, windowPkg))) {
+          if (shouldExemptMatchedNode(node, windowPkg, searchCtx, currentInWebView)) {
             return null;
           }
           return matched;
         }
-        if (!node.isEditable() && inlineFlowSb.length() < 8000) {
+        if (!node.isEditable()
+            && !isDedicatedSearchEntrySuggestion(node, searchCtx, currentInWebView)
+            && inlineFlowSb.length() < 8000) {
           inlineFlowSb.append(textStr).append(' ');
         }
       }
@@ -5898,17 +6117,20 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   + ", bounds="
                   + matchBounds
                   + ", isSearchResults="
-                  + isSearchResults
+                  + searchCtx.isSearchResults
                   + ", isSearchEntry="
-                  + isSearchEntry
+                  + searchCtx.isSearchEntry
                   + ", isFocused="
                   + node.isFocused());
-          if (!isSearchResults && isInsideSearchSuggestionOrHistoryRow(node, windowPkg)) {
+          if (shouldExemptMatchedNode(node, windowPkg, searchCtx, currentInWebView)) {
             return null;
           }
           return matched;
         }
-        if (TextUtils.isEmpty(text) && !node.isEditable() && inlineFlowSb.length() < 8000) {
+        if (TextUtils.isEmpty(text)
+            && !node.isEditable()
+            && !isDedicatedSearchEntrySuggestion(node, searchCtx, currentInWebView)
+            && inlineFlowSb.length() < 8000) {
           inlineFlowSb.append(descStr).append(' ');
         }
       }
@@ -5917,9 +6139,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         String hintStr = hint.toString();
         String matched = index.match(hintStr, suppressedMatches);
         if (matched != null) {
-          if (!isSearchResults
-              && ((node.isEditable() && (isSearchEntry || node.isFocused()))
-                  || isInsideSearchSuggestionOrHistoryRow(node, windowPkg))) {
+          if (shouldExemptMatchedNode(node, windowPkg, searchCtx, currentInWebView)) {
             return null;
           }
           return matched;
@@ -5931,14 +6151,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           CharSequence targetUrl = extras.getCharSequence("AccessibilityNodeInfo.targetUrl");
           if (!TextUtils.isEmpty(targetUrl)) {
             String matched = index.match(targetUrl.toString(), suppressedMatches);
-            if (matched != null) {
+            if (matched != null
+                && !shouldExemptMatchedNode(node, windowPkg, searchCtx, currentInWebView)) {
               return matched;
             }
           }
           CharSequence pageUrl = extras.getCharSequence("url");
           if (!TextUtils.isEmpty(pageUrl)) {
             String matched = index.match(pageUrl.toString(), suppressedMatches);
-            if (matched != null) {
+            if (matched != null
+                && !shouldExemptMatchedNode(node, windowPkg, searchCtx, currentInWebView)) {
               return matched;
             }
           }
@@ -5963,8 +6185,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 budget,
                 inlineFlowSb,
                 windowPkg,
-                isSearchResults,
-                isSearchEntry,
+                searchCtx,
                 suppressedMatches);
         child.recycle();
         if (found != null) {
@@ -6148,14 +6369,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (isBrowserPackage(pkg)) {
       return true;
     }
-    // Exclude system UI, keyboards, dialers, SMS, and setup
+    // Exclude system UI, registered keyboards/launchers, dialers, SMS, and setup
     if ("com.android.systemui".equals(pkg)
         || "android".equals(pkg)
         || "com.android.settings".equals(pkg)
         || pkg.endsWith(".settings")
-        || pkg.contains("inputmethod")
-        || pkg.contains("keyboard")
-        || pkg.contains("launcher")
+        || isRegisteredImeOrLauncherPackage(pkg)
         || pkg.contains("dialer")
         || pkg.contains("captiveportallogin")
         || "com.google.android.gms".equals(pkg)
@@ -6164,6 +6383,47 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return true;
     }
     return false;
+  }
+
+  private boolean isRegisteredImeOrLauncherPackage(String pkg) {
+    if (TextUtils.isEmpty(pkg) || isBrowserPackage(pkg)) {
+      return false;
+    }
+    long now = System.currentTimeMillis();
+    if (now - mCachedImeAndLauncherAtMs > 60_000L) {
+      Set<String> resolved = new HashSet<>();
+      try {
+        InputMethodManager imm =
+            (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+          for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
+            if (info != null && !TextUtils.isEmpty(info.getPackageName())) {
+              resolved.add(info.getPackageName());
+            }
+          }
+        }
+      } catch (Exception ignored) {
+      }
+      try {
+        PackageManager pm = getPackageManager();
+        if (pm != null) {
+          Intent homeIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+          for (ResolveInfo ri : pm.queryIntentActivities(homeIntent, 0)) {
+            if (ri != null && ri.activityInfo != null && !TextUtils.isEmpty(ri.activityInfo.packageName)) {
+              resolved.add(ri.activityInfo.packageName);
+            }
+          }
+        }
+      } catch (Exception ignored) {
+      }
+      String currentHome = SelfControlManager.getCurrentHomeLauncherPackage(this);
+      if (!TextUtils.isEmpty(currentHome)) {
+        resolved.add(currentHome);
+      }
+      mCachedImeAndLauncherPackages = resolved;
+      mCachedImeAndLauncherAtMs = now;
+    }
+    return mCachedImeAndLauncherPackages.contains(pkg);
   }
 
   private AccessibilityNodeInfo findEmbeddedWebViewNode(AccessibilityNodeInfo node, int depth) {
@@ -6198,9 +6458,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (TextUtils.isEmpty(pkg)
         || getPackageName().equals(pkg)
         || "com.android.systemui".equals(pkg)
-        || pkg.contains("inputmethod")
-        || pkg.contains("keyboard")
-        || pkg.contains("launcher")
+        || isRegisteredImeOrLauncherPackage(pkg)
         || isSettingsPackage(pkg)
         || isTelegramPackage(pkg)) {
       return true;
@@ -6295,29 +6553,28 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (node.isEditable()) {
       return true;
     }
+    Bundle extras = node.getExtras();
+    if (extras != null) {
+      CharSequence roleCs = extras.getCharSequence("AccessibilityNodeInfo.chromeRole");
+      if (roleCs != null && "searchbox".equals(roleCs.toString().toLowerCase(Locale.ROOT))) {
+        return true;
+      }
+    }
     String viewId = node.getViewIdResourceName();
     if (viewId != null) {
       String lower = viewId.toLowerCase(Locale.ROOT);
       if (lower.contains("url_bar")
           || lower.contains("location_bar")
+          || lower.contains("omnibox")
+          || lower.contains("address_bar")
+          || lower.contains("search_bar")
           || lower.contains("search_box")
           || lower.contains("search_src_text")
           || lower.contains("search_edit_frame")) {
         return true;
       }
     }
-    int count = node.getChildCount();
-    for (int i = 0; i < count && i < 6; i++) {
-      AccessibilityNodeInfo child = node.getChild(i);
-      if (child != null) {
-        boolean ed = child.isEditable();
-        child.recycle();
-        if (ed) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return hasEditableChild(node, 0);
   }
 
   private void clearIfBlockedEditable(AccessibilityNodeInfo node) {

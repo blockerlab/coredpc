@@ -70,6 +70,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -88,6 +89,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -260,6 +263,9 @@ public class SelfControlManager {
   private static final String KEY_GUARDIAN_APP_OPTIONS_JSON = "guardian_app_options_json";
   private static final String KEY_BASELINE_FLOOR_MINUTES = "baseline_floor_minutes";
   private static final String KEY_BASELINE_POLICIES = "baseline_policies";
+  private static final String KEY_TRANSFER_OWNERSHIP_UNLOCKED_UNTIL =
+      "transfer_ownership_unlocked_until";
+  public static final long TRANSFER_OWNERSHIP_WINDOW_MILLIS = TimeUnit.MINUTES.toMillis(30);
   private static final String KEY_EFRP_ACCOUNT_LABELS = "efrp_account_labels_json";
   private static final String KEY_EFRP_RECOVERY_KIT_EXPORTED = "efrp_recovery_kit_exported";
 
@@ -407,6 +413,9 @@ public class SelfControlManager {
       "set_a11y_factory_reset_guard";
   public static final String ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION =
       "set_protected_guard_box_action";
+  public static final String ACTION_TYPE_TRANSFER_OWNERSHIP = "transfer_ownership";
+  public static final String ACTION_TYPE_SET_LOCK_DEFAULT_APPS = "set_lock_default_apps";
+  public static final String ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG = "set_github_update_config";
 
   public static final int AUTHORITY_NONE = 0;
   public static final int AUTHORITY_ADMIN_ONLY = 1;
@@ -590,11 +599,43 @@ public class SelfControlManager {
   }
 
   /**
-   * Returns true when a Self-Control cooldown delay (> 0 minutes) is active, meaning raw enterprise
-   * bypass actions on the main TestDPC screens should be blocked and routed through Self Control.
+   * Returns true when a Self-Control cooldown delay (> 0 minutes) or an active Baseline Safety
+   * Vault is protecting policies, meaning raw enterprise bypass actions on the main TestDPC
+   * screens should be blocked and routed through Self Control.
    */
   public static boolean isSelfControlGuardActive(Context context) {
-    return getDelayMinutes(context) > 0;
+    return isSelfControlGuardActive(
+        getDelayMinutes(context),
+        getBaselineFloorMinutes(context),
+        getBaselinePolicies(context),
+        hasAnyActiveSelfControlPolicies(context));
+  }
+
+  /** Pure logic helper for {@link #isSelfControlGuardActive(Context)}. */
+  public static boolean isSelfControlGuardActive(
+      int generalDelayMinutes,
+      int baselineFloorMinutes,
+      Set<String> baselinePolicies,
+      boolean hasActivePolicies) {
+    if (generalDelayMinutes > 0) {
+      return true;
+    }
+    return hasActivePolicies
+        && baselineFloorMinutes > 0
+        && baselinePolicies != null
+        && !baselinePolicies.isEmpty();
+  }
+
+  /**
+   * Computes the resulting Guardian per-app bitmask after preventing removal of any currently
+   * active protections while a cooldown delay is active.
+   */
+  public static int computeGuardedGuardianMask(
+      int originalMask, int requestedMask, int effectiveDelayMinutes) {
+    if (effectiveDelayMinutes > 0 && (originalMask & ~requestedMask) != 0) {
+      return requestedMask | originalMask;
+    }
+    return requestedMask;
   }
 
   /**
@@ -895,11 +936,25 @@ public class SelfControlManager {
 
       case ACTION_TYPE_SET_BASELINE_FLOOR:
       case ACTION_TYPE_SET_BASELINE_POLICIES:
+      case ACTION_TYPE_EMERGENCY_RESET:
+      case ACTION_TYPE_REMOVE_DEVICE_OWNER:
+      case ACTION_TYPE_RESTORE_BACKUP:
+      case ACTION_TYPE_TRANSFER_OWNERSHIP:
         return "baseline_vault_self";
+
+      case ACTION_TYPE_SET_LOCK_DEFAULT_APPS:
+        return BASELINE_POLICY_LOCK_ACCESSIBILITY;
 
       default:
         return null;
     }
+  }
+
+  private static boolean isGlobalVaultBypassAction(String actionType) {
+    return ACTION_TYPE_EMERGENCY_RESET.equals(actionType)
+        || ACTION_TYPE_REMOVE_DEVICE_OWNER.equals(actionType)
+        || ACTION_TYPE_RESTORE_BACKUP.equals(actionType)
+        || ACTION_TYPE_TRANSFER_OWNERSHIP.equals(actionType);
   }
 
   public static boolean isActionInBaselineVault(Context context, String actionType, String targetKey) {
@@ -915,11 +970,42 @@ public class SelfControlManager {
 
   public static int getEffectiveDelayMinutesForAction(Context context, String actionType, String targetKey) {
     int generalDelay = getDelayMinutes(context);
-    if (isActionInBaselineVault(context, actionType, targetKey)) {
-      int baselineFloor = getBaselineFloorMinutes(context);
-      return Math.max(generalDelay, baselineFloor);
+    int baselineFloor = getBaselineFloorMinutes(context);
+    Set<String> baselinePolicies = getBaselinePolicies(context);
+    boolean hasActivePolicies =
+        isGlobalVaultBypassAction(actionType) && hasAnyActiveSelfControlPolicies(context);
+    return getEffectiveDelayMinutesForAction(
+        generalDelay, baselineFloor, baselinePolicies, hasActivePolicies, actionType, targetKey);
+  }
+
+  /**
+   * Pure calculation for effective cooldown delay. Global reset/unenroll/restore/transfer actions
+   * enforce the Baseline Vault floor whenever self-control policies are active and covered by the
+   * vault, while still allowing instant onboarding restore or unenrollment on unconfigured devices.
+   */
+  public static int getEffectiveDelayMinutesForAction(
+      int generalDelayMinutes,
+      int baselineFloorMinutes,
+      Set<String> baselinePolicies,
+      boolean hasActivePolicies,
+      String actionType,
+      String targetKey) {
+    int safeGeneral = Math.max(0, generalDelayMinutes);
+    int safeFloor = Math.max(0, baselineFloorMinutes);
+    if (isGlobalVaultBypassAction(actionType)) {
+      if (hasActivePolicies && baselinePolicies != null && !baselinePolicies.isEmpty()) {
+        return Math.max(safeGeneral, safeFloor);
+      }
+      return safeGeneral;
     }
-    return generalDelay;
+    String policyKey = getBaselinePolicyKeyForAction(actionType, targetKey);
+    boolean inVault =
+        "baseline_vault_self".equals(policyKey)
+            || (policyKey != null && baselinePolicies != null && baselinePolicies.contains(policyKey));
+    if (inVault) {
+      return Math.max(safeGeneral, safeFloor);
+    }
+    return safeGeneral;
   }
 
   public static long getEffectiveDelayMillisForAction(Context context, String actionType, String targetKey) {
@@ -4104,6 +4190,7 @@ public class SelfControlManager {
             || isTelegramAdultShieldEnabled(context)
             || isAccessibilitySafeModeGuardEnabled(context)
             || isAccessibilityFactoryResetGuardEnabled(context)
+            || isLockAccessibilityInSettingsEnabled(context)
             || !getCustomElementRules(context).isEmpty()
             || !getBlockedSettingsSections(context).isEmpty()
             || !getProtectedCompanionApps(context).isEmpty();
@@ -7752,14 +7839,52 @@ public class SelfControlManager {
     getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, endMillis).apply();
   }
 
+  public static void setKioskEndMillisDirect(Context context, long endMillis) {
+    getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, Math.max(0L, endMillis)).apply();
+  }
+
+  /**
+   * Computes the earliest allowed end timestamp for ending a Kiosk session early given the
+   * configured cooldown delay, ensuring Kiosk cannot end faster than {@code delayMinutes} (or its
+   * natural end time if sooner).
+   */
+  public static long computeKioskEarlyStopEndMillis(
+      long nowMillis, long currentEndMillis, int delayMinutes) {
+    if (delayMinutes <= 0) {
+      return 0L;
+    }
+    long cooldownEnd = nowMillis + TimeUnit.MINUTES.toMillis(delayMinutes);
+    return Math.min(currentEndMillis, cooldownEnd);
+  }
+
+  public static boolean isTransferOwnershipWindowActive(Context context) {
+    return System.currentTimeMillis()
+        < getPrefs(context).getLong(KEY_TRANSFER_OWNERSHIP_UNLOCKED_UNTIL, 0L);
+  }
+
+  public static void grantTransferOwnershipWindowDirect(Context context, long durationMillis) {
+    long until = System.currentTimeMillis() + Math.max(0L, durationMillis);
+    getPrefs(context).edit().putLong(KEY_TRANSFER_OWNERSHIP_UNLOCKED_UNTIL, until).apply();
+  }
+
+  public static void clearTransferOwnershipWindow(Context context) {
+    getPrefs(context).edit().putLong(KEY_TRANSFER_OWNERSHIP_UNLOCKED_UNTIL, 0L).apply();
+  }
+
   // --- Break-Glass Emergency Recovery & Accountability Partner Passcode ---
+
+  private static final String PBKDF2_SHA256_PREFIX = "pbkdf2_sha256$";
+  private static final String PBKDF2_SHA1_PREFIX = "pbkdf2_sha1$";
+  private static final String ITER_SHA256_PREFIX = "iter_sha256$";
+  private static final int PASSCODE_PBKDF2_ITERATIONS = 65536;
+  private static final int PASSCODE_SALT_BYTES = 16;
 
   public static boolean hasPartnerPasscode(Context context) {
     return !TextUtils.isEmpty(getPrefs(context).getString(KEY_PARTNER_PASSCODE_HASH, ""));
   }
 
   public static void setPartnerPasscode(Context context, String rawPasscode) {
-    String hash = TextUtils.isEmpty(rawPasscode) ? "" : sha256(rawPasscode.trim());
+    String hash = TextUtils.isEmpty(rawPasscode) ? "" : hashPartnerPasscode(rawPasscode.trim());
     getPrefs(context).edit().putString(KEY_PARTNER_PASSCODE_HASH, hash).apply();
     removePendingChange(context, ACTION_TYPE_CLEAR_PASSCODE);
   }
@@ -7769,22 +7894,130 @@ public class SelfControlManager {
     if (TextUtils.isEmpty(storedHash) || TextUtils.isEmpty(inputPasscode)) {
       return false;
     }
-    return storedHash.equals(sha256(inputPasscode.trim()));
+    return verifyPartnerPasscodeHash(inputPasscode.trim(), storedHash);
   }
 
-  private static String sha256(String input) {
+  static String hashPartnerPasscode(String input) {
+    byte[] salt = new byte[PASSCODE_SALT_BYTES];
+    new SecureRandom().nextBytes(salt);
+    String saltHex = toHex(salt);
+    byte[] derived = derivePbkdf2("PBKDF2WithHmacSHA256", input, salt, PASSCODE_PBKDF2_ITERATIONS);
+    if (derived != null) {
+      return PBKDF2_SHA256_PREFIX + PASSCODE_PBKDF2_ITERATIONS + "$" + saltHex + "$" + toHex(derived);
+    }
+    derived = derivePbkdf2("PBKDF2WithHmacSHA1", input, salt, PASSCODE_PBKDF2_ITERATIONS);
+    if (derived != null) {
+      return PBKDF2_SHA1_PREFIX + PASSCODE_PBKDF2_ITERATIONS + "$" + saltHex + "$" + toHex(derived);
+    }
+    byte[] iterHash = deriveIteratedSha256(input, salt, 10000);
+    if (iterHash != null) {
+      return ITER_SHA256_PREFIX + 10000 + "$" + saltHex + "$" + toHex(iterHash);
+    }
+    throw new IllegalStateException("No secure hash algorithm available for partner passcode");
+  }
+
+  static boolean verifyPartnerPasscodeHash(String input, String storedHash) {
+    if (input == null || input.isEmpty() || storedHash == null || storedHash.isEmpty()) {
+      return false;
+    }
+    if (storedHash.startsWith(PBKDF2_SHA256_PREFIX)
+        || storedHash.startsWith(PBKDF2_SHA1_PREFIX)
+        || storedHash.startsWith(ITER_SHA256_PREFIX)) {
+      String[] parts = storedHash.split("\\$");
+      if (parts.length != 4) {
+        return false;
+      }
+      int iterations;
+      try {
+        iterations = Integer.parseInt(parts[1]);
+      } catch (NumberFormatException e) {
+        return false;
+      }
+      if (iterations <= 0) {
+        return false;
+      }
+      byte[] salt = fromHex(parts[2]);
+      byte[] expected = fromHex(parts[3]);
+      if (salt == null || expected == null) {
+        return false;
+      }
+      byte[] actual;
+      if (storedHash.startsWith(PBKDF2_SHA256_PREFIX)) {
+        actual = derivePbkdf2("PBKDF2WithHmacSHA256", input, salt, iterations);
+      } else if (storedHash.startsWith(PBKDF2_SHA1_PREFIX)) {
+        actual = derivePbkdf2("PBKDF2WithHmacSHA1", input, salt, iterations);
+      } else {
+        actual = deriveIteratedSha256(input, salt, iterations);
+      }
+      return actual != null && MessageDigest.isEqual(actual, expected);
+    }
+    // Backward-compatible verification for legacy SHA-256 stored hashes
+    String legacy = legacySha256(input);
+    return legacy != null
+        && MessageDigest.isEqual(
+            legacy.getBytes(StandardCharsets.UTF_8), storedHash.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static byte[] derivePbkdf2(String algorithm, String input, byte[] salt, int iterations) {
+    try {
+      SecretKeyFactory skf = SecretKeyFactory.getInstance(algorithm);
+      PBEKeySpec spec = new PBEKeySpec(input.toCharArray(), salt, iterations, 256);
+      return skf.generateSecret(spec).getEncoded();
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  private static byte[] deriveIteratedSha256(String input, byte[] salt, int iterations) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update(salt);
+      byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
+      for (int i = 1; i < iterations; i++) {
+        digest.reset();
+        digest.update(salt);
+        hash = digest.digest(hash);
+      }
+      return hash;
+    } catch (NoSuchAlgorithmException e) {
+      return null;
+    }
+  }
+
+  static String legacySha256(String input) {
     try {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
       byte[] bytes =
           digest.digest(("testdpc_selfcontrol_salt:" + input).getBytes(StandardCharsets.UTF_8));
-      StringBuilder sb = new StringBuilder();
-      for (byte b : bytes) {
-        sb.append(String.format("%02x", b));
-      }
-      return sb.toString();
+      return toHex(bytes);
     } catch (NoSuchAlgorithmException e) {
-      return String.valueOf(input.hashCode());
+      return null;
     }
+  }
+
+  private static String toHex(byte[] bytes) {
+    StringBuilder sb = new StringBuilder(bytes.length * 2);
+    for (byte b : bytes) {
+      sb.append(String.format(Locale.ROOT, "%02x", b));
+    }
+    return sb.toString();
+  }
+
+  private static byte[] fromHex(String hex) {
+    if (hex == null || (hex.length() % 2) != 0) {
+      return null;
+    }
+    int len = hex.length() / 2;
+    byte[] out = new byte[len];
+    for (int i = 0; i < len; i++) {
+      int hi = Character.digit(hex.charAt(i * 2), 16);
+      int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+      if (hi < 0 || lo < 0) {
+        return null;
+      }
+      out[i] = (byte) ((hi << 4) + lo);
+    }
+    return out;
   }
 
   public static int getAuthorityMode(Context context) {
@@ -9147,6 +9380,27 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD:
         setAccessibilityFactoryResetGuardDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
+        break;
+
+      case ACTION_TYPE_TRANSFER_OWNERSHIP:
+        grantTransferOwnershipWindowDirect(context, TRANSFER_OWNERSHIP_WINDOW_MILLIS);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_LOCK_DEFAULT_APPS:
+        setLockDefaultAppsSettingsDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG:
+        if ("auto_check".equals(change.targetKey)) {
+          GitHubUpdateManager.setAutoCheckEnabledDirect(
+              context, Boolean.parseBoolean(change.targetValue));
+          success = true;
+        } else if ("repo_slug".equals(change.targetKey)) {
+          GitHubUpdateManager.setRepoSlugDirect(context, change.targetValue);
+          success = true;
+        }
         break;
     }
 

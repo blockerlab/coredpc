@@ -925,7 +925,9 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       return;
     }
     if (SelfControlManager.isKioskSessionActive(activity)) {
-      long remaining = SelfControlManager.getKioskEndMillis(activity) - System.currentTimeMillis();
+      long now = System.currentTimeMillis();
+      long endMillis = SelfControlManager.getKioskEndMillis(activity);
+      long remaining = endMillis - now;
       if (SelfControlManager.hasPartnerPasscode(activity)) {
         final EditText input = new EditText(activity);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -952,22 +954,57 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             .setNegativeButton(android.R.string.cancel, null)
             .show();
       } else {
-        new AlertDialog.Builder(activity)
-            .setTitle("End Deep-Focus Session")
-            .setMessage("Deep-Focus session is active (" + SelfControlManager.formatDuration(remaining) + " remaining).\n\nAre you sure you want to exit Deep-Focus mode?")
-            .setPositiveButton(
-                "End Session",
-                (dialog, which) -> {
-                  SelfControlManager.clearKioskSession(activity);
-                  try {
-                    activity.stopLockTask();
-                  } catch (Exception ignored) {
-                  }
-                  Toast.makeText(activity, "Deep-Focus session ended", Toast.LENGTH_SHORT).show();
-                  refreshAllUi();
-                })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
+        int delayMin = SelfControlManager.getDelayMinutes(activity);
+        long delayMillis = TimeUnit.MINUTES.toMillis(delayMin);
+        if (delayMin > 0 && remaining > delayMillis) {
+          long newEnd =
+              SelfControlManager.computeKioskEarlyStopEndMillis(now, endMillis, delayMin);
+          String delayFormatted = SelfControlManager.formatDuration(delayMillis);
+          new AlertDialog.Builder(activity)
+              .setTitle("End Deep-Focus Session Early")
+              .setMessage(
+                  "Deep-Focus session is active ("
+                      + SelfControlManager.formatDuration(remaining)
+                      + " remaining).\n\n"
+                      + "Starting your "
+                      + delayFormatted
+                      + " cooldown delay will end the session early after "
+                      + delayFormatted
+                      + " instead of immediately.")
+              .setPositiveButton(
+                  "Start " + delayFormatted + " Cooldown",
+                  (dialog, which) -> {
+                    SelfControlManager.setKioskEndMillisDirect(activity, newEnd);
+                    Toast.makeText(
+                            activity,
+                            "Deep-Focus session will end in " + delayFormatted,
+                            Toast.LENGTH_LONG)
+                        .show();
+                    refreshAllUi();
+                  })
+              .setNegativeButton(android.R.string.cancel, null)
+              .show();
+        } else {
+          new AlertDialog.Builder(activity)
+              .setTitle("End Deep-Focus Session")
+              .setMessage(
+                  "Deep-Focus session is active ("
+                      + SelfControlManager.formatDuration(remaining)
+                      + " remaining).\n\nAre you sure you want to exit Deep-Focus mode?")
+              .setPositiveButton(
+                  "End Session",
+                  (dialog, which) -> {
+                    SelfControlManager.clearKioskSession(activity);
+                    try {
+                      activity.stopLockTask();
+                    } catch (Exception ignored) {
+                    }
+                    Toast.makeText(activity, "Deep-Focus session ended", Toast.LENGTH_SHORT).show();
+                    refreshAllUi();
+                  })
+              .setNegativeButton(android.R.string.cancel, null)
+              .show();
+        }
       }
     } else {
       SelfControlManager.clearKioskSession(activity);

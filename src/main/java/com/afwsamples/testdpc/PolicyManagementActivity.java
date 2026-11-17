@@ -405,11 +405,19 @@ public class PolicyManagementActivity extends DumpableActivity
   }
 
   private void stopLockTaskMode() {
+    if (!shouldAllowStopLockTask(SelfControlManager.isKioskSessionActive(this))) {
+      Log.w(TAG, "stopLockTaskMode(): blocked while SelfControl Kiosk session is active");
+      return;
+    }
     if (!mLockTaskMode) Log.w(TAG, "startLockTaskMode(): mLockTaskMode already false");
     mLockTaskMode = false;
 
     Log.i(TAG, "stopLockTaskMode(): calling Activity.stopLockTask()");
     stopLockTask();
+  }
+
+  public static boolean shouldAllowStopLockTask(boolean isKioskSessionActive) {
+    return !isKioskSessionActive;
   }
 
   private void dumpLockModeStatus(PrintWriter pw) {

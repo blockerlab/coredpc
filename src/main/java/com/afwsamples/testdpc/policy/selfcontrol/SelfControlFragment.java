@@ -1196,9 +1196,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           ytSummary = "Strict (⚠️ Aggressive — Hides comments & blocks many normal videos)";
           break;
         default:
-          ytSummary = "Off (Unrestricted)";
-          if (!TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(context))) {
-            ytSummary += " — Note: Upstream DNS may still restrict";
+          int dnsTier = getDnsFilteringTier(SelfControlManager.getLockedPrivateDnsHost(context));
+          if (dnsTier == 5) {
+            ytSummary = "Off in Browser — ⚠️ Family DNS still enforces Moderate";
+          } else if (dnsTier == 3) {
+            ytSummary = "Off (Unrestricted — Custom DNS rules may still apply)";
+          } else {
+            ytSummary = "Off (Unrestricted)";
           }
           break;
       }
@@ -2199,7 +2203,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private static final String[] DNS_PROVIDER_DROPDOWN_NAMES = {
-    "CleanBrowsing Family (Adult + SafeSearch + YouTube Moderate)",
+    "CleanBrowsing Family (Safest & Best — Adult + SafeSearch + YT Moderate)",
     "CleanBrowsing Adult (Adult Block only — YouTube Normal)",
     "AdGuard Family (Ads + Adult + SafeSearch + YouTube Moderate)",
     "Cloudflare 1.1.1.3 Family (Malware & Adult — YouTube Normal)",
@@ -2319,6 +2323,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     customInputsContainer.addView(dohInput);
 
     providerSection.addView(customInputsContainer);
+
+    TextView providerTip = new TextView(activity);
+    providerTip.setTextSize(12f);
+    providerTip.setTextColor(0xFF37474F);
+    providerTip.setPadding(0, (int) (8 * density), 0, 0);
+    providerTip.setText(
+        "🛡️ CleanBrowsing Family remains the safest & strongest choice overall (blocks adult/proxy sites, enforces OS-wide SafeSearch, and applies Moderate YouTube).\n\n"
+            + "💡 Need Unrestricted YouTube (comments / tutorials)? CleanBrowsing Adult is a good tradeoff: it still blocks adult domains while keeping YouTube normal. Pair it with CoreDPC's Keyword & Content Blocker, Force SafeSearch, and Search Engine Access Control to maintain strong search & browser filtering.");
+    providerSection.addView(providerTip);
+
     root.addView(providerSection);
 
     // Determine initial radio & dropdown selection
@@ -3351,10 +3365,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     int currentMode = SelfControlManager.getYouTubeRestrictedMode(activity);
-    boolean dnsEnforced = !TextUtils.isEmpty(SelfControlManager.getLockedPrivateDnsHost(activity));
+    int dnsTier = getDnsFilteringTier(SelfControlManager.getLockedPrivateDnsHost(activity));
+    boolean familyDnsEnforcesYt = (dnsTier == 5);
+    String offNote = "";
+    if (familyDnsEnforcesYt) {
+      offNote = "; ⚠️ Current Family DNS still forces Moderate";
+    } else if (dnsTier == 3) {
+      offNote = "; Note: Custom DNS rules may still apply";
+    }
     String[] options = {
-      "Off (Standard YouTube — Comments & all videos visible"
-          + (dnsEnforced ? "; Note: Family DNS may still force Restricted Mode)" : ")"),
+      "Off (Standard YouTube — Comments & all videos visible" + offNote + ")",
       "Moderate (Recommended — Hides ALL video comments & filters 18+ mature content)",
       "Strict (⚠️ Very Aggressive — Often Unusable: Hides comments & blocks many normal tutorials, gaming & news videos)"
     };
@@ -3378,11 +3398,25 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     TextView info = new TextView(activity);
     info.setTextSize(13f);
     info.setTextColor(0xFF455A64);
-    info.setText(
-        "ℹ️ What YouTube Restricted Mode Does:\n"
-            + "• Both Moderate and Strict completely hide ALL video comments and live chat across YouTube.\n"
-            + "• Moderate filters 18+ age-restricted and flagged mature videos (may occasionally hide some normal music, news, or gaming videos).\n"
-            + "• Strict is Google's K-12 school filter and is notoriously over-aggressive — it blocks a huge percentage of completely safe coding tutorials, podcasts, tech reviews, and news. Most users should choose Moderate or Off.");
+    StringBuilder infoText = new StringBuilder();
+    if (familyDnsEnforcesYt) {
+      infoText.append(
+          "⚠️ DNS Override Notice: Your active Family DNS (CleanBrowsing Family / AdGuard Family) enforces YouTube Moderate at the network level, so setting this to Off alone won't unlock YouTube.\n\n");
+    }
+    infoText
+        .append("ℹ️ What YouTube Restricted Mode Does:\n")
+        .append(
+            "• Both Moderate and Strict completely hide ALL video comments and live chat across YouTube.\n")
+        .append(
+            "• Moderate filters 18+ age-restricted and flagged mature videos (may occasionally hide some normal music, news, or gaming videos).\n")
+        .append(
+            "• Strict is Google's K-12 school filter and is notoriously over-aggressive — it blocks a huge percentage of completely safe coding tutorials, podcasts, tech reviews, and news. Most users should choose Moderate or Off.\n\n")
+        .append("🛡️ CleanBrowsing Family vs. Unrestricted YouTube Tradeoff:\n")
+        .append(
+            "• CleanBrowsing Family remains the safest & strongest DNS filter overall (blocks adult/proxy sites, enforces OS-wide SafeSearch, and locks YouTube to Moderate).\n")
+        .append(
+            "• If you specifically need unrestricted YouTube, a good tradeoff is switching Unified DNS to CleanBrowsing Adult (adult block only, YouTube normal) and pairing it with CoreDPC's Built-in Keyword & Content Blocker, Force SafeSearch, and Search Engine Access Control.");
+    info.setText(infoText.toString());
     headerBox.addView(info);
 
     final int[] chosenIdx = {selectedIndex};
@@ -3554,15 +3588,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Blocks opening the Default Apps configuration page inside Android Settings.",
             lockSettings,
             (sw, newVal) -> {
-              SelfControlManager.setLockDefaultAppsSettingsDirect(activity, newVal);
-              Toast.makeText(
-                      activity,
-                      newVal
-                          ? "Default Apps locked in Android Settings"
-                          : "Default Apps settings lockout disabled",
-                      Toast.LENGTH_SHORT)
-                  .show();
-              refreshAllUi();
+              boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS, "");
+              if ((newVal && (instant || delayMin == 0)) || delayMin == 0) {
+                SelfControlManager.setLockDefaultAppsSettingsDirect(activity, newVal);
+                Toast.makeText(
+                        activity,
+                        newVal
+                            ? "Default Apps locked in Android Settings"
+                            : "Default Apps settings lockout disabled",
+                        Toast.LENGTH_SHORT)
+                    .show();
+                refreshAllUi();
+              } else {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS,
+                    "",
+                    String.valueOf(newVal),
+                    getString(R.string.self_control_pending_lock_default_apps));
+              }
             }));
 
     AlertDialog dlg =
@@ -4724,7 +4771,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String cleanRaw = sanitized.toString();
     boolean isTightening = newSet.containsAll(oldSet) && newSet.size() >= oldSet.size();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBlockedKeywordsDirect(context, cleanRaw);
@@ -4896,7 +4945,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     boolean isTightening = newSet.containsAll(oldSet) && newSet.size() >= oldSet.size();
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            context, SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBlockedSettingsSectionsDirect(context, newRaw);
@@ -6556,7 +6607,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     boolean tightening = SelfControlManager.isBlockPageDelayTightening(currentSec, targetSec);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS, "");
 
     if ((tightening && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBlockPageBaseDelaySecondsDirect(activity, targetSec);
@@ -7957,7 +8010,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Pick specific UI buttons or switches inside " + label + " or Settings to shield with Orange Trap Box.",
             false,
             () -> {
-              SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
+              mask[0] = applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0]);
               if (perAppDlgRef[0] != null) perAppDlgRef[0].dismiss();
               showCustomElementBlockerHubDialog();
             }));
@@ -7971,17 +8024,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .setPositiveButton(
                 "Save",
                 (d, w) -> {
-                  boolean anyRemoved = (originalMask & ~mask[0]) != 0;
-                  int delayMin = SelfControlManager.getDelayMinutes(activity);
-                  if (anyRemoved && delayMin > 0) {
-                    Toast.makeText(
-                            activity,
-                            "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
-                            Toast.LENGTH_LONG)
-                        .show();
-                    mask[0] |= originalMask;
-                  }
-                  SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, mask[0]);
+                  mask[0] = applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0]);
                   Toast.makeText(
                           activity,
                           "Updated protections for " + label,
@@ -7996,6 +8039,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .create();
     perAppDlgRef[0] = dlg;
     dlg.show();
+  }
+
+  private int applyPerAppGuardianMaskGuarded(
+      Activity activity, String pkg, int originalMask, int requestedMask) {
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, "");
+    int finalMask =
+        SelfControlManager.computeGuardedGuardianMask(originalMask, requestedMask, delayMin);
+    if (finalMask != requestedMask) {
+      Toast.makeText(
+              activity,
+              "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
+              Toast.LENGTH_LONG)
+          .show();
+    }
+    SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, finalMask);
+    return finalMask;
   }
 
   private void showAddRemoveProtectedAppsDialog() {

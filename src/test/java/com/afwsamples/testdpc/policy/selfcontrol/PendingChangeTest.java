@@ -745,9 +745,100 @@ public class PendingChangeTest {
             SelfControlAccessibilityService.isSearchResultsUrlText(
                 "https://www.google.com/search?q=something"))
         .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://m.facebook.com/search/top?q=cats"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://m.facebook.com/search/posts/?q=cats"))
+        .isTrue();
     assertThat(SelfControlAccessibilityService.isSearchResultsUrlText("https://www.bing.com/"))
         .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://m.facebook.com/search"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://m.facebook.com/search/"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultsUrlText(
+                "https://m.facebook.com/search/?wtsid=rdr_123"))
+        .isFalse();
     assertThat(SelfControlAccessibilityService.isSearchResultsUrlText("")).isFalse();
+  }
+
+  @Test
+  public void dedicatedSearchEntryUrl_matchesEmptySearchPagesOnly() {
+    assertThat(
+            SelfControlAccessibilityService.isDedicatedSearchEntryUrl(
+                "https://m.facebook.com/search"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isDedicatedSearchEntryUrl(
+                "https://m.facebook.com/search/"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isDedicatedSearchEntryUrl(
+                "https://m.facebook.com/search/?wtsid=rdr_123"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isDedicatedSearchEntryUrl(
+                "https://m.facebook.com/search/top?q=cats"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isDedicatedSearchEntryUrl(
+                "https://m.facebook.com/"))
+        .isFalse();
+  }
+
+  @Test
+  public void searchResultTabSet_avoidsFacebookHomeAndEdgeFeedFalsePositives() {
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Arrays.asList("Home", "Friends", "Video", "Marketplace", "Groups")))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Collections.singletonList("Reels, tab 2 of 6")))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Arrays.asList("News", "Shopping")))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Arrays.asList("All", "Posts", "People", "Photos", "Videos", "Groups")))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Arrays.asList("All", "Images", "Videos", "News", "Shopping")))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchResultTabSet(
+                Arrays.asList("Shorts", "Videos", "Channels")))
+        .isTrue();
+  }
+
+  @Test
+  public void searchSuggestionLabelText_matchesLiveSearchPromptsWithoutOverblockingProse() {
+    assertThat(
+            SelfControlAccessibilityService.isSearchSuggestionLabelText("search for example"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchSuggestionLabelText(
+                "see results for example"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchSuggestionLabelText(
+                "search suggestion: example"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isSearchSuggestionLabelText(
+                "how to search for jobs in a normal article"))
+        .isFalse();
   }
 
   @Test
@@ -1753,16 +1844,14 @@ public class PendingChangeTest {
   }
 
   @Test
-  public void gitLabRepoNormalization_migratesLegacyAndResolvesEndpoints() {
+  public void gitLabRepoNormalization_resolvesEndpointsAndEnforcesHttps() {
     assertThat(GitHubUpdateManager.DEFAULT_REPO_SLUG).isEqualTo("blockerguy/coredpc");
     assertThat(GitHubUpdateManager.normalizeRepoSlug("")).isEqualTo("blockerguy/coredpc");
-    assertThat(GitHubUpdateManager.normalizeRepoSlug("John889/coredpc"))
-        .isEqualTo("blockerguy/coredpc");
-    assertThat(GitHubUpdateManager.normalizeRepoSlug("https://github.com/John889/coredpc"))
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("blockerguy/coredpc.git"))
         .isEqualTo("blockerguy/coredpc");
 
     GitHubUpdateManager.RepoEndpoint gl =
-        GitHubUpdateManager.resolveRepoEndpoint("https://gitlab.com/blockerguy/coredpc/-/releases");
+        GitHubUpdateManager.resolveRepoEndpoint("http://gitlab.com/blockerguy/coredpc/-/releases");
     assertThat(gl.isGitHub).isFalse();
     assertThat(gl.slug).isEqualTo("blockerguy/coredpc");
     assertThat(gl.apiUrl)
@@ -1774,6 +1863,22 @@ public class PendingChangeTest {
     assertThat(gh.isGitHub).isTrue();
     assertThat(gh.slug).isEqualTo("example-org/custom-dpc");
     assertThat(gh.apiUrl).isEqualTo("https://api.github.com/repos/example-org/custom-dpc/releases/latest");
+  }
+
+  @Test
+  public void gitLabReleaseParser_rejectsInsecureHttpApkUrls() throws Exception {
+    String insecureJson =
+        "[{\"tag_name\":\"v9.0.19\",\"name\":\"Release 9.0.19\","
+            + "\"assets\":{\"links\":[{\"name\":\"TestDPC-Policy-Release.apk\","
+            + "\"direct_asset_url\":\"http://gitlab.com/blockerguy/coredpc/-/releases/v9.0.19/downloads/TestDPC-Policy-Release.apk\"}]}}]";
+    boolean threw = false;
+    try {
+      GitHubUpdateManager.parseReleaseJson(
+          insecureJson, "https://gitlab.com/blockerguy/coredpc", "9.0.18");
+    } catch (java.io.IOException expected) {
+      threw = true;
+    }
+    assertThat(threw).isTrue();
   }
 
   @Test
@@ -1993,6 +2098,107 @@ public class PendingChangeTest {
             SelfControlManager.getBaselinePolicyKeyForAction(
                 SelfControlManager.ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS, ""))
         .isEqualTo(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
+  }
+
+  @Test
+  public void baselineVault_protectsGlobalResetUnenrollRestoreAndTransferWhenPoliciesActive() {
+    Set<String> defaults = SelfControlManager.getDefaultBaselinePolicies();
+
+    // Fresh unconfigured device (no active policies, 0m general delay): allow instant onboarding/unenroll.
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                0,
+                2880,
+                defaults,
+                false,
+                SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
+                ""))
+        .isEqualTo(0);
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                0,
+                2880,
+                defaults,
+                false,
+                SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
+                ""))
+        .isEqualTo(0);
+
+    // Active policies protected by Baseline Vault: global reset/unenroll/restore/transfer must enforce floor.
+    for (String action :
+        Arrays.asList(
+            SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
+            SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER,
+            SelfControlManager.ACTION_TYPE_RESTORE_BACKUP,
+            SelfControlManager.ACTION_TYPE_TRANSFER_OWNERSHIP)) {
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  0, 2880, defaults, true, action, ""))
+          .isEqualTo(2880);
+    }
+
+    // Lock Default Apps maps to baseline accessibility policy.
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                0,
+                1440,
+                defaults,
+                true,
+                SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS,
+                ""))
+        .isEqualTo(1440);
+
+    // Self-control guard is active when baseline floor protects active policies even if general delay is 0.
+    assertThat(SelfControlManager.isSelfControlGuardActive(0, 2880, defaults, true)).isTrue();
+    assertThat(SelfControlManager.isSelfControlGuardActive(0, 2880, defaults, false)).isFalse();
+    assertThat(SelfControlManager.isSelfControlGuardActive(5, 0, Collections.emptySet(), false))
+        .isTrue();
+  }
+
+  @Test
+  public void guardianMaskAndKioskAndPasscodeHardening_preventBypass() {
+    // Guardian mask: prevents unchecking active bits when effective delay > 0, allows adding bits.
+    int orig =
+        SelfControlManager.GUARDIAN_OPT_UNINSTALL | SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
+    int weakened = SelfControlManager.GUARDIAN_OPT_UNINSTALL; // attempted removal of A11Y watchdog
+    assertThat(SelfControlManager.computeGuardedGuardianMask(orig, weakened, 15)).isEqualTo(orig);
+    assertThat(SelfControlManager.computeGuardedGuardianMask(orig, weakened, 0))
+        .isEqualTo(weakened);
+    int tightened = orig | SelfControlManager.GUARDIAN_OPT_APP_INFO;
+    assertThat(SelfControlManager.computeGuardedGuardianMask(orig, tightened, 15))
+        .isEqualTo(tightened);
+
+    // Kiosk stopLockTask intent/dumpsys blocked while active, and cooldown early stop respects delay.
+    assertThat(com.afwsamples.testdpc.PolicyManagementActivity.shouldAllowStopLockTask(true))
+        .isFalse();
+    assertThat(com.afwsamples.testdpc.PolicyManagementActivity.shouldAllowStopLockTask(false))
+        .isTrue();
+    long now = 1_000_000L;
+    long twoHoursLater = now + TimeUnit.MINUTES.toMillis(120);
+    assertThat(SelfControlManager.computeKioskEarlyStopEndMillis(now, twoHoursLater, 15))
+        .isEqualTo(now + TimeUnit.MINUTES.toMillis(15));
+    assertThat(
+            SelfControlManager.computeKioskEarlyStopEndMillis(
+                now, now + TimeUnit.MINUTES.toMillis(5), 15))
+        .isEqualTo(now + TimeUnit.MINUTES.toMillis(5));
+    assertThat(SelfControlManager.computeKioskEarlyStopEndMillis(now, twoHoursLater, 0))
+        .isEqualTo(0L);
+
+    // Partner passcode hashing: salted PBKDF2 produces unique hashes, verifies, and preserves legacy compatibility.
+    String h1 = SelfControlManager.hashPartnerPasscode("secret-987");
+    String h2 = SelfControlManager.hashPartnerPasscode("secret-987");
+    assertThat(h1).isNotEqualTo(h2);
+    assertThat(h1).startsWith("pbkdf2_");
+    assertThat(SelfControlManager.verifyPartnerPasscodeHash("secret-987", h1)).isTrue();
+    assertThat(SelfControlManager.verifyPartnerPasscodeHash("wrong", h1)).isFalse();
+
+    String legacy = SelfControlManager.legacySha256("legacy-code");
+    assertThat(SelfControlManager.verifyPartnerPasscodeHash("legacy-code", legacy)).isTrue();
+    assertThat(SelfControlManager.verifyPartnerPasscodeHash("wrong", legacy)).isFalse();
   }
 
   private static final class InMemorySharedPreferences
