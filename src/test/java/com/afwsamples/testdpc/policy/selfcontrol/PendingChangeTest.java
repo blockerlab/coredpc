@@ -2334,4 +2334,60 @@ public class PendingChangeTest {
     public void unregisterOnSharedPreferenceChangeListener(
         OnSharedPreferenceChangeListener listener) {}
   }
+
+  @Test
+  public void wifiProxyAndIpSettings_doNotBlockNormalWifiScreens() {
+    String raw = "Developer options, Proxy, IP settings";
+    String expanded = SelfControlAccessibilityService.expandBlockedSettingsAliases(raw);
+    assertThat(expanded.toLowerCase()).contains("developer options");
+    assertThat(expanded.toLowerCase()).doesNotContain("proxy");
+    assertThat(expanded.toLowerCase()).doesNotContain("ip settings");
+
+    // Passive Wi-Fi network details screen showing "Proxy: None" and "IP settings: DHCP"
+    String wifiDetailsScreen =
+        "home_wifi connected forget share auto-reconnect mac address type randomized mac "
+            + "view more ip settings dhcp proxy none ip address 192.168.1.10";
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "home_wifi", wifiDetailsScreen))
+        .isNull();
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "wi-fi", "wi-fi on saved networks home_wifi connected"))
+        .isNull();
+
+    // Tapping Wi-Fi row or outer details container should not trigger
+    assertThat(SelfControlAccessibilityService.matchTargetedWifiSubcontrolClick(raw, "Wi-Fi"))
+        .isNull();
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolClick(
+                raw, "Wi-Fi Connected to home_wifi"))
+        .isNull();
+
+    // Actual Proxy / IP settings dialogs and preference rows MUST trigger
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "home_wifi", "proxy none manual proxy auto-config"))
+        .isEqualTo("proxy");
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "home_wifi", "proxy hostname proxy port bypass proxy for"))
+        .isEqualTo("proxy");
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "home_wifi", "ip settings dhcp static"))
+        .isEqualTo("ip settings");
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                raw, "home_wifi", "ip address gateway network prefix length dns 1"))
+        .isEqualTo("ip settings");
+
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolClick(raw, "Proxy, None"))
+        .isEqualTo("proxy");
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolClick(
+                raw, "IP settings, DHCP"))
+        .isEqualTo("ip settings");
+  }
 }

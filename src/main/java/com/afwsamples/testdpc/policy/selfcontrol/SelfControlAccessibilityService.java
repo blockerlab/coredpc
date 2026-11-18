@@ -1243,8 +1243,33 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (raw == null || raw.isEmpty()) {
       return "";
     }
-    StringBuilder sb = new StringBuilder(raw);
-    String lower = raw.toLowerCase(Locale.ROOT);
+    // Keep bare "proxy" and "ip settings" out of the generic visibleScreen index:
+    // Wi-Fi details screens passively display "Proxy: None" and "IP settings: DHCP",
+    // which would otherwise lock users out of Wi-Fi Settings altogether. Those two
+    // controls are matched strictly by matchTargetedWifiSubcontrolScreen/Click().
+    StringBuilder filtered = new StringBuilder();
+    for (String part : raw.split("[,\\n]+")) {
+      String trimmed = part.trim();
+      if (trimmed.isEmpty()) {
+        continue;
+      }
+      String tokenLower = trimmed.toLowerCase(Locale.ROOT);
+      if ("proxy".equals(tokenLower)
+          || "wi-fi proxy".equals(tokenLower)
+          || "wifi proxy".equals(tokenLower)
+          || "ip settings".equals(tokenLower)) {
+        continue;
+      }
+      if (filtered.length() > 0) {
+        filtered.append(',');
+      }
+      filtered.append(trimmed);
+    }
+    if (filtered.length() == 0) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(filtered.toString());
+    String lower = filtered.toString().toLowerCase(Locale.ROOT);
     if (lower.contains("developer options") || lower.contains("developer settings")) {
       sb.append(",developer options,developer settings,usb debugging,wireless debugging,oem unlocking");
     }
@@ -1332,6 +1357,111 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       sb.append(",battery optimization,app battery usage,background usage limits,never auto sleeping apps,deep sleeping apps");
     }
     return sb.toString();
+  }
+
+  private static boolean hasSettingsSectionToken(String rawSections, String... targets) {
+    if (rawSections == null || rawSections.isEmpty() || targets == null) {
+      return false;
+    }
+    for (String part : rawSections.split("[,\\n]+")) {
+      String token = part.trim().toLowerCase(Locale.ROOT);
+      for (String target : targets) {
+        if (target.equals(token)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Matches Wi-Fi Proxy / IP settings only when their actual configuration dialog or edit fields
+   * are active — never when "Proxy: None" or "IP settings: DHCP" is passively displayed on a Wi-Fi
+   * network details screen.
+   */
+  static String matchTargetedWifiSubcontrolScreen(
+      String rawSections, String toolbarTitle, String visibleScreen) {
+    if (rawSections == null || rawSections.isEmpty()) {
+      return null;
+    }
+    String tTitle = toolbarTitle == null ? "" : toolbarTitle.trim().toLowerCase(Locale.ROOT);
+    String screen = visibleScreen == null ? "" : visibleScreen.toLowerCase(Locale.ROOT);
+
+    if (hasSettingsSectionToken(rawSections, "proxy", "wi-fi proxy", "wifi proxy")) {
+      if ("proxy".equals(tTitle) || "wi-fi proxy".equals(tTitle) || "wifi proxy".equals(tTitle)) {
+        return "proxy";
+      }
+      if (screen.contains("proxy hostname")
+          || screen.contains("proxy port")
+          || screen.contains("bypass proxy for")
+          || screen.contains("proxy auto-config")
+          || screen.contains("pac url")
+          || (screen.contains("proxy")
+              && screen.contains("manual")
+              && screen.contains("none")
+              && !screen.contains("forget")
+              && !screen.contains("auto-reconnect")
+              && !screen.contains("mac address")
+              && !screen.contains("ip settings"))) {
+        return "proxy";
+      }
+    }
+
+    if (hasSettingsSectionToken(rawSections, "ip settings")) {
+      if ("ip settings".equals(tTitle)) {
+        return "ip settings";
+      }
+      if ((screen.contains("dhcp") && screen.contains("static"))
+          || (screen.contains("gateway")
+              && (screen.contains("network prefix length") || screen.contains("dns 1")))) {
+        return "ip settings";
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Matches taps specifically targeting the "Proxy" or "IP settings" preference rows inside
+   * Settings, ignoring Wi-Fi network rows or outer container nodes.
+   */
+  static String matchTargetedWifiSubcontrolClick(String rawSections, String clicked) {
+    if (rawSections == null || rawSections.isEmpty() || clicked == null) {
+      return null;
+    }
+    String c = clicked.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    if (c.isEmpty()
+        || c.length() > 72
+        || c.contains("forget")
+        || c.contains("mac address")
+        || c.contains("auto-reconnect")) {
+      return null;
+    }
+    if ((c.startsWith("wi-fi ") && !c.startsWith("wi-fi proxy"))
+        || c.startsWith("wifi ") && !c.startsWith("wifi proxy")
+        || c.startsWith("internet")
+        || c.startsWith("connections")
+        || c.startsWith("network")) {
+      return null;
+    }
+    if (hasSettingsSectionToken(rawSections, "proxy", "wi-fi proxy", "wifi proxy")) {
+      if ("proxy".equals(c)
+          || "wi-fi proxy".equals(c)
+          || "wifi proxy".equals(c)
+          || c.startsWith("proxy ")
+          || c.startsWith("proxy,")
+          || c.startsWith("proxy:")) {
+        return "proxy";
+      }
+    }
+    if (hasSettingsSectionToken(rawSections, "ip settings")) {
+      if ("ip settings".equals(c)
+          || c.startsWith("ip settings ")
+          || c.startsWith("ip settings,")
+          || c.startsWith("ip settings:")) {
+        return "ip settings";
+      }
+    }
+    return null;
   }
 
   private CompiledKeywordIndex getTelegramWhitelistIndex() {
@@ -2768,6 +2898,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           }
 
         if (isSettingsPackage(pkg)) {
+          String rawSections = SelfControlManager.getBlockedSettingsSectionsRaw(this);
+          String wifiSubMatch =
+              matchTargetedWifiSubcontrolScreen(rawSections, settingsInfo.toolbarTitle, visibleScreen);
+          if (wifiSubMatch != null) {
+            triggerHardenedSettingsLockout(root, "Settings section locked", wifiSubMatch);
+            return true;
+          }
           CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
           if (!secIdx.isEmpty) {
             String tTitle = settingsInfo.toolbarTitle;
@@ -3497,6 +3634,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
 
     // Also preemptively block tapping a row that matches a user-configured Blocked Settings Section
+    String rawSections = SelfControlManager.getBlockedSettingsSectionsRaw(this);
+    String wifiSubClickMatch = matchTargetedWifiSubcontrolClick(rawSections, clicked);
+    if (wifiSubClickMatch != null) {
+      triggerHardenedSettingsLockout(null, "Settings section locked", wifiSubClickMatch);
+      return true;
+    }
     CompiledKeywordIndex secIdx = getSettingsSectionsIndex();
     if (!secIdx.isEmpty) {
       String matchedSection = secIdx.match(clicked);
