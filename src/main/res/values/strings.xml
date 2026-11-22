@@ -26,8 +26,8 @@
     <string name="setup_management_message">This app is currently not the owner of this device or
         profile. Please select an option below and tap Next to set up appropriate management by this app.</string>
     <string name="setup_management_message_for_do">This app is currently set as device owner. Please select the options below and tap Next to create a profile managed by the same app</string>
-    <string name="provisioning_not_possible">TestDPC isn\'t currently allowed to be set up as the profile or device owner.</string>
-    <string name="provisioning_not_possible_for_do">TestDPC isn\'t currently allowed to create a managed profile.</string>
+    <string name="provisioning_not_possible">CoreDPC isn\'t currently allowed to be set up as the profile or device owner.</string>
+    <string name="provisioning_not_possible_for_do">CoreDPC isn\'t currently allowed to create a managed profile.</string>
     <string name="exit">Exit</string>
     <string name="managed_account_message">Added account that requires management:</string>
     <string name="managed_account_complete_message">Added account that is now managed:</string>
@@ -817,7 +817,7 @@
     <string name="user_stopped">User stopped.</string>
     <string name="failed_to_stop_user">Failed to stop user.</string>
     <string name="logout_user">Logout user</string>
-    <string name="user_logouted">User logouted.</string>
+    <string name="user_logouted">User logged out.</string>
     <string name="failed_to_logout_user">Failed to logout user.</string>
     <string name="enable_logout">Enable logout</string>
     <string name="set_user_session_message">Set user session message</string>
@@ -1148,7 +1148,7 @@
     <string name="transfer">Transfer</string>
     <string name="transfer_ownership_component_to_transfer_to">Component to transfer to:</string>
     <string name="transfer_ownership_example_package_name_example_component">example.package.name/example.class.name</string>
-    <string name="transfer_ownership_suitable_components_found_on_this_deivce">Suitable components found on this deivce:</string>
+    <string name="transfer_ownership_suitable_components_found_on_this_deivce">Suitable components found on this device:</string>
     <string name="transfer_ownership_result_of_the_transfer_success_or_exception_log">Result of the transfer (success or exception log):</string>
     <string name="transfer_ownership_invalid_target_format">Target component name has invalid format. Expecting \"example.package.name/example.class.name\".</string>
     <string name="transfer_ownership_profile_owner_changed_title">Profile Owner changed</string>
@@ -1294,9 +1294,8 @@
     <string name="unsafe">unsafe</string>
 
     <!--  Strings used in the activity launched by android.settings.SHOW_WORK_POLICY_INFO -->
-    <string name="work_policy_info_name">TestDPC Work Policy Info</string>
-    <string name="work_policy_info_description">This is the work policy info for TestDPC."
-    </string>
+    <string name="work_policy_info_name">CoreDPC Work Policy Info</string>
+    <string name="work_policy_info_description">This is the work policy info for CoreDPC.</string>
 
     <string name="mte_section">MTE settings</string>
     <string name="mte_policy">Set MTE policy</string>
@@ -1521,9 +1520,9 @@
     <string name="self_control_passcode_info">💡 Why Cooldown Delay is Better Than Passwords:\nIn self-control, time-based Cooldown Delays are far more effective than passwords because you don\'t have to rely on someone else or risk memorizing a password.\n\nWhen to use this Optional Backup Passcode:\nThis feature is strictly an optional backup method in case you ever need to apply a queued change immediately without waiting for the timer. If you choose to set one, NEVER memorize it yourself:\n• Option 1 (Time-Delayed Lockbox): Generate a random code and store it in a free time-delayed online vault such as lockbox.pluckeye.net.\n• Option 2 (Trusted Person): Have a trusted family member or friend type a secret code (stored only as an irreversible SHA-256 hash).\n\nRemoving an active passcode without knowing it requires waiting out your cooldown delay.</string>
     <string name="self_control_passcode_override_button">Use Emergency Passcode</string>
     <string name="self_control_pending_clear_passcode">Clear Emergency Override Passcode</string>
-    <string name="self_control_emergency_reset_title">Break-Glass Emergency Reset (48h Fail-Safe)</string>
-    <string name="self_control_emergency_reset_summary">Queues a 48-hour fail-safe to restore ADB, Settings reset, and exit Kiosk mode</string>
-    <string name="self_control_emergency_reset_info">Safety net against accidental lockouts.\n\nQueues an Emergency Reset that becomes ready after 48 hours (or immediately with your Partner Passcode). When applied, it clears ADB blocking, Settings factory-reset blocking, installation locks, and active Kiosk sessions.</string>
+    <string name="self_control_emergency_reset_title">Break-Glass Emergency Reset (Max 48h Cap)</string>
+    <string name="self_control_emergency_reset_summary">Resets policies and unlocks ADB, Settings reset, and Kiosk mode after your cooldown (capped at 48h)</string>
+    <string name="self_control_emergency_reset_info">Safety net against accidental lockouts.\n\nRespects your configured cooldown delay, capped at 48 hours maximum (or applies immediately when your delay is 0 minutes or with your Emergency Override Passcode). When applied, it clears ADB blocking, Settings factory-reset blocking, installation locks, and active Kiosk sessions.</string>
     <string name="self_control_pending_emergency_reset">Break-Glass Emergency Reset (Restore ADB &amp; Recovery)</string>
 
     <string name="self_control_remove_do_title">Request Remove Device Owner (Delayed)</string>
@@ -1622,7 +1621,7 @@
     <string name="self_control_pending_pack_exceptions">Add Allowed Exception to Built-in Pack</string>
 
     <string name="self_control_lock_accessibility_title">Lock &amp; Auto-Re-Enable Accessibility Guard</string>
-    <string name="self_control_lock_accessibility_summary">UI Lock active (Tap ⓘ for ADB/Shizuku command to unlock silent auto-recovery)</string>
+    <string name="self_control_lock_accessibility_summary">UI Lock active (Tap ⓘ for ADB command &amp; silent auto-recovery details)</string>
     <string name="self_control_lock_accessibility_info">Protects the Screen Accessibility Guard with 3 hardware &amp; OS layers:\n\n1. Silent Auto-Re-Enable (&lt; 5ms): When setting up via ADB, run this single chained one-liner:\nadb shell \"dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver &amp;&amp; pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS &amp;&amp; appops set com.afwsamples.testdpc GET_USAGE_STATS allow\"\nWith this granted, CoreDPC\'s ContentObserver literally flips the Accessibility Service right back ON automatically in &lt; 5ms if it is ever turned off!\n\n2. Multi-Window / Pop-up View / 0ms Settings Lockout: Scans all windows simultaneously, clicks Cancel on Stop dialogs, and resets the Settings task stack.\n\n3. Device Owner App-Suspend Fallback: Even if Accessibility were ever disabled, CoreDPC immediately suspends all browsers and target apps via DevicePolicyManager until it is back ON.</string>
     <string name="self_control_pending_unlock_accessibility">Unlock Accessibility Guard in Android Settings</string>
 
@@ -1646,7 +1645,7 @@
     <string name="self_control_blocked_logs_title">Blocked Events Audit Log</string>
     <string name="self_control_blocked_logs_summary">View timestamps, apps, and rules of recently blocked events (%1$d recorded)</string>
     <string name="self_control_blocked_logs_empty">No blocked events recorded yet.</string>
-    <string name="self_control_blocked_logs_info">Maintains an on-device audit log of blocked screens, keywords, websites, browser policy blocks (ERR_BLOCKED_BY_ADMINISTRATOR), and DNS blocks (NXDOMAIN) observed by the Accessibility Guard.\n\n💡 Troubleshooting False Positives:\nIf a normal website or app screen is ever blocked unexpectedly, open the 📋 Log button in the top bar to see the exact domain or keyword that triggered the block, then add that word/domain to \'Whitelist &amp; Safe App Exemptions\'.</string>
+    <string name="self_control_blocked_logs_info">Maintains an on-device audit log of blocked screens, keywords, websites, browser policy blocks (ERR_BLOCKED_BY_ADMINISTRATOR), and DNS blocks (NXDOMAIN) observed by the Accessibility Guard.\n\n💡 Troubleshooting False Positives:\nIf a normal website or app screen is ever blocked unexpectedly, open Home → 📋 Blocked Log (or Blocked Events Audit Log in Shields) to see the exact domain or keyword that triggered the block, then add that word/domain to \'Whitelist &amp; Safe App Exemptions\'.</string>
 
     <string name="self_control_block_unmanaged_browsers_title">Auto-Block Unmanaged Browsers</string>
     <string name="self_control_block_unmanaged_browsers_summary">Automatically suspends installed browsers that do not support managed enterprise policies</string>
@@ -1731,5 +1730,11 @@
     <string name="self_control_pending_transfer_ownership">Unlock Device Ownership Transfer</string>
     <string name="self_control_pending_lock_default_apps">Disable Default Apps Settings Lockout</string>
     <string name="self_control_pending_github_update_config">Modify App Update Repository Settings</string>
+
+    <!-- Accessibility & Navigation Labels -->
+    <string name="self_control_policy_info_cd">Policy Info</string>
+    <string name="self_control_tab_home">🏠 Home</string>
+    <string name="self_control_tab_shields">🛡️ Shields</string>
+    <string name="self_control_tab_focus">⏱️ Focus</string>
 
 </resources>

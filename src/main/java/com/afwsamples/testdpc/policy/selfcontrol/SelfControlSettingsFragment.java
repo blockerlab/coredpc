@@ -19,14 +19,17 @@ package com.afwsamples.testdpc.policy.selfcontrol;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.app.admin.DevicePolicyManager;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
-import android.os.PowerManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.text.InputType;
@@ -74,7 +77,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private static final int REQUEST_CODE_EXPORT_STANDALONE_BACKUP = 9103;
   private static final int REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK = 9104;
 
-  private static final int[] PRESET_LEASE_MINUTES = {0, 5, 10, 15, 30, 45, 60, 120, 180};
   private static final int[] PRESET_BASELINE_FLOOR_MINUTES = {
     0, 15, 30, 60, 180, 360, 720, 1440, 2880
   };
@@ -113,22 +115,19 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private UserManager mUserManager;
   private ComponentName mAdminComponent;
 
+  private final Handler mUiHandler = new Handler(Looper.getMainLooper());
+  private boolean mDeepLinkHandled;
+  private ProgressDialog mActiveProgressDialog;
+
   private InfoPreference mManagementStatusPreference;
-  private InfoPreference mUsageAccessPreference;
-  private InfoPreference mWriteSecureSettingsPreference;
   private InfoSwitchPreference mInstantTighteningPreference;
-  private InfoPreference mLeasePreference;
   private InfoPreference mBaselineFloorPreference;
-  private InfoPreference mBaselinePoliciesPreference;
   private InfoPreference mToastModePreference;
   private InfoPreference mBlockPageDelayPreference;
-  private InfoPreference mBatteryShieldPreference;
 
   private InfoPreference mGoogleDriveLinkPreference;
-  private InfoPreference mRestoreBackupPreference;
 
   private InfoPreference mEmergencyResetPreference;
-  private InfoPreference mRemoveDeviceOwnerPreference;
   private InfoPreference mPartnerPasscodePreference;
 
   private InfoSwitchPreference mDisallowDebuggingPreference;
@@ -137,8 +136,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   // GitHub Updates & Releases
   private InfoPreference mGithubRepoPreference;
-  private SwitchPreference mAutoUpdateCheckPreference;
-  private InfoPreference mCheckUpdateNowPreference;
 
   private static class InfoPreference extends Preference {
     private final Runnable mInfoClickAction;
@@ -231,12 +228,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             });
       }
 
-      holder.itemView.setOnClickListener(null);
-      holder.itemView.setClickable(false);
       View switchView = holder.findViewById(android.R.id.switch_widget);
       if (switchView != null) {
-        switchView.setClickable(true);
-        switchView.setFocusable(true);
+        switchView.setClickable(false);
+        switchView.setFocusable(false);
       }
     }
   }
@@ -496,12 +491,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             }
 
             showEnterpriseFrpPreWarningDialog(
-                () ->
-                    getFragmentManager()
-                        .beginTransaction()
-                        .addToBackStack(SelfControlSettingsFragment.class.getName())
-                        .replace(R.id.container, new FactoryResetProtectionPolicyFragment())
-                        .commit());
+                () -> {
+                  Activity act = getActivity();
+                  if (!isAdded()
+                      || act == null
+                      || act.isFinishing()
+                      || getFragmentManager() == null) {
+                    return;
+                  }
+                  getFragmentManager()
+                      .beginTransaction()
+                      .addToBackStack(SelfControlSettingsFragment.class.getName())
+                      .replace(R.id.container, new FactoryResetProtectionPolicyFragment())
+                      .commit();
+                });
             return true;
           });
       dangerCategory.addPreference(mFrpPolicyPreference);
@@ -542,6 +545,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       SelfControlManager.checkAndNotifyZeroDelay(activity);
     }
     refreshUi();
+    handleDeepLinkIfNeeded();
+  }
+
+  @Override
+  public void onPause() {
+    super.onPause();
+    mUiHandler.removeCallbacksAndMessages(null);
   }
 
   @Override
@@ -551,6 +561,63 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity != null) {
       activity.invalidateOptionsMenu();
       SelfControlManager.checkAndNotifyZeroDelay(activity);
+    }
+  }
+
+  @Override
+  public void onDestroyView() {
+    mUiHandler.removeCallbacksAndMessages(null);
+    dismissActiveProgressDialog();
+    super.onDestroyView();
+  }
+
+  @Override
+  public void onDetach() {
+    dismissActiveProgressDialog();
+    super.onDetach();
+  }
+
+  private void handleDeepLinkIfNeeded() {
+    if (mDeepLinkHandled) {
+      return;
+    }
+    Bundle args = getArguments();
+    if (args == null) {
+      return;
+    }
+    String key = args.getString(BaseSearchablePolicyPreferenceFragment.EXTRA_PREFERENCE_KEY);
+    if (TextUtils.isEmpty(key)) {
+      return;
+    }
+    mDeepLinkHandled = true;
+    mUiHandler.post(
+        () -> {
+          Activity activity = getActivity();
+          if (!isAdded() || activity == null || activity.isFinishing()) {
+            return;
+          }
+          if ("baseline_policies".equals(key)) {
+            showBaselinePoliciesDialog();
+          }
+        });
+  }
+
+  private boolean isFragmentUiAlive(Activity activity) {
+    return isAdded()
+        && activity != null
+        && !activity.isFinishing()
+        && !activity.isDestroyed();
+  }
+
+  private void dismissActiveProgressDialog() {
+    if (mActiveProgressDialog != null) {
+      try {
+        if (mActiveProgressDialog.isShowing()) {
+          mActiveProgressDialog.dismiss();
+        }
+      } catch (Exception ignored) {
+      }
+      mActiveProgressDialog = null;
     }
   }
 
@@ -741,7 +808,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   }
 
   private void handleInstantTighteningToggle(boolean enable) {
-    Context context = getActivity();
+    Activity context = getActivity();
+    if (!isAdded() || context == null || context.isFinishing()) {
+      return;
+    }
     if (enable) {
       SelfControlManager.setInstantTighteningAllowedDirect(context, true);
       Toast.makeText(context, R.string.self_control_instant_tightening_title, Toast.LENGTH_SHORT)
@@ -903,15 +973,19 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           .setPositiveButton(
               "Queue Removal (Delayed)",
               (dialog, which) -> {
-                if (SelfControlManager.getDelayMinutes(activity) == 0) {
+                int delayMin =
+                    SelfControlManager.getEffectiveDelayMinutesForAction(
+                        activity, SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE, "");
+                if (delayMin == 0) {
                   SelfControlManager.setPartnerPasscode(activity, "");
                   refreshUi();
                 } else {
-                  confirmAndQueuePendingChange(
+                  confirmAndQueuePendingChangeWithDelay(
                       SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE,
                       "",
                       "",
-                      getString(R.string.self_control_pending_clear_passcode));
+                      getString(R.string.self_control_pending_clear_passcode),
+                      delayMin);
                 }
               })
           .setNegativeButton(android.R.string.cancel, null)
@@ -954,7 +1028,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     CheckBox ackBox = new CheckBox(activity);
     ackBox.setText(
         "I understand this is a REAL Enterprise hardware lockout (not a fake warning), and I will save my Google Account ID & Email off-device.");
-    ackBox.setTextColor(SelfControlDialogUi.TEXT_PRIMARY);
+    ackBox.setTextColor(SelfControlDialogUi.textPrimary(activity));
     ackBox.setTextSize(13.5f);
     ackBox.setPadding(
         SelfControlDialogUi.dp(activity, 4),
@@ -977,75 +1051,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           ackBox.setOnCheckedChangeListener((btn, checked) -> pos.setEnabled(checked));
         });
     dialog.show();
-  }
-
-  private void showLeaseSelectionDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    int currentLease = SelfControlManager.getUnlockLeaseMinutes(activity);
-    int selectedIdx = 0;
-    String[] titles = new String[PRESET_LEASE_MINUTES.length];
-    String[] subtitles = new String[PRESET_LEASE_MINUTES.length];
-    for (int i = 0; i < PRESET_LEASE_MINUTES.length; i++) {
-      int min = PRESET_LEASE_MINUTES[i];
-      if (min == currentLease) {
-        selectedIdx = i;
-      }
-      titles[i] =
-          min == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : getString(R.string.self_control_lease_minutes_format, min);
-      subtitles[i] =
-          min == 0
-              ? "Unlocked edits stay open indefinitely until you tighten them manually."
-              : ("Automatically re-locks unlocked changes after " + formatMinutesLabel(min) + ".");
-    }
-
-    SelfControlDialogUi.showSingleChoiceDialog(
-        activity,
-        getString(R.string.self_control_lease_title),
-        "Choose how long an unlocked relaxation stays open before CoreDPC re-locks it automatically:",
-        titles,
-        subtitles,
-        selectedIdx,
-        null,
-        null,
-        idx -> requestSetLeaseMinutes(PRESET_LEASE_MINUTES[idx]));
-  }
-
-  private void requestSetLeaseMinutes(int newLeaseMin) {
-    Context context = getActivity();
-    int currentLeaseMin = SelfControlManager.getUnlockLeaseMinutes(context);
-    if (newLeaseMin == currentLeaseMin) {
-      SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES);
-      refreshUi();
-      return;
-    }
-
-    boolean isTightening =
-        newLeaseMin > 0 && (currentLeaseMin == 0 || newLeaseMin < currentLeaseMin);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES, "");
-
-    if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setUnlockLeaseMinutesDirect(context, newLeaseMin);
-      refreshUi();
-    } else {
-      String label =
-          newLeaseMin == 0
-              ? getString(R.string.self_control_lease_unlimited)
-              : newLeaseMin + "m";
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_LEASE_MINUTES,
-          "",
-          String.valueOf(newLeaseMin),
-          getString(R.string.self_control_pending_lease_title, label));
-    }
   }
 
   private void showCoreRedLineVaultHubDialog() {
@@ -1229,7 +1234,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .setPositiveButton(
             "Continue to DPC Picker",
             (d, w) -> {
-              SelfControlManager.clearTransferOwnershipWindow(activity);
+              Activity act = getActivity();
+              if (!isAdded()
+                  || act == null
+                  || act.isFinishing()
+                  || getFragmentManager() == null) {
+                return;
+              }
+              SelfControlManager.clearTransferOwnershipWindow(act);
               getFragmentManager()
                   .beginTransaction()
                   .addToBackStack(PickTransferComponentFragment.class.getName())
@@ -1330,7 +1342,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   }
 
   private void requestSetBaselineFloorMinutes(int newMinutes) {
-    Context context = getActivity();
+    Activity context = getActivity();
+    if (!isAdded() || context == null || context.isFinishing()) {
+      return;
+    }
     int currentFloor = SelfControlManager.getBaselineFloorMinutes(context);
     if (newMinutes == currentFloor) {
       SelfControlManager.removePendingChange(
@@ -1398,7 +1413,10 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   }
 
   private void requestSetBaselinePolicies(Set<String> newVault) {
-    Context context = getActivity();
+    Activity context = getActivity();
+    if (!isAdded() || context == null || context.isFinishing()) {
+      return;
+    }
     Set<String> currentVault = SelfControlManager.getBaselinePolicies(context);
     if (currentVault.equals(newVault)) {
       SelfControlManager.removePendingChange(
@@ -1424,11 +1442,25 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       refreshUi();
     } else {
       String jsonArrayStr = new JSONArray(newVault).toString();
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_baseline_policies),
+              "Unprotect Critical Policy",
+              currentVault,
+              newVault,
+              key -> {
+                for (int i = 0; i < BASELINE_POLICY_KEYS.length; i++) {
+                  if (BASELINE_POLICY_KEYS[i].equals(key)) {
+                    return BASELINE_POLICY_LABELS[i];
+                  }
+                }
+                return key;
+              });
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_BASELINE_POLICIES,
           "",
           jsonArrayStr,
-          getString(R.string.self_control_pending_baseline_policies));
+          pendingTitle);
     }
   }
 
@@ -1828,7 +1860,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                   Intent.FLAG_GRANT_READ_URI_PERMISSION
                       | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                       | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-              startActivityForResult(intent, requestCode);
+              try {
+                startActivityForResult(intent, requestCode);
+              } catch (ActivityNotFoundException e) {
+                Toast.makeText(
+                        activity,
+                        "No system file picker app is available on this device.",
+                        Toast.LENGTH_LONG)
+                    .show();
+              }
             })
         .setNeutralButton(
             "☁️ One-Time Drive Upload Instead",
@@ -1881,17 +1921,29 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   }
 
   private void launchJsonBackupOpenDocument(boolean allFilesFallback) {
+    Activity activity = getActivity();
+    if (!isAdded() || activity == null || activity.isFinishing()) {
+      return;
+    }
     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
     intent.addCategory(Intent.CATEGORY_OPENABLE);
-    if (allFilesFallback) {
-      intent.setType("*/*");
-      startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK);
-    } else {
-      intent.setType("application/json");
-      intent.putExtra(
-          Intent.EXTRA_MIME_TYPES,
-          new String[] {"application/json", "text/json", "text/plain"});
-      startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+    try {
+      if (allFilesFallback) {
+        intent.setType("*/*");
+        startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_ALL_FILES_FALLBACK);
+      } else {
+        intent.setType("application/json");
+        intent.putExtra(
+            Intent.EXTRA_MIME_TYPES,
+            new String[] {"application/json", "text/json", "text/plain"});
+        startActivityForResult(intent, REQUEST_CODE_RESTORE_GDRIVE_BACKUP);
+      }
+    } catch (ActivityNotFoundException e) {
+      Toast.makeText(
+              activity,
+              "No system file picker app is available on this device.",
+              Toast.LENGTH_LONG)
+          .show();
     }
   }
 
@@ -1995,12 +2047,24 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
     int takeFlags =
         Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    boolean persistableGranted = true;
     try {
       activity.getContentResolver().takePersistableUriPermission(uri, takeFlags);
-    } catch (SecurityException ignored) {
+    } catch (SecurityException e) {
+      persistableGranted = false;
+      Log.w(TAG, "Persistable URI permission not granted for " + uri, e);
     }
 
     if (requestCode == REQUEST_CODE_LINK_GDRIVE_BACKUP) {
+      if (!persistableGranted) {
+        new AlertDialog.Builder(activity)
+            .setTitle("Persistent Permission Required")
+            .setMessage(
+                "The selected storage provider did not grant persistent background write permission.\n\nAuto-Backup was NOT linked because background sync would fail after reboot. Please select a location in Google Drive or local Documents storage.")
+            .setPositiveButton(android.R.string.ok, null)
+            .show();
+        return;
+      }
       SelfControlManager.setLinkedGoogleDriveBackupUri(activity, uri, true);
       String name = SelfControlManager.getLinkedBackupDisplayName(activity);
       Toast.makeText(
@@ -2053,7 +2117,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(activity, actionType, targetKey);
+    confirmAndQueuePendingChangeWithDelay(
+        actionType, targetKey, targetValue, displayTitle, delayMin);
+  }
 
+  private void confirmAndQueuePendingChangeWithDelay(
+      String actionType,
+      String targetKey,
+      String targetValue,
+      String displayTitle,
+      int delayMin) {
+    Activity activity = getActivity();
+    if (!isAdded() || activity == null || activity.isFinishing()) {
+      return;
+    }
     new AlertDialog.Builder(activity)
         .setTitle("Queue Policy Change?")
         .setMessage(
@@ -2064,8 +2141,19 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .setPositiveButton(
             "Queue Change",
             (dialog, which) -> {
-              SelfControlManager.queuePendingChange(
-                  activity, actionType, targetKey, targetValue, displayTitle);
+              long effectiveMs = TimeUnit.MINUTES.toMillis(delayMin);
+              long defaultMs =
+                  SelfControlManager.getEffectiveDelayMillisForAction(
+                      activity, actionType, targetKey);
+              if (effectiveMs > defaultMs) {
+                String id =
+                    TextUtils.isEmpty(targetKey) ? actionType : (actionType + ":" + targetKey);
+                SelfControlManager.queuePendingChangeWithCustomDelay(
+                    activity, id, actionType, targetKey, targetValue, displayTitle, effectiveMs);
+              } else {
+                SelfControlManager.queuePendingChange(
+                    activity, actionType, targetKey, targetValue, displayTitle);
+              }
               Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                   .show();
               refreshUi();
@@ -2308,9 +2396,28 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               "Stops automatic overwriting of " + linkedName + ".",
               true,
               () -> {
-                SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
-                Toast.makeText(activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT).show();
-                refreshUi();
+                String warnDetail =
+                    "Stop automatic configuration syncing to \""
+                        + linkedName
+                        + "\"?\n\nThe existing file in Drive/Storage will remain intact, but future policy changes will no longer sync automatically.";
+                if (SelfControlManager.getDelayMinutes(activity) > 0) {
+                  warnDetail +=
+                      "\n\n⚠️ Note: You have an active cooldown delay. Without Auto-Backup, future changes won't be saved automatically off-device.";
+                }
+                new AlertDialog.Builder(activity)
+                    .setTitle("Unlink Auto-Backup File?")
+                    .setMessage(warnDetail)
+                    .setPositiveButton(
+                        "Unlink",
+                        (d, w) -> {
+                          SelfControlManager.setLinkedGoogleDriveBackupUri(activity, null, false);
+                          Toast.makeText(
+                                  activity, "Auto-Backup file unlinked", Toast.LENGTH_SHORT)
+                              .show();
+                          refreshUi();
+                        })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
               }));
     }
 
@@ -2360,22 +2467,28 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             false,
             () -> {
               boolean nextAutoCheck = !autoCheck;
-              int delayMin = SelfControlManager.getDelayMinutes(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity,
+                      SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
+                      "auto_check");
               boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
               if (!nextAutoCheck && delayMin > 0) {
-                confirmAndQueuePendingChange(
+                confirmAndQueuePendingChangeWithDelay(
                     SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
                     "auto_check",
                     "false",
-                    getString(R.string.self_control_pending_github_update_config));
+                    getString(R.string.self_control_pending_github_update_config),
+                    delayMin);
                 return;
               }
               if (nextAutoCheck && !instant && delayMin > 0) {
-                confirmAndQueuePendingChange(
+                confirmAndQueuePendingChangeWithDelay(
                     SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
                     "auto_check",
                     "true",
-                    getString(R.string.self_control_pending_github_update_config));
+                    getString(R.string.self_control_pending_github_update_config),
+                    delayMin);
                 return;
               }
               GitHubUpdateManager.setAutoCheckEnabledDirect(activity, nextAutoCheck);
@@ -2427,12 +2540,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               if (normalized.equals(currentSlug)) {
                 return;
               }
-              if (SelfControlManager.getDelayMinutes(activity) > 0) {
-                confirmAndQueuePendingChange(
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity,
+                      SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
+                      "repo_slug");
+              if (delayMin > 0) {
+                confirmAndQueuePendingChangeWithDelay(
                     SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG,
                     "repo_slug",
                     normalized,
-                    getString(R.string.self_control_pending_github_update_config));
+                    getString(R.string.self_control_pending_github_update_config),
+                    delayMin);
                 return;
               }
               GitHubUpdateManager.setRepoSlugDirect(activity, normalized);
@@ -2445,16 +2564,18 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private void checkGithubUpdateNow() {
     Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) return;
+    if (!isFragmentUiAlive(activity)) return;
     String slug = GitHubUpdateManager.getRepoSlug(activity);
     if (TextUtils.isEmpty(slug)) {
       showConfigureRepoDialog();
       return;
     }
 
-    final android.app.ProgressDialog progress = new android.app.ProgressDialog(activity);
+    dismissActiveProgressDialog();
+    final ProgressDialog progress = new ProgressDialog(activity);
     progress.setMessage("Checking GitLab for latest release…");
     progress.setCancelable(false);
+    mActiveProgressDialog = progress;
     progress.show();
 
     GitHubUpdateManager.checkForUpdate(
@@ -2462,8 +2583,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         new GitHubUpdateManager.CheckCallback() {
           @Override
           public void onSuccess(GitHubUpdateManager.ReleaseInfo release) {
-            if (activity.isFinishing()) return;
-            progress.dismiss();
+            if (!isFragmentUiAlive(activity)) return;
+            dismissActiveProgressDialog();
             if (release.isNewer) {
               String sizeMb =
                   release.sizeBytes > 0
@@ -2505,8 +2626,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
           @Override
           public void onError(String error) {
-            if (activity.isFinishing()) return;
-            progress.dismiss();
+            if (!isFragmentUiAlive(activity)) return;
+            dismissActiveProgressDialog();
             new AlertDialog.Builder(activity)
                 .setTitle("Update Check Failed")
                 .setIcon(android.R.drawable.ic_dialog_alert)
@@ -2519,12 +2640,15 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private void startUpdateDownloadAndInstall(
       Activity activity, GitHubUpdateManager.ReleaseInfo release) {
-    final android.app.ProgressDialog downloadProgress = new android.app.ProgressDialog(activity);
+    if (!isFragmentUiAlive(activity)) return;
+    dismissActiveProgressDialog();
+    final ProgressDialog downloadProgress = new ProgressDialog(activity);
     downloadProgress.setTitle("Downloading Update");
     downloadProgress.setMessage("Connecting to release server…");
-    downloadProgress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+    downloadProgress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
     downloadProgress.setMax(100);
     downloadProgress.setCancelable(false);
+    mActiveProgressDialog = downloadProgress;
     downloadProgress.show();
 
     GitHubUpdateManager.downloadUpdate(
@@ -2533,6 +2657,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         new GitHubUpdateManager.DownloadCallback() {
           @Override
           public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+            if (!isFragmentUiAlive(activity)) return;
             downloadProgress.setProgress(percent);
             String mbText =
                 String.format(
@@ -2546,6 +2671,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
           @Override
           public void onSuccess(java.io.File downloadedApk) {
+            if (!isFragmentUiAlive(activity)) return;
             downloadProgress.setMessage("Applying silent update via Device Owner…");
             GitHubUpdateManager.installUpdateSilently(
                 activity,
@@ -2553,7 +2679,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 new GitHubUpdateManager.InstallCallback() {
                   @Override
                   public void onSuccess() {
-                    downloadProgress.dismiss();
+                    if (!isFragmentUiAlive(activity)) return;
+                    dismissActiveProgressDialog();
                     Toast.makeText(
                             activity,
                             "Update committed! The app will reload momentarily.",
@@ -2563,7 +2690,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
                   @Override
                   public void onError(String error) {
-                    downloadProgress.dismiss();
+                    if (!isFragmentUiAlive(activity)) return;
+                    dismissActiveProgressDialog();
                     new AlertDialog.Builder(activity)
                         .setTitle("Silent Install Failed")
                         .setIcon(android.R.drawable.ic_dialog_alert)
@@ -2579,7 +2707,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
           @Override
           public void onError(String error) {
-            downloadProgress.dismiss();
+            if (!isFragmentUiAlive(activity)) return;
+            dismissActiveProgressDialog();
             new AlertDialog.Builder(activity)
                 .setTitle("Download Failed")
                 .setIcon(android.R.drawable.ic_dialog_alert)

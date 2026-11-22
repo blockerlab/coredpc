@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Stores all the indexable fragments for BlockerDPC.
+ * Stores all the indexable fragments for CoreDPC.
  *
  * <p>To index a newly added fragment, make the fragment extend
  * {@link BaseSearchablePolicyPreferenceFragment} and add it to this class.

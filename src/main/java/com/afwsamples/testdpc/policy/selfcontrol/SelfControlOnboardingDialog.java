@@ -39,11 +39,13 @@ import android.widget.Toast;
 import com.afwsamples.testdpc.common.Util;
 
 /**
- * Calm, skippable 3-step Guided Setup Wizard for first-time setup or quick reconfiguration:
+ * Calm, skippable 5-step Guided Setup Wizard for first-time setup or quick reconfiguration:
  * <ol>
  *   <li>Authority &amp; Readiness Check (Device Owner + Accessibility Guard + VPN slot note)
- *   <li>Starter Protection Profile (Balanced Essential / Full Strict / Manual Later)
- *   <li>Comfort Cooldown Delay (0m Setup, 15m Quick, 60m Balanced, 24h Strong)
+ *   <li>Web, Search &amp; Smart App Scanning Overview
+ *   <li>UI Element Blocker &amp; Blocked Log Overview
+ *   <li>Anti-Tamper Layers, Guardian Mode &amp; Focus Tab
+ *   <li>Starter Protection Profile &amp; Comfort Cooldown Delay
  * </ol>
  */
 public final class SelfControlOnboardingDialog {
@@ -55,6 +57,7 @@ public final class SelfControlOnboardingDialog {
       return;
     }
 
+    final boolean isDark = SelfControlDialogUi.isDarkTheme(activity);
     final float density = activity.getResources().getDisplayMetrics().density;
     final int pad = (int) (18 * density);
     final int[] step = {0}; // 0..4 (5 interactive walkthrough steps)
@@ -71,13 +74,13 @@ public final class SelfControlOnboardingDialog {
     TextView stepBadge = new TextView(activity);
     stepBadge.setTextSize(12f);
     stepBadge.setTypeface(null, Typeface.BOLD);
-    stepBadge.setTextColor(0xFF1D4ED8);
+    stepBadge.setTextColor(isDark ? 0xFF93C5FD : 0xFF1D4ED8);
     root.addView(stepBadge);
 
     TextView stepTitle = new TextView(activity);
     stepTitle.setTextSize(18f);
     stepTitle.setTypeface(null, Typeface.BOLD);
-    stepTitle.setTextColor(0xFF0F172A);
+    stepTitle.setTextColor(isDark ? 0xFFF1F5F9 : 0xFF0F172A);
     stepTitle.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
     root.addView(stepTitle);
 
@@ -215,13 +218,15 @@ public final class SelfControlOnboardingDialog {
               profileHeader.setText("Starter Shield Preset:");
               profileHeader.setTypeface(null, Typeface.BOLD);
               profileHeader.setTextSize(13.5f);
-              profileHeader.setTextColor(0xFF0F172A);
+              profileHeader.setTextColor(isDark ? 0xFFF1F5F9 : 0xFF0F172A);
               bodyContainer.addView(profileHeader);
 
+              final int radioTextColor = isDark ? 0xFFE2E8F0 : 0xFF0F172A;
               RadioGroup rg = new RadioGroup(activity);
               rg.setOrientation(RadioGroup.VERTICAL);
               RadioButton rbBalanced = new RadioButton(activity);
               rbBalanced.setId(View.generateViewId());
+              rbBalanced.setTextColor(radioTextColor);
               rbBalanced.setText(
                   "🛡️ Balanced Essential (Recommended)\nAdult Pack (22,300+), CleanBrowsing DNS, SafeSearch + Browser YT Moderate, Incognito Off, & In-App Mini-Browser Filtering.");
               rbBalanced.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
@@ -229,6 +234,7 @@ public final class SelfControlOnboardingDialog {
 
               RadioButton rbStrict = new RadioButton(activity);
               rbStrict.setId(View.generateViewId());
+              rbStrict.setTextColor(radioTextColor);
               rbStrict.setText(
                   "🔒 Strict Maximum Shield\nBalanced + Browser History Lock, Block 3rd-Party VPNs, Multi-User/Private Space Locks, & "
                       + (isDo ? "OS Hardening" : "PO Safe Mode + Reset Accessibility Fallbacks")
@@ -238,6 +244,7 @@ public final class SelfControlOnboardingDialog {
 
               RadioButton rbManual = new RadioButton(activity);
               rbManual.setId(View.generateViewId());
+              rbManual.setTextColor(radioTextColor);
               rbManual.setText("⚙️ Explore Only (Leave Settings As-Is)");
               rbManual.setPadding(0, (int) (4 * density), 0, (int) (8 * density));
               rg.addView(rbManual);
@@ -262,7 +269,7 @@ public final class SelfControlOnboardingDialog {
                           + "m — raising applies immediately; lowering queues in Pending Changes):")
                       : "Cooldown Delay Tip: Start with 0 minutes while testing your apps and fine-tuning shields. Once comfortable with your setup, raise your Cooldown Delay (or add Partner Passcode) in ⚙️ Settings:");
               hint.setTextSize(13f);
-              hint.setTextColor(0xFF475569);
+              hint.setTextColor(isDark ? 0xFF94A3B8 : 0xFF475569);
               hint.setPadding(0, (int) (6 * density), 0, (int) (6 * density));
               bodyContainer.addView(hint);
 
@@ -279,6 +286,7 @@ public final class SelfControlOnboardingDialog {
                 final int dVal = delayOptions[i];
                 RadioButton rb = new RadioButton(activity);
                 rb.setId(View.generateViewId());
+                rb.setTextColor(radioTextColor);
                 rb.setText(delayLabels[i]);
                 rb.setPadding(0, (int) (4 * density), 0, (int) (4 * density));
                 if (selectedDelay[0] == dVal) {
@@ -348,16 +356,17 @@ public final class SelfControlOnboardingDialog {
 
   private static void addInfoCard(
       Activity activity, LinearLayout parent, float density, String text) {
+    boolean isDark = SelfControlDialogUi.isDarkTheme(activity);
     TextView card = new TextView(activity);
     GradientDrawable bg = new GradientDrawable();
-    bg.setColor(0xFFF8FAFC);
+    bg.setColor(isDark ? 0xFF1E293B : 0xFFF8FAFC);
     bg.setCornerRadius(10 * density);
-    bg.setStroke((int) Math.max(1, density), 0xFFE2E8F0);
+    bg.setStroke((int) Math.max(1, density), isDark ? 0xFF334155 : 0xFFE2E8F0);
     card.setBackground(bg);
     int p = (int) (14 * density);
     card.setPadding(p, p, p, p);
     card.setTextSize(13f);
-    card.setTextColor(0xFF1E293B);
+    card.setTextColor(isDark ? 0xFFE2E8F0 : 0xFF1E293B);
     card.setText(text);
     LinearLayout.LayoutParams lp =
         new LinearLayout.LayoutParams(
@@ -425,6 +434,27 @@ public final class SelfControlOnboardingDialog {
     int curDelay = SelfControlManager.getDelayMinutes(activity);
     if (delayMinutes > curDelay || (delayMinutes == 0 && curDelay == 0)) {
       SelfControlManager.setDelayMinutesDirect(activity, delayMinutes);
+    } else if (delayMinutes < curDelay) {
+      String delayLabel =
+          delayMinutes == 0
+              ? activity.getString(com.afwsamples.testdpc.R.string.self_control_delay_zero)
+              : (delayMinutes >= 60 && delayMinutes % 60 == 0
+                  ? (delayMinutes / 60 == 1 ? "1 hour" : (delayMinutes / 60) + " hours")
+                  : delayMinutes + " minutes");
+      String pendingTitle =
+          activity.getString(
+              com.afwsamples.testdpc.R.string.self_control_pending_set_delay_title, delayLabel);
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_DELAY,
+          "",
+          String.valueOf(delayMinutes),
+          pendingTitle);
+      Toast.makeText(
+              activity,
+              com.afwsamples.testdpc.R.string.self_control_change_queued_toast,
+              Toast.LENGTH_LONG)
+          .show();
     }
     SelfControlManager.ensureProtectionStartRecorded(activity);
     Toast.makeText(activity, "CoreDPC starter protection ready!", Toast.LENGTH_SHORT).show();

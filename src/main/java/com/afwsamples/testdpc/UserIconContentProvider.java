@@ -96,7 +96,8 @@ public final class UserIconContentProvider extends ContentProvider {
       MatrixCursor cursor = new MatrixCursor(COLUMNS, mFileTracker.size());
       for (Map.Entry<Uri, ContentValues> path : mFileTracker.entrySet()) {
         Log.v(TAG, "Adding path " + path);
-        String metadata = path.getValue().getAsString(COLUMN_METADATA);
+        ContentValues cv = path.getValue();
+        String metadata = cv != null ? cv.getAsString(COLUMN_METADATA) : null;
         cursor.addRow(getRow(COLUMNS, getFileForUri(path.getKey()), metadata));
       }
       return cursor;
@@ -116,6 +117,9 @@ public final class UserIconContentProvider extends ContentProvider {
 
     // Otherwise return the content of the directory - similar to doing ls command.
     File[] files = file.listFiles();
+    if (files == null) {
+      return new MatrixCursor(COLUMNS, 0);
+    }
     sortFilesByAbsolutePath(files);
     MatrixCursor cursor = new MatrixCursor(COLUMNS, files.length + 1);
     for (File child : files) {
@@ -144,7 +148,7 @@ public final class UserIconContentProvider extends ContentProvider {
       Log.e(TAG, "Insert - File from uri: '" + uri + "' already exists, ignoring");
       return null;
     }
-    mFileTracker.put(uri, contentValues);
+    mFileTracker.put(uri, contentValues != null ? contentValues : new ContentValues());
     return uri;
   }
 
@@ -174,7 +178,7 @@ public final class UserIconContentProvider extends ContentProvider {
       Log.e(TAG, "Update - File from uri: '" + uri + "' isn't tracked yet, use insert");
       return 0;
     }
-    mFileTracker.put(uri, values);
+    mFileTracker.put(uri, values != null ? values : new ContentValues());
     return 1;
   }
 
@@ -266,7 +270,7 @@ public final class UserIconContentProvider extends ContentProvider {
   private File getFileForUri(@NonNull Uri uri) {
     String uriPath = uri.getPath();
 
-    File file = getFile(getContext(), uriPath);
+    File file = getFile(getContext(), uriPath != null ? uriPath : "");
     Log.v(TAG, "getFileForUri(" + uri + "): returning " + file);
     return file;
   }

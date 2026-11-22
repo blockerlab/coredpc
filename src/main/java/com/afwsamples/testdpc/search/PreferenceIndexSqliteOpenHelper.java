@@ -7,13 +7,15 @@ import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /** Manage the preference index database. */
 // TODO(b/203757850): Restore cached search index in release
 public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
   private static final String DATABASE_NAME = "preference_index.db";
-  private static final int DATABASE_VERSION = 7;
+  private static final int DATABASE_VERSION = 8;
   private static final String CREATE_TABLE_PREFERENCE_INDEX =
       "CREATE TABLE "
           + PreferenceIndexTable.TABLE_NAME
@@ -56,6 +58,7 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
 
   private static PreferenceIndexSqliteOpenHelper sInstance;
   private static boolean sIndexed = false;
+  private static String sLastIndexedLocale = null;
 
   private Context mContext;
 
@@ -73,12 +76,16 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
 
   @Override
   public void onCreate(SQLiteDatabase db) {
+    sIndexed = false;
+    sLastIndexedLocale = null;
     db.execSQL(CREATE_TABLE_PREFERENCE_INDEX);
     db.execSQL(CREATE_FTS_TABLE);
   }
 
   @Override
   public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+    sIndexed = false;
+    sLastIndexedLocale = null;
     db.execSQL("DROP TABLE IF EXISTS " + PreferenceIndexTable.TABLE_NAME);
     db.execSQL("DROP TABLE IF EXISTS " + PreferenceIndexFtsTable.TABLE_NAME);
     onCreate(db);
@@ -112,11 +119,18 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
    * @return the list of preferences that match the query
    */
   public List<PreferenceIndex> lookup(String query, List<String> targetFragments) {
+    if (targetFragments == null || targetFragments.isEmpty()) {
+      return Collections.emptyList();
+    }
+    String ftsQuery = buildSanitizedFtsQuery(query);
+    if (ftsQuery == null) {
+      return Collections.emptyList();
+    }
     updateIndexIfNeeded();
     SQLiteDatabase db = getReadableDatabase();
     Cursor cursor = null;
     try {
-      String[] selectionArgs = {query + "*"};
+      String[] selectionArgs = {ftsQuery};
       cursor = db.rawQuery(buildLookupSQL(targetFragments), selectionArgs);
       List<PreferenceIndex> preferenceIndexList = new ArrayList<>();
       while (cursor.moveToNext()) {
@@ -128,6 +142,28 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
         cursor.close();
       }
     }
+  }
+
+  public static String buildSanitizedFtsQuery(String query) {
+    if (query == null) {
+      return null;
+    }
+    // Strip FTS4 operators (", *, (, ), -, :, ^, +) and non-alphanumeric chars into whitespace.
+    String cleaned = query.replaceAll("[^\\p{L}\\p{Nd}_]+", " ").trim();
+    if (cleaned.isEmpty()) {
+      return null;
+    }
+    String[] tokens = cleaned.split("\\s+");
+    StringBuilder sb = new StringBuilder();
+    for (String token : tokens) {
+      if (!token.isEmpty()) {
+        if (sb.length() > 0) {
+          sb.append(' ');
+        }
+        sb.append(token).append('*');
+      }
+    }
+    return sb.length() == 0 ? null : sb.toString();
   }
 
   private String buildLookupSQL(List<String> targetFragments) {
@@ -142,12 +178,17 @@ public class PreferenceIndexSqliteOpenHelper extends SQLiteOpenHelper {
   }
 
   private void updateIndexIfNeeded() {
-    updateIndex();
-    sIndexed = true;
+    synchronized (PreferenceIndexSqliteOpenHelper.class) {
+      if (shouldUpdateIndex()) {
+        updateIndex();
+        sIndexed = true;
+        sLastIndexedLocale = Locale.getDefault().toString();
+      }
+    }
   }
 
   private boolean shouldUpdateIndex() {
-    return !sIndexed;
+    return !sIndexed || !Locale.getDefault().toString().equals(sLastIndexedLocale);
   }
 
   private void updateIndex() {

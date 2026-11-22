@@ -40,6 +40,7 @@ import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceScreen;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
+import com.afwsamples.testdpc.common.Util;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -441,7 +442,16 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null) {
       return;
     }
-    int count = SelfControlManager.autoPopulatePanicLockTargets(activity);
+    int count;
+    if (SelfControlManager.isPanicLockActive(activity)) {
+      Set<String> merged = new HashSet<>(SelfControlManager.getPanicLockPackages(activity));
+      merged.addAll(SelfControlManager.autoDetectDistractionApps(activity));
+      SelfControlManager.setPanicLockPackagesDirect(activity, merged);
+      SelfControlManager.reconcilePanicLock(activity);
+      count = merged.size();
+    } else {
+      count = SelfControlManager.autoPopulatePanicLockTargets(activity);
+    }
     Toast.makeText(
             activity,
             "⚡ Auto-detected and configured " + count + " distraction apps & browsers!",
@@ -453,6 +463,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private void runAutoDetectEssentials() {
     Activity activity = getActivity();
     if (activity == null) {
+      return;
+    }
+    if (SelfControlManager.isKioskSessionActive(activity)) {
+      Toast.makeText(
+              activity,
+              "Allowed Kiosk apps are locked while a Deep-Focus Kiosk session is active.",
+              Toast.LENGTH_LONG)
+          .show();
       return;
     }
     int count = SelfControlManager.autoPopulateKioskAllowedApps(activity);
@@ -754,8 +772,11 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    final boolean panicActive = SelfControlManager.isPanicLockActive(activity);
+    final Set<String> originalLocked =
+        new HashSet<>(SelfControlManager.getPanicLockPackages(activity));
     List<String> allPkgs = SelfControlManager.getLauncherPackageList(activity);
-    Set<String> current = new HashSet<>(SelfControlManager.getPanicLockPackages(activity));
+    Set<String> current = new HashSet<>(originalLocked);
     String[] labels = new String[allPkgs.size()];
     boolean[] checked = new boolean[allPkgs.size()];
     for (int i = 0; i < allPkgs.size(); i++) {
@@ -770,16 +791,33 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             labels,
             checked,
             (dialog, which, isChecked) -> {
+              String pkg = allPkgs.get(which);
               if (isChecked) {
-                current.add(allPkgs.get(which));
+                current.add(pkg);
+              } else if (panicActive && originalLocked.contains(pkg)) {
+                checked[which] = true;
+                if (dialog instanceof AlertDialog) {
+                  ((AlertDialog) dialog).getListView().setItemChecked(which, true);
+                }
+                Toast.makeText(
+                        activity,
+                        "Already-locked apps cannot be removed while a lockdown session is active.",
+                        Toast.LENGTH_SHORT)
+                    .show();
               } else {
-                current.remove(allPkgs.get(which));
+                current.remove(pkg);
               }
             })
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
+              if (panicActive) {
+                current.addAll(originalLocked);
+              }
               SelfControlManager.setPanicLockPackagesDirect(activity, current);
+              if (panicActive) {
+                SelfControlManager.reconcilePanicLock(activity);
+              }
               Toast.makeText(
                       activity,
                       "Saved " + current.size() + " apps for Immediate Lockdown",
@@ -790,8 +828,15 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         .setNeutralButton(
             "⚡ Auto-Detect Distractions",
             (dialog, which) -> {
-              Set<String> autoDistractions = SelfControlManager.autoDetectDistractionApps(activity);
+              Set<String> autoDistractions =
+                  new HashSet<>(SelfControlManager.autoDetectDistractionApps(activity));
+              if (panicActive) {
+                autoDistractions.addAll(originalLocked);
+              }
               SelfControlManager.setPanicLockPackagesDirect(activity, autoDistractions);
+              if (panicActive) {
+                SelfControlManager.reconcilePanicLock(activity);
+              }
               Toast.makeText(
                       activity,
                       "Auto-detected and saved "
@@ -810,6 +855,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private void showKioskAppsConfigDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (SelfControlManager.isKioskSessionActive(activity)) {
+      Toast.makeText(
+              activity,
+              "Allowed Kiosk apps are locked while a Deep-Focus Kiosk session is active.",
+              Toast.LENGTH_LONG)
+          .show();
       return;
     }
     Set<String> current = SelfControlManager.getKioskAllowedPackages(activity);
@@ -837,6 +890,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    if (SelfControlManager.isKioskSessionActive(activity)) {
+      Toast.makeText(
+              activity,
+              "Allowed Kiosk apps are locked while a Deep-Focus Kiosk session is active.",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
     List<String> allPkgs = SelfControlManager.getLauncherPackageList(activity);
     Set<String> allowed = SelfControlManager.getKioskAllowedPackages(activity);
     String[] labels = new String[allPkgs.size()];
@@ -862,6 +923,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
+              if (SelfControlManager.isKioskSessionActive(activity)) {
+                Toast.makeText(
+                        activity,
+                        "Allowed Kiosk apps are locked while a Deep-Focus Kiosk session is active.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
               SelfControlManager.setKioskAllowedPackages(activity, allowed);
               Toast.makeText(
                       activity,
@@ -873,6 +942,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         .setNeutralButton(
             "⚡ Auto-Detect Essentials",
             (dialog, which) -> {
+              if (SelfControlManager.isKioskSessionActive(activity)) {
+                Toast.makeText(
+                        activity,
+                        "Allowed Kiosk apps are locked while a Deep-Focus Kiosk session is active.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
               Set<String> autoEssentials = SelfControlManager.autoDetectEssentialApps(activity);
               SelfControlManager.setKioskAllowedPackages(activity, autoEssentials);
               Toast.makeText(
@@ -891,6 +968,14 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
+    if (!Util.isDeviceOwner(activity)) {
+      Toast.makeText(
+              activity,
+              "Strict Kiosk Mode requires Device Owner authority (not supported in Profile Owner or Unmanaged mode).",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
     String[] options = {
       "15 minutes",
       "30 minutes",
@@ -904,9 +989,28 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
         .setItems(
             options,
             (dialog, which) -> {
+              if (!Util.isDeviceOwner(activity)) {
+                Toast.makeText(
+                        activity,
+                        "Strict Kiosk Mode requires Device Owner authority.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
               int durationMin = PRESET_KIOSK_MINUTES[which];
-              SelfControlManager.startTimedKioskSession(activity, durationMin);
-              activity.startLockTask();
+              try {
+                SelfControlManager.startTimedKioskSession(activity, durationMin);
+                activity.startLockTask();
+              } catch (SecurityException | IllegalStateException e) {
+                SelfControlManager.clearKioskSession(activity);
+                Toast.makeText(
+                        activity,
+                        "Unable to start Kiosk Mode (requires Device Owner Lock-Task permission).",
+                        Toast.LENGTH_LONG)
+                    .show();
+                refreshAllUi();
+                return;
+              }
               try {
                 Intent goHome = new Intent(Intent.ACTION_MAIN);
                 goHome.addCategory(Intent.CATEGORY_HOME);
@@ -983,6 +1087,22 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                     refreshAllUi();
                   })
               .setNegativeButton(android.R.string.cancel, null)
+              .show();
+        } else if (delayMin > 0) {
+          String delayFormatted = SelfControlManager.formatDuration(delayMillis);
+          String remainingFormatted = SelfControlManager.formatDuration(remaining);
+          new AlertDialog.Builder(activity)
+              .setTitle("Cooldown Delay Exceeds Remaining Time")
+              .setMessage(
+                  "Early Kiosk exit requires a "
+                      + delayFormatted
+                      + " cooldown delay, and only "
+                      + remainingFormatted
+                      + " remains in this session.\n\n"
+                      + "The Deep-Focus session will end on its own in "
+                      + remainingFormatted
+                      + ", which is faster than waiting out the early-stop cooldown.")
+              .setPositiveButton("OK (Wait Out Session)", null)
               .show();
         } else {
           new AlertDialog.Builder(activity)
@@ -1319,11 +1439,27 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       Toast.makeText(context, "Schedule profiles updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
     } else {
+      List<SelfControlManager.NamedSchedule> curSchedules =
+          SelfControlManager.getNamedSchedules(context);
+      Set<String> curDescs = new HashSet<>();
+      for (SelfControlManager.NamedSchedule ns : curSchedules) {
+        curDescs.add(ns.name);
+      }
+      Set<String> newDescs = new HashSet<>();
+      for (SelfControlManager.NamedSchedule ns : updated) {
+        newDescs.add(ns.name);
+      }
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_named_schedules),
+              newDescs.containsAll(curDescs)
+                  ? "Update Schedule"
+                  : "Modify/Remove Schedule",
+              curDescs,
+              newDescs,
+              null);
       confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_NAMED_SCHEDULES,
-          "",
-          json,
-          getString(R.string.self_control_pending_named_schedules));
+          SelfControlManager.ACTION_TYPE_SET_NAMED_SCHEDULES, "", json, pendingTitle);
     }
   }
 
@@ -1460,11 +1596,27 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       Toast.makeText(context, "Daily screen-time quotas updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
     } else {
+      Map<String, Integer> curQuotas = SelfControlManager.getDailyQuotasMap(context);
+      Set<String> changedPkgs = new HashSet<>();
+      for (String p : curQuotas.keySet()) {
+        if (!updated.containsKey(p) || !curQuotas.get(p).equals(updated.get(p))) {
+          changedPkgs.add(p);
+        }
+      }
+      for (String p : updated.keySet()) {
+        if (!curQuotas.containsKey(p)) {
+          changedPkgs.add(p);
+        }
+      }
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_daily_quotas),
+              "Update Daily Quota",
+              Collections.emptySet(),
+              changedPkgs,
+              pkg -> SelfControlManager.getAppLabel(context, pkg));
       confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS,
-          "",
-          json,
-          getString(R.string.self_control_pending_daily_quotas));
+          SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS, "", json, pendingTitle);
     }
   }
 

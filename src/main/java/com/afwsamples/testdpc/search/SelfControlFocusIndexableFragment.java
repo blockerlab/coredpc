@@ -17,32 +17,32 @@ public class SelfControlFocusIndexableFragment extends BaseIndexableFragment {
     indices.add(
         new PreferenceIndex(
             "panic_session_pref",
-            context.getString(R.string.self_control_panic_lock_title),
+            "Start Timed App Blocklist Session (Lockdown)",
             fragmentName));
     indices.add(
         new PreferenceIndex(
             "config_panic_apps_pref",
-            "Apps Blocked During Lockdown",
+            "Choose Distraction Apps to Block (Blocklist)",
             fragmentName));
     indices.add(
         new PreferenceIndex(
             "kiosk_session_pref",
-            "Start Deep-Focus Kiosk Session",
+            "Start Strict Kiosk Pinning Session",
             fragmentName));
     indices.add(
         new PreferenceIndex(
             "config_kiosk_apps_pref",
-            "Apps Allowed in Kiosk Mode",
+            "Choose ONLY Apps Allowed in Kiosk (Allowlist)",
             fragmentName));
     indices.add(
         new PreferenceIndex(
             "named_schedules",
-            context.getString(R.string.self_control_named_schedules_title),
+            "Recurring Time Windows (Bedtime, Work, Study Hours)",
             fragmentName));
     indices.add(
         new PreferenceIndex(
             "daily_quotas",
-            context.getString(R.string.self_control_daily_quotas_title),
+            "Daily App Usage Limits (Auto-Suspend Until Midnight)",
             fragmentName));
     return indices;
   }

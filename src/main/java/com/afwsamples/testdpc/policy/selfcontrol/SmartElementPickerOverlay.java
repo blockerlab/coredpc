@@ -153,6 +153,7 @@ final class SmartElementPickerOverlay {
       mHandler.post(this::stop);
       return;
     }
+    mHandler.removeCallbacksAndMessages(null);
     mActive = false;
     removeOverlayView(mPillView);
     mPillView = null;
@@ -167,6 +168,44 @@ final class SmartElementPickerOverlay {
     mPanelLp = null;
     clearSelectionChain();
     mCurrentDraftJson = null;
+  }
+
+  void onConfigurationChanged() {
+    if (!mActive || mWindowManager == null) {
+      return;
+    }
+    DisplayMetrics dm = mService.getResources().getDisplayMetrics();
+    if (mPillView != null && mPillLp != null) {
+      int pillW = mPillView.getWidth() > 0 ? mPillView.getWidth() : dp(180);
+      int pillH = mPillView.getHeight() > 0 ? mPillView.getHeight() : dp(48);
+      int maxX = Math.max(0, dm.widthPixels - pillW);
+      int maxY = Math.max(0, dm.heightPixels - pillH);
+      mPillLp.x = Math.max(0, Math.min(maxX, mPillLp.x));
+      mPillLp.y = Math.max(0, Math.min(maxY, mPillLp.y));
+      try {
+        mWindowManager.updateViewLayout(mPillView, mPillLp);
+      } catch (Exception ignored) {
+      }
+    }
+    if (mPanelView != null && mPanelLp != null) {
+      mPanelLp.width = Math.max(dp(280), dm.widthPixels - dp(20));
+      try {
+        mWindowManager.updateViewLayout(mPanelView, mPanelLp);
+      } catch (Exception ignored) {
+      }
+    }
+    if (!mChain.isEmpty() && mSelectedIndex >= 0 && mSelectedIndex < mChain.size()) {
+      AccessibilityNodeInfo node = mChain.get(mSelectedIndex);
+      if (node != null) {
+        try {
+          node.refresh();
+          Rect rect = new Rect();
+          node.getBoundsInScreen(rect);
+          updateHighlightBoxBounds(rect);
+        } catch (Exception ignored) {
+        }
+      }
+    }
   }
 
   private void removeOverlayView(View v) {
@@ -273,8 +312,15 @@ final class SmartElementPickerOverlay {
                 int dy = (int) (event.getRawY() - downRawY);
                 if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) {
                   dragged = true;
-                  mPillLp.x = Math.max(0, startX + dx);
-                  mPillLp.y = Math.max(0, startY + dy);
+                  DisplayMetrics curDm = mService.getResources().getDisplayMetrics();
+                  int pillW =
+                      mPillView.getWidth() > 0 ? mPillView.getWidth() : v.getWidth();
+                  int pillH =
+                      mPillView.getHeight() > 0 ? mPillView.getHeight() : v.getHeight();
+                  int maxX = Math.max(0, curDm.widthPixels - pillW);
+                  int maxY = Math.max(0, curDm.heightPixels - pillH);
+                  mPillLp.x = Math.max(0, Math.min(maxX, startX + dx));
+                  mPillLp.y = Math.max(0, Math.min(maxY, startY + dy));
                   try {
                     mWindowManager.updateViewLayout(mPillView, mPillLp);
                   } catch (Exception ignored) {
@@ -462,10 +508,10 @@ final class SmartElementPickerOverlay {
   }
 
   private AccessibilityNodeInfo findTargetWindowRootAtPoint(int x, int y) {
+    AccessibilityNodeInfo bestRoot = null;
     try {
       List<AccessibilityWindowInfo> windows = mService.getWindows();
       if (windows != null) {
-        AccessibilityWindowInfo bestWin = null;
         int bestLayer = Integer.MIN_VALUE;
         for (AccessibilityWindowInfo w : windows) {
           if (w == null || w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
@@ -482,20 +528,34 @@ final class SmartElementPickerOverlay {
           }
           String rPkg = r.getPackageName() != null ? r.getPackageName().toString() : "";
           boolean skipSelf = mService.getPackageName().equals(rPkg);
-          r.recycle();
           if (skipSelf) {
+            r.recycle();
             continue;
           }
           if (w.getLayer() >= bestLayer) {
             bestLayer = w.getLayer();
-            bestWin = w;
+            if (bestRoot != null) {
+              try {
+                bestRoot.recycle();
+              } catch (Exception ignored) {
+              }
+            }
+            bestRoot = r;
+          } else {
+            r.recycle();
           }
         }
-        if (bestWin != null) {
-          return bestWin.getRoot();
+        if (bestRoot != null) {
+          return bestRoot;
         }
       }
     } catch (Throwable ignored) {
+      if (bestRoot != null) {
+        try {
+          bestRoot.recycle();
+        } catch (Exception ignored2) {
+        }
+      }
     }
     return mService.getRootInActiveWindow();
   }
@@ -622,7 +682,13 @@ final class SmartElementPickerOverlay {
 
   private void showFineTuneOverlays() {
     ensureHighlightOverlay();
+    if (!mActive) {
+      return;
+    }
     ensurePanelOverlay();
+    if (!mActive) {
+      return;
+    }
     applySelectionAtIndex(mSelectedIndex);
   }
 
@@ -651,9 +717,15 @@ final class SmartElementPickerOverlay {
             PixelFormat.TRANSLUCENT);
     lp.gravity = Gravity.TOP | Gravity.START;
     SelfControlAccessibilityService.applyOverlayCutoutAndInsetFlags(lp);
-    mWindowManager.addView(container, lp);
-    mHighlightContainer = container;
-    mHighlightBox = box;
+    try {
+      mWindowManager.addView(container, lp);
+      mHighlightContainer = container;
+      mHighlightBox = box;
+    } catch (Throwable t) {
+      Log.e(TAG, "Failed attaching highlight overlay", t);
+      stop();
+      return;
+    }
   }
 
   private void ensurePanelOverlay() {
@@ -843,8 +915,14 @@ final class SmartElementPickerOverlay {
             PixelFormat.TRANSLUCENT);
     mPanelLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
     mPanelLp.y = dp(24);
-    mWindowManager.addView(card, mPanelLp);
-    mPanelView = card;
+    try {
+      mWindowManager.addView(card, mPanelLp);
+      mPanelView = card;
+    } catch (Throwable t) {
+      Log.e(TAG, "Failed attaching picker panel overlay", t);
+      stop();
+      return;
+    }
   }
 
   private void applySelectionAtIndex(int index) {
@@ -973,7 +1051,8 @@ final class SmartElementPickerOverlay {
     }
     int[] origin = new int[2];
     mHighlightContainer.getLocationOnScreen(origin);
-    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(rect.width(), rect.height());
+    FrameLayout.LayoutParams lp =
+        new FrameLayout.LayoutParams(Math.max(1, rect.width()), Math.max(1, rect.height()));
     lp.leftMargin = rect.left - origin[0];
     lp.topMargin = rect.top - origin[1];
     mHighlightBox.setLayoutParams(lp);

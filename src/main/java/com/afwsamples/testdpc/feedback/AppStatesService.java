@@ -29,7 +29,7 @@ import androidx.preference.PreferenceManager;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.Util;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -43,9 +43,16 @@ public class AppStatesService extends KeyedAppStatesService {
   private static final String CHANNEL_NAME = "Keyed App States";
 
   @VisibleForTesting static final String TAG = "KeyedAppStates";
+  private static final int MAX_ID_MAPPING_ENTRIES = 256;
 
   private int nextNotificationId = 0;
-  private Map<String, Integer> idMapping = new HashMap<>();
+  private final Map<String, Integer> idMapping =
+      new LinkedHashMap<String, Integer>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+          return size() > MAX_ID_MAPPING_ENTRIES;
+        }
+      };
 
   @Override
   public void onReceive(Collection<ReceivedKeyedAppState> states, boolean requestSync) {
@@ -96,12 +103,14 @@ public class AppStatesService extends KeyedAppStatesService {
     }
   }
 
-  private int getIdForState(ReceivedKeyedAppState state) {
+  private synchronized int getIdForState(ReceivedKeyedAppState state) {
     String key = state.getPackageName() + ":" + state.getKey();
 
-    if (!idMapping.containsKey(key)) {
-      idMapping.put(key, nextNotificationId++);
+    Integer existing = idMapping.get(key);
+    if (existing == null) {
+      existing = nextNotificationId++;
+      idMapping.put(key, existing);
     }
-    return idMapping.get(key);
+    return existing;
   }
 }

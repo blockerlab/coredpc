@@ -19,6 +19,7 @@ import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -59,8 +60,10 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   private static final String TAG = "DeviceAdminService";
   private static final long RECONCILE_INTERVAL_MS = 60_000L;
   private static final long FAST_RECOVER_INTERVAL_MS = 10_000L;
+  private static final long BANKING_WATCHDOG_INTERVAL_MS = 500L;
   private static final String GUARD_CHANNEL_ID = "self_control_guard_channel";
   private static final int GUARD_NOTIFICATION_ID = 9941;
+  private static volatile DeviceAdminService sInstance;
 
   private BroadcastReceiver mPackageChangedReceiver;
   private BroadcastReceiver mSystemEventReceiver;
@@ -71,6 +74,51 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
   private final Handler mHeartbeatHandler = new Handler(Looper.getMainLooper());
+  private final Runnable mBankingWatchdogRunnable =
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Context appCtx = getApplicationContext();
+            if (SelfControlManager.checkBankingA11yPauseWatchdog(appCtx)) {
+              mHeartbeatHandler.postDelayed(this, BANKING_WATCHDOG_INTERVAL_MS);
+            }
+          } catch (Throwable t) {
+            Log.w(TAG, "Error in banking accessibility pause watchdog", t);
+          }
+        }
+      };
+
+  private void startBankingWatchdog() {
+    mHeartbeatHandler.removeCallbacks(mBankingWatchdogRunnable);
+    mHeartbeatHandler.postDelayed(mBankingWatchdogRunnable, 300L);
+  }
+
+  private void stopBankingWatchdog() {
+    mHeartbeatHandler.removeCallbacks(mBankingWatchdogRunnable);
+  }
+
+  public static void notifyBankingPauseStarted(Context context) {
+    DeviceAdminService svc = sInstance;
+    if (svc != null) {
+      svc.mHeartbeatHandler.post(
+          () -> {
+            svc.startBankingWatchdog();
+            svc.updateForegroundGuardState();
+          });
+    }
+  }
+
+  public static void notifyBankingPauseEnded(Context context) {
+    DeviceAdminService svc = sInstance;
+    if (svc != null) {
+      svc.mHeartbeatHandler.post(
+          () -> {
+            svc.stopBankingWatchdog();
+            svc.updateForegroundGuardState();
+          });
+    }
+  }
   private final Runnable mDebouncedPackageReconcileRunnable =
       () -> {
         try {
@@ -95,7 +143,8 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
             SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
             SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
             if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
-                .isServiceConnected()) {
+                    .isServiceConnected()
+                && !SelfControlManager.isBankingA11yPauseActive(appContext)) {
               SelfControlManager.healStuckAccessibilityServices(
                   appContext, false, "HeartbeatWatchdog");
             }
@@ -108,6 +157,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
               Context appContext = getApplicationContext();
               if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
                       .isServiceConnected()
+                  && !SelfControlManager.isBankingA11yPauseActive(appContext)
                   && SelfControlManager.isLockAccessibilityInSettingsEnabled(appContext)) {
                 nextDelay = FAST_RECOVER_INTERVAL_MS;
               }
@@ -121,6 +171,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   @Override
   public void onCreate() {
     super.onCreate();
+    sInstance = this;
     updateForegroundGuardState();
     registerPackageChangesReceiver();
     registerDirectBinderLauncherCallback();
@@ -130,16 +181,21 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     registerWifiNetworkCallback();
     SelfControlManager.applyBrowserAndWebViewPolicies(this);
     SelfControlManager.reconcileAccessibilityTamperGuard(this);
+    if (SelfControlManager.isBankingA11yPauseActive(this)) {
+      startBankingWatchdog();
+    }
     if (SelfControlManager.isCaptivePortalAssistActive(this)) {
       SelfControlManager.finishCaptivePortalAssist(this, "Service start");
     }
     mHeartbeatHandler.post(mReconcileRunnable);
     mHeartbeatHandler.postDelayed(
         () -> {
+          Context appContext = getApplicationContext();
           if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
-              .isServiceConnected()) {
+                  .isServiceConnected()
+              && !SelfControlManager.isBankingA11yPauseActive(appContext)) {
             SelfControlManager.healStuckAccessibilityServices(
-                getApplicationContext(), true, "DeviceAdminService.onCreate");
+                appContext, true, "DeviceAdminService.onCreate");
           }
         },
         900L);
@@ -148,6 +204,10 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   @Override
   public void onDestroy() {
     super.onDestroy();
+    if (sInstance == this) {
+      sInstance = null;
+    }
+    stopBankingWatchdog();
     mHeartbeatHandler.removeCallbacks(mReconcileRunnable);
     mHeartbeatHandler.removeCallbacks(mDebouncedPackageReconcileRunnable);
     unregisterPackageChangesReceiver();
@@ -199,7 +259,12 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
               public void onOpChanged(String op, String packageName) {
                 if (AppOpsManager.OPSTR_GET_USAGE_STATS.equals(op)) {
                   Log.i(TAG, "AppOps changed for OPSTR_GET_USAGE_STATS on package: " + packageName);
-                  SelfControlManager.reconcileUsageStatsGuard(getApplicationContext(), packageName);
+                  Context appCtx = getApplicationContext();
+                  SelfControlManager.reconcileUsageStatsGuard(appCtx, packageName);
+                  if (SelfControlManager.isBankingA11yPauseActive(appCtx)
+                      && !SelfControlManager.hasUsageStatsPermission(appCtx)) {
+                    SelfControlManager.endBankingA11yPause(appCtx, "Usage access revoked");
+                  }
                 }
               }
             };
@@ -228,7 +293,11 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     try {
       Context context = getApplicationContext();
       if (!SelfControlManager.needsActiveBackgroundGuard(context)) {
-        stopForeground(true);
+        if (VERSION.SDK_INT >= VERSION_CODES.N) {
+          stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        } else {
+          stopForeground(true);
+        }
         return;
       }
       NotificationManager nm =
@@ -319,12 +388,20 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     intentFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
     intentFilter.addDataScheme("package");
     mPackageChangedReceiver = new PackageMonitorReceiver();
-    getApplicationContext().registerReceiver(mPackageChangedReceiver, intentFilter);
+    Context appContext = getApplicationContext();
+    if (VERSION.SDK_INT >= VERSION_CODES.TIRAMISU) {
+      appContext.registerReceiver(mPackageChangedReceiver, intentFilter, Context.RECEIVER_NOT_EXPORTED);
+    } else {
+      appContext.registerReceiver(mPackageChangedReceiver, intentFilter);
+    }
   }
 
   private void unregisterPackageChangesReceiver() {
     if (mPackageChangedReceiver != null) {
-      getApplicationContext().unregisterReceiver(mPackageChangedReceiver);
+      try {
+        getApplicationContext().unregisterReceiver(mPackageChangedReceiver);
+      } catch (IllegalArgumentException ignored) {
+      }
       mPackageChangedReceiver = null;
     }
   }
@@ -332,6 +409,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
   private void registerSystemEventReceiver() {
     IntentFilter filter = new IntentFilter();
     filter.addAction(Intent.ACTION_SCREEN_ON);
+    filter.addAction(Intent.ACTION_SCREEN_OFF);
     filter.addAction(Intent.ACTION_USER_PRESENT);
     filter.addAction(Intent.ACTION_TIME_TICK);
     filter.addAction(Intent.ACTION_TIME_CHANGED);
@@ -346,6 +424,11 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
           public void onReceive(Context context, Intent intent) {
             try {
               Context appContext = context.getApplicationContext();
+              String action = intent != null ? intent.getAction() : null;
+              if (Intent.ACTION_SCREEN_OFF.equals(action)
+                  && SelfControlManager.isBankingA11yPauseActive(appContext)) {
+                SelfControlManager.endBankingA11yPause(appContext, "Screen turned off");
+              }
               SelfControlManager.reconcileSmartInstallPackages(appContext);
               SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
               updateForegroundGuardState();
@@ -354,14 +437,19 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
             }
           }
         };
-    getApplicationContext().registerReceiver(mSystemEventReceiver, filter);
+    Context appContext = getApplicationContext();
+    if (VERSION.SDK_INT >= VERSION_CODES.TIRAMISU) {
+      appContext.registerReceiver(mSystemEventReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+    } else {
+      appContext.registerReceiver(mSystemEventReceiver, filter);
+    }
   }
 
   private void unregisterSystemEventReceiver() {
     if (mSystemEventReceiver != null) {
       try {
         getApplicationContext().unregisterReceiver(mSystemEventReceiver);
-      } catch (Exception ignored) {
+      } catch (IllegalArgumentException ignored) {
       }
       mSystemEventReceiver = null;
     }
@@ -414,6 +502,8 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
   @Override
   protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
-    new ShellCommand(getApplicationContext(), writer, args).run();
+    if (writer != null) {
+      writer.println("CoreDPC DeviceAdminService: shell command interface disabled for security.");
+    }
   }
 }

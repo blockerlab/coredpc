@@ -17,7 +17,6 @@ interstellar proxy
 lifetime free vpn
 nebula proxy
 nordvpn extension
-oxx vpn proxy
 proxy browser
 rammerhead proxy
 residential vpn

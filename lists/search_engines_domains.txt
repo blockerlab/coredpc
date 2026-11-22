@@ -22,7 +22,6 @@ sogou.com
 so.com
 360.cn
 haosou.com
-mail.ru
 go.mail.ru
 rambler.ru
 petalsearch.com
@@ -49,16 +48,9 @@ walla.co.il
 wp.pl
 onet.pl
 interia.pl
-sapo.pt
 libero.it
 virgilio.it
 tiscali.it
-orange.fr
-free.fr
-web.de
-gmx.net
-gmx.com
-t-online.de
 freenet.de
 fireball.de
 suchen.de
@@ -163,9 +155,6 @@ askboth.com
 askkids.com
 astiango.com
 austronaut.at
-avast.com
-avg.com
-avira.com
 avira.net
 azione.jp
 b1.org
@@ -183,17 +172,14 @@ blogdigger.com
 blogpulse.com
 bluewin.ch
 boardreader.com
-bt.com
 buscar.com.br
 canoe.ca
 carrot2.org
 casttv.com
-ccu.edu.tw
 ceek.jp
 centil-europe.at
 centil-europe.ch
 cercato.it
-charter.net
 chatzum.com
 chedot.com
 claro-search.com
@@ -203,13 +189,11 @@ clix.pt
 cluuz.com
 codavr.ru
 colorof.com
-comcast.net
 compfight.com
 compuserve.com
 conduit.com
 cosmoage.com
 crawler.com
-creativecommons.org
 cristalys.com
 cs.com
 daemon-search.com
@@ -225,7 +209,6 @@ delta-search.com
 deutscheseiten.de
 devilfinder.com
 die-kraehe.de
-digg.com
 digibib.net
 dir.com
 directory-hound.com
@@ -263,7 +246,6 @@ excite.es
 excite.fr
 excite.it
 excite.nl
-f-secure.com
 facemoods.com
 facesaerch.com
 factbites.com
@@ -277,7 +259,6 @@ financiero.de
 finday.com
 findelio.com
 findhurtig.dk
-findicons.com
 findsounds.com
 findx.com
 firstsfind.com
@@ -322,7 +303,6 @@ gowiz.eu
 goyellow.de
 graball.com
 greenmaven.com
-gsc.q
 hakia.com
 handycafe.com
 hao123.com
@@ -348,7 +328,6 @@ imense.com
 imente.com
 imesh.com
 iminent.com
-in.ua
 inbox.com
 incogna.com
 incredibar.com
@@ -358,7 +337,6 @@ infoseek.fr
 infospace.com
 infotiger.com
 inspsearch.com
-intute.ac.uk
 iol.pt
 ipl.org
 iplay.com
@@ -388,7 +366,6 @@ kidrex.org
 kingsoft.jp
 kiwee.com
 klaboseni.cz
-kobe-u.ac.jp
 kwzf.net
 laban.vn
 labnol.org
@@ -398,7 +375,6 @@ laquadrature.net
 latne.lv
 leit.is
 lemoteur.fr
-lenovo.com
 leonardo.it
 lexisweb.com
 lexxe.com
@@ -439,18 +415,15 @@ morfeo.sk
 mozbot.co.uk
 mozbot.com
 mozbot.fr
-msn.com
 multisearching.com
 mundusearch.com
 mwmbl.org
 myallsearch.com
 mysearch.com
-myspace.com
 myway.com
 mywebsearch.com
 nan.so
 nate.com
-ne.jp
 need2find.com
 neeva.com
 nerdydata.com
@@ -462,7 +435,6 @@ newslookup.com
 nifty.com
 nigma.ru
 nihilscio.it
-nintendo.co.jp
 odiasearch.com
 oeko-anbieter.de
 offerbox.com
@@ -518,7 +490,6 @@ rediff.com
 redz.com
 reference.com
 refseek.com
-rf.gd
 rightdao.com
 riksdelen.se
 ripple.org
@@ -587,7 +558,6 @@ smartshopping.com
 snap.do
 snappyfingers.com
 social-searcher.com
-softonic.com
 soku.com
 soorsa.com
 soso.com
@@ -630,7 +600,6 @@ terra.es
 thenet1.com
 thiv.net
 thunderstone.com
-tineye.com
 tinker.com
 tiscali.cz
 tixuma.de
@@ -653,10 +622,7 @@ twingine.com
 twingly.com
 twipho.net
 twithority.com
-ucr.edu
-umbc.edu
 unbubble.eu
-uni-hannover.de
 uol.com.br
 url.org
 username.ro
@@ -666,7 +632,6 @@ vatrouver.com
 vebidoo.de
 vector.us
 verbase.com
-verizon.com
 veryicon.com
 vi-view.com
 vigoos.com
@@ -693,7 +658,6 @@ webssearches.com
 webwombat.com.au
 wedoo.com
 wiki.com
-winamp.com
 wink.com
 witch.de
 woopie.jp
@@ -719,13 +683,11 @@ yometa.com
 yottos.ru
 youdao.com
 yougoo.fr
-yummly.com
 zanran.com
 zeekly.com
 zeppy.io
 zhongsou.com
 zoek.nl
-zonealarm.com
 zoohoo.cz
 zoominfo.com
 zum.com

@@ -22,7 +22,6 @@ sogou.com
 so.com
 360.cn
 haosou.com
-mail.ru
 go.mail.ru
 rambler.ru
 petalsearch.com
@@ -49,16 +48,9 @@ walla.co.il
 wp.pl
 onet.pl
 interia.pl
-sapo.pt
 libero.it
 virgilio.it
 tiscali.it
-orange.fr
-free.fr
-web.de
-gmx.net
-gmx.com
-t-online.de
 freenet.de
 fireball.de
 suchen.de

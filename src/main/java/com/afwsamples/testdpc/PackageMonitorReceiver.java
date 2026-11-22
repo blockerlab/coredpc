@@ -16,12 +16,23 @@ public class PackageMonitorReceiver extends BroadcastReceiver {
 
   @Override
   public void onReceive(Context context, Intent intent) {
+    if (context == null || intent == null) {
+      return;
+    }
     String action = intent.getAction();
+    if (action == null) {
+      return;
+    }
+    Context appContext =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
     if (Intent.ACTION_PACKAGE_REPLACED.equals(action)) {
       String updated = getPackageNameFromIntent(intent);
       if (!TextUtils.isEmpty(updated)) {
-        SelfControlManager.onProtectedPackageUpdated(context.getApplicationContext(), updated);
+        SelfControlManager.onProtectedPackageUpdated(appContext, updated);
       }
+      SelfControlManager.applyBrowserAndWebViewPolicies(appContext);
+      SelfControlManager.reconcileUnmanagedBrowsers(appContext);
+      SelfControlManager.reconcileSmartInstallPackages(appContext);
       return;
     }
     if (!Intent.ACTION_PACKAGE_ADDED.equals(action)
@@ -37,7 +48,11 @@ public class PackageMonitorReceiver extends BroadcastReceiver {
       return;
     }
     if (Intent.ACTION_PACKAGE_ADDED.equals(action)) {
-      SelfControlManager.onNewPackageInstalled(context, packageName);
+      SelfControlManager.onNewPackageInstalled(appContext, packageName);
+    } else if (Intent.ACTION_PACKAGE_REMOVED.equals(action)) {
+      SelfControlManager.applyBrowserAndWebViewPolicies(appContext);
+      SelfControlManager.reconcileUnmanagedBrowsers(appContext);
+      SelfControlManager.reconcileSmartInstallPackages(appContext);
     }
     // Suppress developer diagnostic "package changed/added" notifications from status bar
   }

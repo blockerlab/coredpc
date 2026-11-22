@@ -17,6 +17,6 @@
 
 <paths>
     <files-path path="media/" name="media" />
-    <files-path path="/" name="allfiles" />
-    <cache-path path="/" name="cache" />
+    <files-path path="ota/" name="ota" />
+    <cache-path path="backups/" name="backups" />
 </paths>

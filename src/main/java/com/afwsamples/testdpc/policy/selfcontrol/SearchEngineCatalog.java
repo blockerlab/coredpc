@@ -2,7 +2,6 @@ package com.afwsamples.testdpc.policy.selfcontrol;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.text.TextUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -65,7 +64,12 @@ public class SearchEngineCatalog {
               "google.com", "google.co.uk", "google.ca", "google.de", "google.fr",
               "google.it", "google.es", "google.nl", "google.com.au", "google.co.in",
               "google.co.jp", "google.com.br", "google.com.mx", "google.ru", "google.pl",
-              "cse.google.com"
+              "google.com.tr", "google.co.kr", "google.com.sa", "google.com.eg", "google.com.ar",
+              "google.se", "google.ch", "google.be", "google.at", "google.ae",
+              "google.com.sg", "google.com.tw", "google.com.hk", "google.co.id", "google.co.th",
+              "google.com.vn", "google.com.ua", "google.co.za", "google.co.nz", "google.ie",
+              "google.pt", "google.gr", "google.cz", "google.ro", "google.hu",
+              "google.dk", "google.fi", "google.no", "cse.google.com"
           },
           true,
           true,
@@ -93,7 +97,7 @@ public class SearchEngineCatalog {
           new String[] {"search.brave.com"},
           false,
           true,
-          "https://search.brave.com/search?q={searchTerms}"),
+          "https://search.brave.com/search?q={searchTerms}&safesearch=strict"),
       new MajorEngine(
           "startpage",
           "Startpage",
@@ -154,7 +158,7 @@ public class SearchEngineCatalog {
           "searx",
           "SearX / SearXNG",
           "Decentralized metasearch aggregators (⚠️ Unfiltered proxy instances)",
-          new String[] {"searx.me", "searx.org", "searxng.org", "searx.be", "searx.info", "priv.au", " searx.work", "searx.tiekoetter.com"},
+          new String[] {"searx.me", "searx.org", "searxng.org", "searx.be", "searx.info", "priv.au", "searx.work", "searx.tiekoetter.com"},
           false,
           false,
           "https://searx.be/search?q={searchTerms}"),
@@ -185,13 +189,12 @@ public class SearchEngineCatalog {
       "gibiru.com", "metager.org", "metager.de", "dogpile.com", "webcrawler.com", "info.com",
       "ask.com", "ask.co.uk", "aol.com", "aolsearch.com", "naver.com", "daum.net",
       "seznam.cz", "coccoc.com", "sogou.com", "so.com", "360.cn", "haosou.com",
-      "mail.ru", "go.mail.ru", "rambler.ru", "petalsearch.com", "lukol.com", "ahmia.fi",
+      "go.mail.ru", "rambler.ru", "petalsearch.com", "lukol.com", "ahmia.fi",
       "tor.link", "onionlandsearchengine.com", "onionsearchengine.com", "millionshort.com",
       "oscobo.co.uk", "infinitysearch.co", "hulbee.com", "monocles.de", "etools.ch",
       "entireweb.com", "zapmeta.com", "yippy.com", "exalead.com", "fresheye.com",
       "goo.ne.jp", "rakuten.co.jp", "auone.jp", "walla.co.il", "wp.pl", "onet.pl",
-      "interia.pl", "sapo.pt", "libero.it", "virgilio.it", "tiscali.it", "orange.fr",
-      "free.fr", "web.de", "gmx.net", "gmx.com", "t-online.de", "freenet.de",
+      "interia.pl", "libero.it", "virgilio.it", "tiscali.it", "freenet.de",
       "fireball.de", "suchen.de", "eniro.se", "kvasir.no", "startsiden.no", "jubii.dk",
       "ilse.nl", "vinden.nl", "zoeken.nl", "najdi.si", "centrum.cz", "zoznam.sk",
       "ok.hu", "meta.ua", "all.by", "lycos.com", "metacrawler.com", "excite.com",
@@ -218,115 +221,108 @@ public class SearchEngineCatalog {
       "apexoo.com", "apocalx.net", "apollo.lv", "apollo7.co.uk", "apollo7.de", "aport.ru",
       "arama.com", "arcano.net", "arcor.de", "arianna.com", "aristotele.net", "ask.co.uk",
       "ask.com", "askboth.com", "askkids.com", "astiango.com", "auone.jp", "austronaut.at",
-      "avast.com", "avg.com", "avira.com", "avira.net", "azione.jp", "b1.org",
-      "babygo.fr", "babylon.com", "base-search.net", "behjoo.com", "behold.cc", "benefind.de",
-      "biomed-search.com", "blackle.com", "blekko.com", "blinde-kuh.de", "blinkx.com", "blippex.org",
-      "blogdigger.com", "blogpulse.com", "bluewin.ch", "boardreader.com", "bt.com", "buscar.com.br",
-      "canoe.ca", "carrot2.org", "casttv.com", "ccu.edu.tw", "ceek.jp", "centil-europe.at",
-      "centil-europe.ch", "centrum.cz", "cercato.it", "charter.net", "chatzum.com", "chedot.com",
+      "avira.net", "azione.jp", "b1.org", "babygo.fr", "babylon.com", "base-search.net",
+      "behjoo.com", "behold.cc", "benefind.de", "biomed-search.com", "blackle.com", "blekko.com",
+      "blinde-kuh.de", "blinkx.com", "blippex.org", "blogdigger.com", "blogpulse.com", "bluewin.ch",
+      "boardreader.com", "buscar.com.br", "canoe.ca", "carrot2.org", "casttv.com", "ceek.jp",
+      "centil-europe.at", "centil-europe.ch", "centrum.cz", "cercato.it", "chatzum.com", "chedot.com",
       "claro-search.com", "clewwa.de", "clipflakes.tv", "clix.pt", "cluuz.com", "coccoc.com",
-      "codavr.ru", "colorof.com", "comcast.net", "compfight.com", "compuserve.com", "conduit.com",
-      "cosmoage.com", "crawler.com", "creativecommons.org", "cristalys.com", "cs.com", "cuil.com",
-      "daemon-search.com", "darkoogle.com", "dasoertliche.de", "dastelefonbuch.de", "daum.net", "deeperweb.com",
-      "delfi.ee", "delfi.lt", "delfi.lv", "deligoo.de", "delta-search.com", "deutscheseiten.de",
-      "devilfinder.com", "die-kraehe.de", "digg.com", "digibib.net", "dir.com", "directory-hound.com",
-      "diri.bg", "disconnect.me", "discounto.de", "dmoz.org", "dogpile.com", "dolphin-browser.jp",
-      "doona.fr", "draze.com", "earthlink.net", "echonimo.com", "ecloud.global", "ecofreek.com",
-      "egerin.com", "ekoru.org", "elisa.net", "ellpedia.com", "elmundo.es", "elocalfinder.com",
-      "eniro.se", "entireweb.com", "enxogo.com", "eo.st", "epicbrowser.com", "epicsearch.in",
-      "etools.ch", "eudict.eu", "eurip.com", "euroseek.com", "everyclick.com", "everystockphoto.com",
-      "exactseek.com", "exalead.com", "exalead.fr", "excite.co.jp", "excite.co.uk", "excite.com",
-      "excite.de", "excite.es", "excite.fr", "excite.it", "excite.nl", "f-secure.com",
-      "facemoods.com", "facesaerch.com", "factbites.com", "faroo.com", "fastbot.de", "fastbrowsersearch.com",
-      "fastweb.it", "fbdownloader.com", "fejus.com", "financiero.de", "finday.com", "findelio.com",
-      "findhurtig.dk", "findicons.com", "findsounds.com", "findx.com", "fireball.de", "firstsfind.com",
-      "fixsuche.de", "flix.de", "fmworld.net", "foofind.is", "fooooo.com", "fooxx.com",
-      "forelook.com", "forestle.mobi", "forestle.org", "forumkereso.hu", "foxtab.com", "francite.com",
-      "free.fr", "freecause.com", "freenet.de", "fresheye.com", "friendfeed.com", "frogfind.com",
+      "codavr.ru", "colorof.com", "compfight.com", "compuserve.com", "conduit.com", "cosmoage.com",
+      "crawler.com", "cristalys.com", "cs.com", "cuil.com", "daemon-search.com", "darkoogle.com",
+      "dasoertliche.de", "dastelefonbuch.de", "daum.net", "deeperweb.com", "delfi.ee", "delfi.lt",
+      "delfi.lv", "deligoo.de", "delta-search.com", "deutscheseiten.de", "devilfinder.com", "die-kraehe.de",
+      "digibib.net", "dir.com", "directory-hound.com", "diri.bg", "disconnect.me", "discounto.de",
+      "dmoz.org", "dogpile.com", "dolphin-browser.jp", "doona.fr", "draze.com", "earthlink.net",
+      "echonimo.com", "ecloud.global", "ecofreek.com", "egerin.com", "ekoru.org", "elisa.net",
+      "ellpedia.com", "elmundo.es", "elocalfinder.com", "eniro.se", "entireweb.com", "enxogo.com",
+      "eo.st", "epicbrowser.com", "epicsearch.in", "etools.ch", "eudict.eu", "eurip.com",
+      "euroseek.com", "everyclick.com", "everystockphoto.com", "exactseek.com", "exalead.com", "exalead.fr",
+      "excite.co.jp", "excite.co.uk", "excite.com", "excite.de", "excite.es", "excite.fr",
+      "excite.it", "excite.nl", "facemoods.com", "facesaerch.com", "factbites.com", "faroo.com",
+      "fastbot.de", "fastbrowsersearch.com", "fastweb.it", "fbdownloader.com", "fejus.com", "financiero.de",
+      "finday.com", "findelio.com", "findhurtig.dk", "findsounds.com", "findx.com", "fireball.de",
+      "firstsfind.com", "fixsuche.de", "flix.de", "fmworld.net", "foofind.is", "fooooo.com",
+      "fooxx.com", "forelook.com", "forestle.mobi", "forestle.org", "forumkereso.hu", "foxtab.com",
+      "francite.com", "freecause.com", "freenet.de", "fresheye.com", "friendfeed.com", "frogfind.com",
       "funmoods.com", "fuzzfind.com", "fzk.de", "geegain.com", "genieo.com", "geona.com",
       "geona.net", "gfsoso.com", "giapeto.com", "gibiru.com", "gigablast.com", "givewater.com",
-      "gizike.hu", "gjlg.com", "glarysoft.com", "globososo.com", "gmx.com", "gmx.net",
-      "gnadenmeer.de", "gokookygo.net", "gomeo.com", "goodsearch.com", "goofram.com", "gooofullsearch.com",
-      "gooru.pl", "gopher.com", "gougou.com", "gowiz.eu", "goyellow.de", "graball.com",
-      "greenmaven.com", "gsc.q", "hakia.com", "handycafe.com", "hao123.com", "haosou.com",
-      "heapr.com", "hidemysearches.com", "highbeam.com", "hispavista.com", "hit-parade.com", "hiyo.com",
-      "holmes.ge", "hooseek.com", "hotbot.com", "hulbee.com", "iboogie.com", "icerocket.com",
-      "iconfinder.com", "iconlet.com", "icons-search.com", "iconseeker.com", "iconspedia.com", "icq.com",
-      "ifacnet.com", "ilse.nl", "iltrovatore.it", "imense.com", "imente.com", "imesh.com",
-      "iminent.com", "in.ua", "inbox.com", "incogna.com", "incredibar.com", "incredimail.com",
-      "inetmonster.com", "infinitysearch.co", "info.com", "infoseek.fr", "infospace.com", "infotiger.com",
-      "inspsearch.com", "interia.pl", "intute.ac.uk", "iol.pt", "ipl.org", "iplay.com",
-      "isearch.com", "iseek.com", "isodelen.se", "iusseek.com", "iwwb.de", "ixquick.com",
-      "ixquick.de", "jaan.be", "jabse.com", "jamasp.com", "johu.hu", "jojoyou.org",
-      "jubii.dk", "jungle-spider.de", "junglekey.com", "junglekey.fr", "juno.com", "jword.jp",
-      "jyxo.cz", "k9safesearch.com", "kanoodle.com", "kartoo.com", "kataweb.it", "kensaq.com",
-      "kidrex.org", "kingsoft.jp", "kiwee.com", "klaboseni.cz", "kobe-u.ac.jp", "kvasir.no",
+      "gizike.hu", "gjlg.com", "glarysoft.com", "globososo.com", "gnadenmeer.de", "gokookygo.net",
+      "gomeo.com", "goodsearch.com", "goofram.com", "gooofullsearch.com", "gooru.pl", "gopher.com",
+      "gougou.com", "gowiz.eu", "goyellow.de", "graball.com", "greenmaven.com", "hakia.com",
+      "handycafe.com", "hao123.com", "haosou.com", "heapr.com", "hidemysearches.com", "highbeam.com",
+      "hispavista.com", "hit-parade.com", "hiyo.com", "holmes.ge", "hooseek.com", "hotbot.com",
+      "hulbee.com", "iboogie.com", "icerocket.com", "iconfinder.com", "iconlet.com", "icons-search.com",
+      "iconseeker.com", "iconspedia.com", "icq.com", "ifacnet.com", "ilse.nl", "iltrovatore.it",
+      "imense.com", "imente.com", "imesh.com", "iminent.com", "inbox.com", "incogna.com",
+      "incredibar.com", "incredimail.com", "inetmonster.com", "infinitysearch.co", "info.com", "infoseek.fr",
+      "infospace.com", "infotiger.com", "inspsearch.com", "interia.pl", "iol.pt", "ipl.org",
+      "iplay.com", "isearch.com", "iseek.com", "isodelen.se", "iusseek.com", "iwwb.de",
+      "ixquick.com", "ixquick.de", "jaan.be", "jabse.com", "jamasp.com", "johu.hu",
+      "jojoyou.org", "jubii.dk", "jungle-spider.de", "junglekey.com", "junglekey.fr", "juno.com",
+      "jword.jp", "jyxo.cz", "k9safesearch.com", "kanoodle.com", "kartoo.com", "kataweb.it",
+      "kensaq.com", "kidrex.org", "kingsoft.jp", "kiwee.com", "klaboseni.cz", "kvasir.no",
       "kwzf.net", "laban.vn", "labnol.org", "laiesken.net", "lapozz.hu", "laquadrature.net",
-      "latne.lv", "leit.is", "lemoteur.fr", "lenovo.com", "leonardo.it", "lexisweb.com",
-      "lexxe.com", "libero.it", "lilo.org", "lixam.de", "ljpoisk.ru", "lo.st",
-      "lookallweb.com", "lookany.com", "lookseek.com", "looksmart.com", "lukol.com", "lullar.com",
-      "luna.tv", "lycos.com", "maailm.com", "macroglossa.com", "magentic.com", "magportal.com",
-      "mail.ru", "mamma.com", "managedq.com", "manyget.com", "meinestadt.de", "merobase.com",
-      "meta-spinner.de", "meta.ua", "metabear.ru", "metabot.ru", "metabrain.ru", "metacrawler.com",
-      "metacrawler.de", "metager.de", "metager.org", "metager2.de", "metascroll.com", "metaseek.nl",
-      "meteora.de", "ministerien.net", "mirostart.com", "mister-wong.com", "mister-wong.de", "monocles.de",
-      "monstercrawler.com", "moresearch.biz", "morfeo.sk", "mozbot.co.uk", "mozbot.com", "mozbot.fr",
-      "msn.com", "multisearching.com", "mundusearch.com", "mwmbl.org", "myallsearch.com", "mysearch.com",
-      "myspace.com", "myway.com", "mywebsearch.com", "najdi.si", "nan.so", "nate.com",
-      "naver.com", "ne.jp", "need2find.com", "neeva.com", "nerdydata.com", "neti.ee",
-      "netluchs.de", "netscape.com", "netsprint.pl", "newslookup.com", "nifty.com", "nigma.ru",
-      "nihilscio.it", "nintendo.co.jp", "odiasearch.com", "oeko-anbieter.de", "offerbox.com", "ok.hu",
+      "latne.lv", "leit.is", "lemoteur.fr", "leonardo.it", "lexisweb.com", "lexxe.com",
+      "libero.it", "lilo.org", "lixam.de", "ljpoisk.ru", "lo.st", "lookallweb.com",
+      "lookany.com", "lookseek.com", "looksmart.com", "lukol.com", "lullar.com", "luna.tv",
+      "lycos.com", "maailm.com", "macroglossa.com", "magentic.com", "magportal.com", "mamma.com",
+      "managedq.com", "manyget.com", "meinestadt.de", "merobase.com", "meta-spinner.de", "meta.ua",
+      "metabear.ru", "metabot.ru", "metabrain.ru", "metacrawler.com", "metacrawler.de", "metager.de",
+      "metager.org", "metager2.de", "metascroll.com", "metaseek.nl", "meteora.de", "ministerien.net",
+      "mirostart.com", "mister-wong.com", "mister-wong.de", "monocles.de", "monstercrawler.com", "moresearch.biz",
+      "morfeo.sk", "mozbot.co.uk", "mozbot.com", "mozbot.fr", "multisearching.com", "mundusearch.com",
+      "mwmbl.org", "myallsearch.com", "mysearch.com", "myway.com", "mywebsearch.com", "najdi.si",
+      "nan.so", "nate.com", "naver.com", "need2find.com", "neeva.com", "nerdydata.com",
+      "neti.ee", "netluchs.de", "netscape.com", "netsprint.pl", "newslookup.com", "nifty.com",
+      "nigma.ru", "nihilscio.it", "odiasearch.com", "oeko-anbieter.de", "offerbox.com", "ok.hu",
       "omgili.com", "omnimedicalsearch.com", "onelook.com", "onesearch.com", "oneseek.de", "onet.pl",
       "onionlandsearchengine.com", "onionsearchengine.com", "online.no", "only-search.com", "oolone.com", "opentext.com",
-      "optuszoo.com.au", "orange.es", "orange.fr", "oscobo.co.uk", "oskope.com", "panjoy.com",
-      "paperball.de", "parseek.com", "pcriot.com", "pdffinder.net", "peekyou.com", "peoplecheck.de",
-      "peoplepc.com", "pepesearch.com", "pesquisar.org", "petalsearch.com", "picfindr.com", "picfog.com",
-      "picsearch.com", "pipl.com", "pixolu.de", "plazoo.com", "plusnetwork.com", "poisk.ru",
-      "polycola.com", "polymeta.com", "pptsearch365.com", "presearch.com", "printfu.org", "privacywall.org",
-      "private.sh", "qbyrd.com", "qip.ru", "qmamu.com", "qrobe.it", "qsensei.com",
-      "qualigo.at", "qualigo.ch", "qualigo.de", "qualigo.nl", "qualityimagesearch.com", "quertle.info",
-      "querycat.com", "radioscout.org", "rakuten.co.jp", "rambler.ru", "recipebridge.com", "rediff.com",
-      "redz.com", "reference.com", "refseek.com", "rf.gd", "rightdao.com", "riksdelen.se",
-      "ripple.org", "roozzy.com", "roysearch.com", "rpmfind.net", "rr.com", "rsssearchhub.com",
-      "safehomepage.com", "salam.ir", "sapo.pt", "scandoo.com", "scirus.com", "scour.com",
-      "scrubtheweb.com", "search-results.com", "search.ch", "search.com", "search.ee", "search.io",
-      "search66.com", "searchalot.com", "searchboth.net", "searchcanvas.com", "searchco.de", "searchcompletion.com",
-      "searchencrypt.com", "searches.com", "searchezee.com", "searchgby.com", "searchhippo.com", "searchirc.com",
-      "searchlock.com", "searchmedica.co.uk", "searchmobileonline.com", "searchnigeria.net", "searchqu.com", "searchteam.com",
-      "searchy.co.uk", "searchya.com", "seeaarch.com", "seek.fr", "seek.se", "seekfu.com",
-      "seeks-project.info", "seesaa.jp", "seesources.com", "semager.de", "sency.com", "sengine.info",
-      "setooz.com", "seznam.cz", "sgyba.com", "sharelook.fr", "shodanhq.com", "sify.com",
-      "silobreaker.com", "similarpages.com", "similarsitesearch.com", "similicio.us", "simmani.com", "sitedebusca.com",
-      "siteslikesites.com", "skynet.be", "slidefinder.net", "slider.com", "slikk.com", "sm.cn",
-      "sm.de", "smartaddressbar.com", "smartshopping.com", "snap.do", "snappyfingers.com", "so.com",
-      "social-searcher.com", "softonic.com", "sogou.com", "soku.com", "soorsa.com", "soso.com",
-      "spacetime.com", "speedbit.com", "sperse.com", "spezify.com", "spokeo.com", "sputnik.ru",
-      "spysee.jp", "squikoo.com", "squishysquashysearch.com", "srpko.com", "stagram.com", "start.fyi",
-      "startab.me", "startpagina.nl", "startsiden.no", "startupbin.com", "stinkyteddy.com", "stylig.com",
-      "suche.info", "suchen.de", "suchmaschine.com", "suchnase.de", "surfcanyon.com", "surfwax.com",
-      "sweetim.com", "sweetsearch.com", "sysoon.com", "t-online.de", "talimba.com", "talktalk.co.uk",
-      "targ8.com", "tarmot.com", "tattoodle.com", "tdc.dk", "technorati.com", "teoma.com",
-      "terra.cl", "terra.com", "terra.com.br", "terra.es", "thenet1.com", "thiv.net",
-      "thunderstone.com", "tineye.com", "tinker.com", "tiscali.cz", "tiscali.it", "tixuma.de",
+      "optuszoo.com.au", "orange.es", "oscobo.co.uk", "oskope.com", "panjoy.com", "paperball.de",
+      "parseek.com", "pcriot.com", "pdffinder.net", "peekyou.com", "peoplecheck.de", "peoplepc.com",
+      "pepesearch.com", "pesquisar.org", "petalsearch.com", "picfindr.com", "picfog.com", "picsearch.com",
+      "pipl.com", "pixolu.de", "plazoo.com", "plusnetwork.com", "poisk.ru", "polycola.com",
+      "polymeta.com", "pptsearch365.com", "presearch.com", "printfu.org", "privacywall.org", "private.sh",
+      "qbyrd.com", "qip.ru", "qmamu.com", "qrobe.it", "qsensei.com", "qualigo.at",
+      "qualigo.ch", "qualigo.de", "qualigo.nl", "qualityimagesearch.com", "quertle.info", "querycat.com",
+      "radioscout.org", "rakuten.co.jp", "rambler.ru", "recipebridge.com", "rediff.com", "redz.com",
+      "reference.com", "refseek.com", "rightdao.com", "riksdelen.se", "ripple.org", "roozzy.com",
+      "roysearch.com", "rpmfind.net", "rr.com", "rsssearchhub.com", "safehomepage.com", "salam.ir",
+      "scandoo.com", "scirus.com", "scour.com", "scrubtheweb.com", "search-results.com", "search.ch",
+      "search.com", "search.ee", "search.io", "search66.com", "searchalot.com", "searchboth.net",
+      "searchcanvas.com", "searchco.de", "searchcompletion.com", "searchencrypt.com", "searches.com", "searchezee.com",
+      "searchgby.com", "searchhippo.com", "searchirc.com", "searchlock.com", "searchmedica.co.uk", "searchmobileonline.com",
+      "searchnigeria.net", "searchqu.com", "searchteam.com", "searchy.co.uk", "searchya.com", "seeaarch.com",
+      "seek.fr", "seek.se", "seekfu.com", "seeks-project.info", "seesaa.jp", "seesources.com",
+      "semager.de", "sency.com", "sengine.info", "setooz.com", "seznam.cz", "sgyba.com",
+      "sharelook.fr", "shodanhq.com", "sify.com", "silobreaker.com", "similarpages.com", "similarsitesearch.com",
+      "similicio.us", "simmani.com", "sitedebusca.com", "siteslikesites.com", "skynet.be", "slidefinder.net",
+      "slider.com", "slikk.com", "sm.cn", "sm.de", "smartaddressbar.com", "smartshopping.com",
+      "snap.do", "snappyfingers.com", "so.com", "social-searcher.com", "sogou.com", "soku.com",
+      "soorsa.com", "soso.com", "spacetime.com", "speedbit.com", "sperse.com", "spezify.com",
+      "spokeo.com", "sputnik.ru", "spysee.jp", "squikoo.com", "squishysquashysearch.com", "srpko.com",
+      "stagram.com", "start.fyi", "startab.me", "startpagina.nl", "startsiden.no", "startupbin.com",
+      "stinkyteddy.com", "stylig.com", "suche.info", "suchen.de", "suchmaschine.com", "suchnase.de",
+      "surfcanyon.com", "surfwax.com", "sweetim.com", "sweetsearch.com", "sysoon.com", "talimba.com",
+      "talktalk.co.uk", "targ8.com", "tarmot.com", "tattoodle.com", "tdc.dk", "technorati.com",
+      "teoma.com", "terra.cl", "terra.com", "terra.com.br", "terra.es", "thenet1.com",
+      "thiv.net", "thunderstone.com", "tinker.com", "tiscali.cz", "tiscali.it", "tixuma.de",
       "toile.com", "toolbarhome.com", "toppreise.ch", "topsite.com", "topsy.com", "tor.link",
       "torry.io", "traveltimeplatform.com", "tripat.de", "trooker.com", "trouvez.com", "trovando.it",
       "trovarapido.com", "trusted-search.com", "turboscout.com", "twicsy.com", "twingine.com", "twingly.com",
-      "twipho.net", "twithority.com", "ucr.edu", "umbc.edu", "unbubble.eu", "uni-hannover.de",
-      "uol.com.br", "url.org", "username.ro", "v9.com", "vadlo.com", "vatrouver.com",
-      "vebidoo.de", "vector.us", "verbase.com", "verizon.com", "veryicon.com", "vi-view.com",
-      "vigoos.com", "vinden.nl", "vindex.nl", "virgilio.it", "virtuallrc.com", "visto.gr",
-      "visvo.com", "voila.fr", "volny.cz", "volunia.com", "vs-maschinenbau.de", "walhello.com",
-      "walhello.de", "walhello.info", "walhello.nl", "walla.co.il", "wbsrch.com", "web.de",
-      "web.nl", "webc-i.com", "webcrawler.com", "webfetch.com", "webnocular.com", "weborama.fr",
-      "websearch.com", "webssearches.com", "webwombat.com.au", "wedoo.com", "wiki.com", "winamp.com",
+      "twipho.net", "twithority.com", "unbubble.eu", "uol.com.br", "url.org", "username.ro",
+      "v9.com", "vadlo.com", "vatrouver.com", "vebidoo.de", "vector.us", "verbase.com",
+      "veryicon.com", "vi-view.com", "vigoos.com", "vinden.nl", "vindex.nl", "virgilio.it",
+      "virtuallrc.com", "visto.gr", "visvo.com", "voila.fr", "volny.cz", "volunia.com",
+      "vs-maschinenbau.de", "walhello.com", "walhello.de", "walhello.info", "walhello.nl", "walla.co.il",
+      "wbsrch.com", "web.nl", "webc-i.com", "webcrawler.com", "webfetch.com", "webnocular.com",
+      "weborama.fr", "websearch.com", "webssearches.com", "webwombat.com.au", "wedoo.com", "wiki.com",
       "wink.com", "witch.de", "woopie.jp", "wotbox.com", "wow.com", "wp.pl",
       "wyw.hu", "x-recherche.com", "xaarky.es", "xayn.com", "yabado.de", "yabigo.com",
       "yam.com", "yamli.com", "yasni.at", "yasni.ch", "yasni.co.uk", "yasni.com",
       "yasni.de", "yatedo.com", "yatedo.fr", "yellowmap.de", "yep.com", "yippy.com",
-      "yometa.com", "yottos.ru", "you.com", "youdao.com", "yougoo.fr", "yummly.com",
-      "zanran.com", "zapmeta.com", "zeekly.com", "zeppy.io", "zhongsou.com", "zoek.nl",
-      "zoeken.nl", "zonealarm.com", "zoohoo.cz", "zoominfo.com", "zoznam.sk", "zum.com",
-      "zuula.com", "zxuso.com",
+      "yometa.com", "yottos.ru", "you.com", "youdao.com", "yougoo.fr", "zanran.com",
+      "zapmeta.com", "zeekly.com", "zeppy.io", "zhongsou.com", "zoek.nl", "zoeken.nl",
+      "zoohoo.cz", "zoominfo.com", "zoznam.sk", "zum.com", "zuula.com", "zxuso.com"
   };
 
   private static Set<String> sAllAlternativeRootsSet;
@@ -340,8 +336,12 @@ public class SearchEngineCatalog {
     return sAllAlternativeRootsSet;
   }
 
+  static int getSearchEngineMode(SharedPreferences prefs) {
+    return prefs != null ? prefs.getInt(KEY_SEARCH_ENGINE_MODE, MODE_UNRESTRICTED) : MODE_UNRESTRICTED;
+  }
+
   public static int getSearchEngineMode(Context context) {
-    return SelfControlManager.getPrefs(context).getInt(KEY_SEARCH_ENGINE_MODE, MODE_UNRESTRICTED);
+    return getSearchEngineMode(SelfControlManager.getPrefs(context));
   }
 
   public static void setSearchEngineModeDirect(Context context, int mode) {
@@ -350,9 +350,8 @@ public class SearchEngineCatalog {
     SelfControlManager.applyBrowserAndWebViewPolicies(context);
   }
 
-  public static Set<String> getAllowedMajorEngineIds(Context context) {
-    SharedPreferences prefs = SelfControlManager.getPrefs(context);
-    Set<String> saved = prefs.getStringSet(KEY_ALLOWED_MAJOR_ENGINES, null);
+  static Set<String> getAllowedMajorEngineIds(SharedPreferences prefs) {
+    Set<String> saved = prefs != null ? prefs.getStringSet(KEY_ALLOWED_MAJOR_ENGINES, null) : null;
     if (saved != null) {
       return new HashSet<>(saved);
     }
@@ -365,39 +364,52 @@ public class SearchEngineCatalog {
     return defaults;
   }
 
+  public static Set<String> getAllowedMajorEngineIds(Context context) {
+    return getAllowedMajorEngineIds(SelfControlManager.getPrefs(context));
+  }
+
   public static void setAllowedMajorEngineIdsDirect(Context context, Set<String> ids) {
-    SelfControlManager.getPrefs(context).edit().putStringSet(KEY_ALLOWED_MAJOR_ENGINES, new HashSet<>(ids)).apply();
+    Set<String> safeIds = ids != null ? new HashSet<>(ids) : Collections.emptySet();
+    SelfControlManager.getPrefs(context).edit().putStringSet(KEY_ALLOWED_MAJOR_ENGINES, safeIds).apply();
     SelfControlManager.removePendingChange(context, SelfControlManager.ACTION_TYPE_SET_ALLOWED_SEARCH_ENGINES);
     SelfControlManager.applyBrowserAndWebViewPolicies(context);
   }
 
   /**
    * Returns the primary allowed MajorEngine (prioritizing Google -> DuckDuckGo -> Bing -> first allowed)
-   * for locking Chromium's DefaultSearchProvider when in Strict Allowlist mode.
+   * for locking Chromium's DefaultSearchProvider when in Strict Allowlist mode, or {@code null}
+   * if no major engine is allowed.
    */
-  public static MajorEngine getPrimaryAllowedEngine(Context context) {
-    Set<String> allowedIds = getAllowedMajorEngineIds(context);
+  static MajorEngine getPrimaryAllowedEngine(SharedPreferences prefs) {
+    Set<String> allowedIds = getAllowedMajorEngineIds(prefs);
+    if (allowedIds.isEmpty()) {
+      return null;
+    }
     for (MajorEngine engine : MAJOR_ENGINES) {
       if (allowedIds.contains(engine.id)) {
         return engine;
       }
     }
-    return MAJOR_ENGINES[0]; // Fallback to Google
+    return null;
+  }
+
+  public static MajorEngine getPrimaryAllowedEngine(Context context) {
+    return getPrimaryAllowedEngine(SelfControlManager.getPrefs(context));
   }
 
   /**
    * Returns all search engine domains that must be blocked under the current active policy,
    * ordered by priority (unapproved major engines -> active modern alternatives -> legacy catalog).
    */
-  public static List<String> getBlockedDomainsForPolicy(Context context) {
-    int mode = getSearchEngineMode(context);
-    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(context);
+  static List<String> getBlockedDomainsForPolicy(SharedPreferences prefs) {
+    int mode = getSearchEngineMode(prefs);
+    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(prefs);
     if (mode == MODE_UNRESTRICTED && !safeSearchForced) {
       return Collections.emptyList();
     }
 
     Set<String> blocked = new LinkedHashSet<>();
-    Set<String> allowedIds = getAllowedMajorEngineIds(context);
+    Set<String> allowedIds = getAllowedMajorEngineIds(prefs);
 
     // 1. If Strict Allowlist mode, block any major engines that are NOT allowed (plus www. variants)
     if (mode == MODE_STRICT_ALLOWLIST) {
@@ -440,6 +452,10 @@ public class SearchEngineCatalog {
     }
 
     return new ArrayList<>(blocked);
+  }
+
+  public static List<String> getBlockedDomainsForPolicy(Context context) {
+    return getBlockedDomainsForPolicy(SelfControlManager.getPrefs(context));
   }
 
   /**
@@ -485,11 +501,15 @@ public class SearchEngineCatalog {
   }
 
   public static String findBlockedSearchEngineDomainInText(Context context, String text) {
-    if (TextUtils.isEmpty(text)) {
+    return findBlockedSearchEngineDomainInText(SelfControlManager.getPrefs(context), text);
+  }
+
+  static String findBlockedSearchEngineDomainInText(SharedPreferences prefs, String text) {
+    if (text == null || text.isEmpty()) {
       return null;
     }
-    int mode = getSearchEngineMode(context);
-    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(context);
+    int mode = getSearchEngineMode(prefs);
+    boolean safeSearchForced = SelfControlManager.isBrowserSafeSearchForced(prefs);
     if (mode == MODE_UNRESTRICTED && !safeSearchForced) {
       return null;
     }
@@ -499,7 +519,7 @@ public class SearchEngineCatalog {
       return null;
     }
 
-    Set<String> allowedIds = mode == MODE_STRICT_ALLOWLIST ? getAllowedMajorEngineIds(context) : null;
+    Set<String> allowedIds = mode == MODE_STRICT_ALLOWLIST ? getAllowedMajorEngineIds(prefs) : null;
     Set<String> altRoots = getAlternativeRootsSet();
 
     // Split on whitespace and common URL/breadcrumb/title delimiters while keeping dots and hyphens
@@ -554,11 +574,21 @@ public class SearchEngineCatalog {
         }
       }
 
-      // 2. Check Alternative Roots
-      for (String root : altRoots) {
-        if (cleanHost.equals(root) || cleanHost.endsWith("." + root)) {
+      // 2. Check Alternative Roots (O(labels) suffix lookup)
+      if (altRoots.contains(cleanHost)) {
+        return cleanHost;
+      }
+      int pos = 0;
+      while (true) {
+        int idx = cleanHost.indexOf('.', pos);
+        if (idx < 0 || idx + 1 >= cleanHost.length()) {
+          break;
+        }
+        String suffix = cleanHost.substring(idx + 1);
+        if (altRoots.contains(suffix)) {
           return cleanHost;
         }
+        pos = idx + 1;
       }
     }
 
@@ -579,11 +609,13 @@ public class SearchEngineCatalog {
         int allowedCount = getAllowedMajorEngineIds(context).size();
         MajorEngine primary = getPrimaryAllowedEngine(context);
         modeDesc =
-            "Strict Allowlist ("
-                + allowedCount
-                + " allowed • Default: "
-                + primary.displayName
-                + ")";
+            primary != null
+                ? "Strict Allowlist ("
+                    + allowedCount
+                    + " allowed • Default: "
+                    + primary.displayName
+                    + ")"
+                : "Strict Allowlist (0 allowed • All Major Engines Blocked)";
         break;
       case MODE_UNRESTRICTED:
       default:

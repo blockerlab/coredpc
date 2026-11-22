@@ -143,6 +143,50 @@ public final class SelfControlDialogUi {
     return false;
   }
 
+  public static int textPrimary(Context context) {
+    return isDarkTheme(context) ? 0xFFF1F5F9 : TEXT_PRIMARY;
+  }
+
+  public static int textSecondary(Context context) {
+    return isDarkTheme(context) ? 0xFFCBD5E1 : TEXT_SECONDARY;
+  }
+
+  public static int textMuted(Context context) {
+    return isDarkTheme(context) ? 0xFF94A3B8 : TEXT_MUTED;
+  }
+
+  private static int cardBgWhite(Context context) {
+    return isDarkTheme(context) ? 0xFF1E293B : CARD_BG_WHITE;
+  }
+
+  private static int cardBgSlate(Context context) {
+    return isDarkTheme(context) ? 0xFF1E293B : CARD_BG_SLATE;
+  }
+
+  private static int cardBorder(Context context) {
+    return isDarkTheme(context) ? 0xFF334155 : CARD_BORDER;
+  }
+
+  private static int cardBorderStrong(Context context) {
+    return isDarkTheme(context) ? 0xFF475569 : CARD_BORDER_STRONG;
+  }
+
+  private static int cardSelectedBg(Context context) {
+    return isDarkTheme(context) ? 0xFF1E3A5F : CARD_SELECTED_BG;
+  }
+
+  private static int cardSelectedBorder(Context context) {
+    return isDarkTheme(context) ? 0xFF60A5FA : CARD_SELECTED_BORDER;
+  }
+
+  private static int accentBlue(Context context) {
+    return isDarkTheme(context) ? 0xFF60A5FA : ACCENT_BLUE;
+  }
+
+  private static int accentRed(Context context) {
+    return isDarkTheme(context) ? 0xFFF87171 : ACCENT_RED;
+  }
+
   public static Drawable makeCardDrawable(
       int fillColor, int strokeColor, int cornerDp, int strokeDp, Context context) {
     GradientDrawable bg = new GradientDrawable();
@@ -158,7 +202,8 @@ public final class SelfControlDialogUi {
       Context context, int fillColor, int strokeColor, int cornerDp) {
     Drawable base = makeCardDrawable(fillColor, strokeColor, cornerDp, 1, context);
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-      int ripple = (fillColor == BANNER_DANGER_BG) ? 0x22DC2626 : 0x182563EB;
+      boolean isDangerFill = (fillColor == BANNER_DANGER_BG || fillColor == 0xFF450A0A);
+      int ripple = isDangerFill ? 0x22DC2626 : (isDarkTheme(context) ? 0x2660A5FA : 0x182563EB);
       return new RippleDrawable(ColorStateList.valueOf(ripple), base, null);
     }
     return base;
@@ -183,9 +228,34 @@ public final class SelfControlDialogUi {
       int titleColor,
       String title,
       String message) {
+    boolean dark = isDarkTheme(context);
+    int resolvedFill = fillColor;
+    int resolvedBorder = borderColor;
+    int resolvedTitle = titleColor;
+    boolean isDanger = (titleColor == BANNER_DANGER_TITLE || fillColor == BANNER_DANGER_BG);
+    if (dark) {
+      if (fillColor == BANNER_INFO_BG) {
+        resolvedFill = 0xFF172554;
+        resolvedBorder = 0xFF1D4ED8;
+        resolvedTitle = 0xFF93C5FD;
+      } else if (fillColor == BANNER_WARN_BG) {
+        resolvedFill = 0xFF451A03;
+        resolvedBorder = 0xFFB45309;
+        resolvedTitle = 0xFFFCD34D;
+      } else if (fillColor == BANNER_DANGER_BG) {
+        resolvedFill = 0xFF450A0A;
+        resolvedBorder = 0xFFB91C1C;
+        resolvedTitle = 0xFFFCA5A5;
+      } else if (fillColor == BANNER_OK_BG) {
+        resolvedFill = 0xFF064E3B;
+        resolvedBorder = 0xFF059669;
+        resolvedTitle = 0xFF6EE7B7;
+      }
+    }
+
     LinearLayout card = new LinearLayout(context);
     card.setOrientation(LinearLayout.VERTICAL);
-    card.setBackground(makeCardDrawable(fillColor, borderColor, 12, 1, context));
+    card.setBackground(makeCardDrawable(resolvedFill, resolvedBorder, 12, 1, context));
     int p = dp(context, 13);
     card.setPadding(p, dp(context, 11), p, dp(context, 11));
     LinearLayout.LayoutParams lp =
@@ -199,14 +269,15 @@ public final class SelfControlDialogUi {
       titleTv.setText(title);
       titleTv.setTextSize(14f);
       titleTv.setTypeface(null, Typeface.BOLD);
-      titleTv.setTextColor(titleColor);
+      titleTv.setTextColor(resolvedTitle);
       card.addView(titleTv);
     }
     if (!TextUtils.isEmpty(message)) {
       TextView bodyTv = new TextView(context);
       bodyTv.setText(message);
       bodyTv.setTextSize(12.5f);
-      bodyTv.setTextColor(titleColor == BANNER_DANGER_TITLE ? 0xFF7F1D1D : TEXT_SECONDARY);
+      bodyTv.setTextColor(
+          dark ? (isDanger ? 0xFFFECACA : 0xFFE2E8F0) : (isDanger ? 0xFF7F1D1D : TEXT_SECONDARY));
       if (!TextUtils.isEmpty(title)) {
         bodyTv.setPadding(0, dp(context, 4), 0, 0);
       }
@@ -235,18 +306,19 @@ public final class SelfControlDialogUi {
     tv.setText(label);
     tv.setTextSize(12f);
     tv.setTypeface(null, Typeface.BOLD);
-    tv.setTextColor(TEXT_MUTED);
+    tv.setTextColor(textMuted(context));
     tv.setPadding(dp(context, 2), dp(context, 6), dp(context, 2), dp(context, 6));
     return tv;
   }
 
   public static LinearLayout createActionCard(
       Context context, String title, String subtitle, boolean isDanger, Runnable onClick) {
+    boolean dark = isDarkTheme(context);
     LinearLayout row = new LinearLayout(context);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
-    int fill = isDanger ? BANNER_DANGER_BG : CARD_BG_SLATE;
-    int stroke = isDanger ? BANNER_DANGER_BORDER : CARD_BORDER;
+    int fill = isDanger ? (dark ? 0xFF450A0A : BANNER_DANGER_BG) : cardBgSlate(context);
+    int stroke = isDanger ? (dark ? 0xFFB91C1C : BANNER_DANGER_BORDER) : cardBorder(context);
     row.setBackground(makeInteractiveCardDrawable(context, fill, stroke, 12));
     int hp = dp(context, 14);
     int vp = dp(context, 11);
@@ -268,14 +340,15 @@ public final class SelfControlDialogUi {
     titleTv.setText(title);
     titleTv.setTextSize(14.5f);
     titleTv.setTypeface(null, Typeface.BOLD);
-    titleTv.setTextColor(isDanger ? BANNER_DANGER_TITLE : TEXT_PRIMARY);
+    titleTv.setTextColor(
+        isDanger ? (dark ? 0xFFFCA5A5 : BANNER_DANGER_TITLE) : textPrimary(context));
     textCol.addView(titleTv);
 
     if (!TextUtils.isEmpty(subtitle)) {
       TextView subTv = new TextView(context);
       subTv.setText(subtitle);
       subTv.setTextSize(12f);
-      subTv.setTextColor(isDanger ? 0xFF7F1D1D : TEXT_SECONDARY);
+      subTv.setTextColor(isDanger ? (dark ? 0xFFFECACA : 0xFF7F1D1D) : textSecondary(context));
       subTv.setPadding(0, dp(context, 3), 0, 0);
       textCol.addView(subTv);
     }
@@ -284,7 +357,7 @@ public final class SelfControlDialogUi {
     chevron.setText("›");
     chevron.setTextSize(20f);
     chevron.setTypeface(null, Typeface.BOLD);
-    chevron.setTextColor(isDanger ? ACCENT_RED : TEXT_MUTED);
+    chevron.setTextColor(isDanger ? accentRed(context) : textMuted(context));
     chevron.setPadding(dp(context, 10), 0, 0, 0);
 
     row.addView(textCol);
@@ -300,11 +373,12 @@ public final class SelfControlDialogUi {
 
   public static LinearLayout createChoiceCard(
       Context context, String title, String subtitle, boolean selected, Runnable onClick) {
+    boolean dark = isDarkTheme(context);
     LinearLayout row = new LinearLayout(context);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
-    int fill = selected ? CARD_SELECTED_BG : CARD_BG_WHITE;
-    int stroke = selected ? CARD_SELECTED_BORDER : CARD_BORDER;
+    int fill = selected ? cardSelectedBg(context) : cardBgWhite(context);
+    int stroke = selected ? cardSelectedBorder(context) : cardBorder(context);
     row.setBackground(makeInteractiveCardDrawable(context, fill, stroke, 12));
     int hp = dp(context, 14);
     int vp = dp(context, 11);
@@ -320,7 +394,7 @@ public final class SelfControlDialogUi {
     badge.setText(selected ? "●" : "○");
     badge.setTextSize(16f);
     badge.setTypeface(null, Typeface.BOLD);
-    badge.setTextColor(selected ? ACCENT_BLUE : TEXT_MUTED);
+    badge.setTextColor(selected ? accentBlue(context) : textMuted(context));
     badge.setPadding(0, 0, dp(context, 12), 0);
     row.addView(badge);
 
@@ -333,14 +407,15 @@ public final class SelfControlDialogUi {
     titleTv.setText(title);
     titleTv.setTextSize(14.5f);
     titleTv.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
-    titleTv.setTextColor(selected ? BANNER_INFO_TITLE : TEXT_PRIMARY);
+    titleTv.setTextColor(
+        selected ? (dark ? 0xFF93C5FD : BANNER_INFO_TITLE) : textPrimary(context));
     textCol.addView(titleTv);
 
     if (!TextUtils.isEmpty(subtitle)) {
       TextView subTv = new TextView(context);
       subTv.setText(subtitle);
       subTv.setTextSize(12f);
-      subTv.setTextColor(TEXT_SECONDARY);
+      subTv.setTextColor(textSecondary(context));
       subTv.setPadding(0, dp(context, 3), 0, 0);
       textCol.addView(subTv);
     }
@@ -360,7 +435,8 @@ public final class SelfControlDialogUi {
     LinearLayout row = new LinearLayout(context);
     row.setOrientation(LinearLayout.HORIZONTAL);
     row.setGravity(Gravity.CENTER_VERTICAL);
-    row.setBackground(makeInteractiveCardDrawable(context, CARD_BG_SLATE, CARD_BORDER, 12));
+    row.setBackground(
+        makeInteractiveCardDrawable(context, cardBgSlate(context), cardBorder(context), 12));
     int hp = dp(context, 14);
     int vp = dp(context, 11);
     row.setPadding(hp, vp, hp, vp);
@@ -382,14 +458,14 @@ public final class SelfControlDialogUi {
     titleTv.setText(title);
     titleTv.setTextSize(14.5f);
     titleTv.setTypeface(null, Typeface.BOLD);
-    titleTv.setTextColor(TEXT_PRIMARY);
+    titleTv.setTextColor(textPrimary(context));
     textCol.addView(titleTv);
 
     if (!TextUtils.isEmpty(subtitle)) {
       TextView subTv = new TextView(context);
       subTv.setText(subtitle);
       subTv.setTextSize(12f);
-      subTv.setTextColor(TEXT_SECONDARY);
+      subTv.setTextColor(textSecondary(context));
       subTv.setPadding(0, dp(context, 3), 0, 0);
       textCol.addView(subTv);
     }
@@ -418,6 +494,7 @@ public final class SelfControlDialogUi {
 
   public static Button createStyledButton(
       Context context, String label, boolean primary, boolean isDanger, Runnable onClick) {
+    boolean dark = isDarkTheme(context);
     Button btn = new Button(context);
     btn.setAllCaps(false);
     btn.setText(label);
@@ -435,13 +512,13 @@ public final class SelfControlDialogUi {
       stroke = ACCENT_BLUE;
       textColor = Color.WHITE;
     } else if (isDanger) {
-      fill = BANNER_DANGER_BG;
-      stroke = BANNER_DANGER_BORDER;
-      textColor = BANNER_DANGER_TITLE;
+      fill = dark ? 0xFF450A0A : BANNER_DANGER_BG;
+      stroke = dark ? 0xFFB91C1C : BANNER_DANGER_BORDER;
+      textColor = dark ? 0xFFFCA5A5 : BANNER_DANGER_TITLE;
     } else {
-      fill = CARD_BG_WHITE;
-      stroke = CARD_BORDER_STRONG;
-      textColor = TEXT_PRIMARY;
+      fill = cardBgWhite(context);
+      stroke = cardBorderStrong(context);
+      textColor = textPrimary(context);
     }
     btn.setTextColor(textColor);
     btn.setBackground(makeInteractiveCardDrawable(context, fill, stroke, 10));
@@ -462,9 +539,10 @@ public final class SelfControlDialogUi {
       input.setText(initialText);
     }
     input.setTextSize(14f);
-    input.setTextColor(TEXT_PRIMARY);
-    input.setHintTextColor(TEXT_MUTED);
-    input.setBackground(makeCardDrawable(CARD_BG_WHITE, CARD_BORDER_STRONG, 10, 1, context));
+    input.setTextColor(textPrimary(context));
+    input.setHintTextColor(textMuted(context));
+    input.setBackground(
+        makeCardDrawable(cardBgWhite(context), cardBorderStrong(context), 10, 1, context));
     int hp = dp(context, 12);
     int vp = dp(context, 10);
     input.setPadding(hp, vp, hp, vp);
@@ -596,7 +674,7 @@ public final class SelfControlDialogUi {
     TextView countTv = new TextView(context);
     countTv.setTextSize(12.5f);
     countTv.setTypeface(null, Typeface.BOLD);
-    countTv.setTextColor(TEXT_MUTED);
+    countTv.setTextColor(textMuted(context));
     countTv.setPadding(dp(context, 2), 0, dp(context, 2), dp(context, 6));
     Runnable updateCount =
         () -> {
@@ -627,11 +705,16 @@ public final class SelfControlDialogUi {
     lv.setDivider(new ColorDrawable(Color.TRANSPARENT));
     lv.setDividerHeight(dp(context, 6));
     lv.setVerticalScrollBarEnabled(true);
-    int listHeight = Math.min(dp(context, 420), Math.max(dp(context, 180), entries.size() * dp(context, 68)));
+    int screenHeight = context.getResources().getDisplayMetrics().heightPixels;
+    int maxChecklistHeight =
+        Math.min(dp(context, 420), Math.max(dp(context, 160), (int) (screenHeight * 0.45f)));
+    int listHeight =
+        Math.min(maxChecklistHeight, Math.max(dp(context, 140), entries.size() * dp(context, 68)));
     LinearLayout.LayoutParams llp =
         new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight);
     lv.setLayoutParams(llp);
 
+    final boolean dark = isDarkTheme(context);
     ArrayAdapter<ChecklistEntry> adapter =
         new ArrayAdapter<ChecklistEntry>(context, 0, visible) {
           @Override
@@ -673,7 +756,7 @@ public final class SelfControlDialogUi {
 
               sTv = new TextView(context);
               sTv.setTextSize(12f);
-              sTv.setTextColor(TEXT_SECONDARY);
+              sTv.setTextColor(textSecondary(context));
               sTv.setPadding(0, dp(context, 2), 0, 0);
               col.addView(sTv);
 
@@ -684,18 +767,22 @@ public final class SelfControlDialogUi {
             if (entry != null) {
               cb.setChecked(entry.checked);
               tTv.setText(entry.title);
-              tTv.setTextColor(entry.checked ? BANNER_INFO_TITLE : TEXT_PRIMARY);
+              tTv.setTextColor(
+                  entry.checked
+                      ? (dark ? 0xFF93C5FD : BANNER_INFO_TITLE)
+                      : textPrimary(context));
               if (TextUtils.isEmpty(entry.subtitle)) {
                 sTv.setVisibility(View.GONE);
               } else {
                 sTv.setVisibility(View.VISIBLE);
                 sTv.setText(entry.subtitle);
+                sTv.setTextColor(textSecondary(context));
               }
               card.setBackground(
                   makeInteractiveCardDrawable(
                       context,
-                      entry.checked ? CARD_SELECTED_BG : CARD_BG_WHITE,
-                      entry.checked ? CARD_SELECTED_BORDER : CARD_BORDER,
+                      entry.checked ? cardSelectedBg(context) : cardBgWhite(context),
+                      entry.checked ? cardSelectedBorder(context) : cardBorder(context),
                       10));
             }
             return card;
@@ -802,9 +889,14 @@ public final class SelfControlDialogUi {
     ListView lv = new ListView(context);
     lv.setDivider(new ColorDrawable(Color.TRANSPARENT));
     lv.setDividerHeight(dp(context, 6));
-    int listHeight = Math.min(dp(context, 430), Math.max(dp(context, 160), items.size() * dp(context, 72)));
+    int screenHeight = context.getResources().getDisplayMetrics().heightPixels;
+    int maxActionListHeight =
+        Math.min(dp(context, 430), Math.max(dp(context, 160), (int) (screenHeight * 0.48f)));
+    int listHeight =
+        Math.min(maxActionListHeight, Math.max(dp(context, 140), items.size() * dp(context, 72)));
     lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listHeight));
 
+    final boolean dark = isDarkTheme(context);
     final AlertDialog[] dlgRef = new AlertDialog[1];
     ArrayAdapter<ActionItem> adapter =
         new ArrayAdapter<ActionItem>(context, 0, visible) {
@@ -856,20 +948,28 @@ public final class SelfControlDialogUi {
             ActionItem item = getItem(position);
             if (item != null) {
               tTv.setText(item.title);
-              tTv.setTextColor(item.isDanger ? BANNER_DANGER_TITLE : TEXT_PRIMARY);
+              tTv.setTextColor(
+                  item.isDanger
+                      ? (dark ? 0xFFFCA5A5 : BANNER_DANGER_TITLE)
+                      : textPrimary(context));
               if (TextUtils.isEmpty(item.subtitle)) {
                 sTv.setVisibility(View.GONE);
               } else {
                 sTv.setVisibility(View.VISIBLE);
                 sTv.setText(item.subtitle);
-                sTv.setTextColor(item.isDanger ? 0xFF7F1D1D : TEXT_SECONDARY);
+                sTv.setTextColor(
+                    item.isDanger ? (dark ? 0xFFFECACA : 0xFF7F1D1D) : textSecondary(context));
               }
-              chv.setTextColor(item.isDanger ? ACCENT_RED : TEXT_MUTED);
+              chv.setTextColor(item.isDanger ? accentRed(context) : textMuted(context));
               card.setBackground(
                   makeInteractiveCardDrawable(
                       context,
-                      item.isDanger ? BANNER_DANGER_BG : CARD_BG_SLATE,
-                      item.isDanger ? BANNER_DANGER_BORDER : CARD_BORDER,
+                      item.isDanger
+                          ? (dark ? 0xFF450A0A : BANNER_DANGER_BG)
+                          : cardBgSlate(context),
+                      item.isDanger
+                          ? (dark ? 0xFFB91C1C : BANNER_DANGER_BORDER)
+                          : cardBorder(context),
                       12));
             }
             return card;

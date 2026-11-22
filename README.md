@@ -128,9 +128,8 @@ On a brand-new or factory-reset device running Android 7.0+:
 ```json
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU=",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerguy/coredpc/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM": "vHDrtVSLlawkCsGnCn28pZrillVMmn7JgUt4WWhseFc",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
 ```
@@ -150,12 +149,21 @@ If you already have `adb` installed and prefer running the commands manually:
    ```
 3. Install the APK, activate Device Owner, and grant permissions:
    ```console
-   adb install -r TestDPC-Policy-Release.apk
+   adb install -r -d -g TestDPC-Policy-Release.apk
    adb shell dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver
    adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS
    adb shell appops set com.afwsamples.testdpc GET_USAGE_STATS allow
    adb shell appops set com.afwsamples.testdpc ACCESS_RESTRICTED_SETTINGS allow
+   adb shell appops set com.afwsamples.testdpc SYSTEM_ALERT_WINDOW allow
    adb shell dumpsys deviceidle whitelist +com.afwsamples.testdpc
+   # Android 13+ only:
+   adb shell pm grant com.afwsamples.testdpc android.permission.POST_NOTIFICATIONS
+   # Enable Accessibility Guard without clobbering existing enabled services:
+   CUR_A11Y=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
+   SVC="com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+   if [ -z "$CUR_A11Y" ] || [ "$CUR_A11Y" = "null" ]; then NEW_A11Y="$SVC"; else NEW_A11Y="$CUR_A11Y:$SVC"; fi
+   adb shell settings put secure enabled_accessibility_services "$NEW_A11Y"
+   adb shell settings put secure accessibility_enabled 1
    ```
 
 ---

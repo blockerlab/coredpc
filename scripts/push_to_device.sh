@@ -10,24 +10,53 @@ export PATH="$HOME/android-tools/sdk/platform-tools:$PATH"
 DEVICE_ENV="${COREDPC_DEVICE_ENV:-$HOME/.coredpc/device.env}"
 APK_PATH="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
 BUILD_FIRST=false
+EXPLICIT_APK=false
 
-for arg in "$@"; do
-  case "$arg" in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --build|-b)
       BUILD_FIRST=true
       ;;
+    --apk)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Error: --apk requires a file path." >&2
+        exit 1
+      fi
+      APK_PATH="$2"
+      EXPLICIT_APK=true
+      shift
+      ;;
+    --apk=*)
+      APK_PATH="${1#--apk=}"
+      if [ -z "$APK_PATH" ]; then
+        echo "Error: --apk= requires a non-empty file path." >&2
+        exit 1
+      fi
+      EXPLICIT_APK=true
+      ;;
+    --*|-*)
+      echo "Error: Unknown option '$1'" >&2
+      exit 1
+      ;;
     *)
-      APK_PATH="$arg"
+      APK_PATH="$1"
+      EXPLICIT_APK=true
       ;;
   esac
+  shift
 done
 
-if [ "$BUILD_FIRST" = true ] || [ ! -f "$APK_PATH" ]; then
+if [ "$EXPLICIT_APK" = true ] && [ ! -f "$APK_PATH" ]; then
+  echo "Error: Specified APK not found at $APK_PATH" >&2
+  exit 1
+fi
+
+if [ "$BUILD_FIRST" = true ] || { [ "$EXPLICIT_APK" = false ] && [ ! -f "$APK_PATH" ]; }; then
   "$SCRIPT_DIR/build_release_apk.sh"
 fi
 
 if [ ! -f "$APK_PATH" ]; then
-  echo "Error: APK not found at $APK_PATH"
+  echo "Error: APK not found at $APK_PATH" >&2
   exit 1
 fi
 
@@ -35,8 +64,17 @@ COREDPC_ADB_SERIAL=""
 COREDPC_ADB_MODEL=""
 COREDPC_ADB_LAST_ENDPOINT=""
 if [ -f "$DEVICE_ENV" ]; then
-  # shellcheck disable=SC1090
-  source "$DEVICE_ENV"
+  while IFS='=' read -r env_k env_v; do
+    case "$env_k" in
+      COREDPC_ADB_SERIAL|COREDPC_ADB_MODEL|COREDPC_ADB_LAST_ENDPOINT)
+        env_v="${env_v%\"}"
+        env_v="${env_v#\"}"
+        env_v="${env_v%\'}"
+        env_v="${env_v#\'}"
+        printf -v "$env_k" '%s' "$env_v"
+        ;;
+    esac
+  done < "$DEVICE_ENV"
 fi
 
 find_connected_target() {
@@ -50,13 +88,15 @@ find_connected_target() {
     printf '%s\n' "$want_serial"
     return 0
   fi
-  local prefix="${want_serial%%._adb-tls-connect._tcp}"
-  if [ -n "$prefix" ]; then
-    local match
-    match="$(printf '%s\n' "$connected" | grep -F "$prefix" | head -n 1 || true)"
-    if [ -n "$match" ]; then
-      printf '%s\n' "$match"
-      return 0
+  if [ -n "$want_serial" ]; then
+    local prefix="${want_serial%%._adb-tls-connect._tcp}"
+    if [ "$prefix" != "$want_serial" ] && [ -n "$prefix" ]; then
+      local match
+      match="$(printf '%s\n' "$connected" | awk -v p="$prefix" 'index($0, p ".") == 1 || $0 == p {print; exit}' || true)"
+      if [ -n "$match" ]; then
+        printf '%s\n' "$match"
+        return 0
+      fi
     fi
   fi
   if [ -n "$COREDPC_ADB_LAST_ENDPOINT" ] && printf '%s\n' "$connected" | grep -Fxq "$COREDPC_ADB_LAST_ENDPOINT"; then
@@ -104,13 +144,17 @@ elif [[ "$TARGET" == *:* ]]; then
   COREDPC_ADB_LAST_ENDPOINT="$TARGET"
 fi
 
+sanitize_env_val() {
+  printf '%s' "$1" | tr -d '\r\n"'\''$`\\'
+}
+
 mkdir -p "$(dirname "$DEVICE_ENV")"
 umask 077
-cat > "$DEVICE_ENV" <<EOF
-COREDPC_ADB_SERIAL="$TARGET"
-COREDPC_ADB_MODEL="${MODEL:-$COREDPC_ADB_MODEL}"
-COREDPC_ADB_LAST_ENDPOINT="$COREDPC_ADB_LAST_ENDPOINT"
-EOF
+{
+  printf 'COREDPC_ADB_SERIAL="%s"\n' "$(sanitize_env_val "$TARGET")"
+  printf 'COREDPC_ADB_MODEL="%s"\n' "$(sanitize_env_val "${MODEL:-$COREDPC_ADB_MODEL}")"
+  printf 'COREDPC_ADB_LAST_ENDPOINT="%s"\n' "$(sanitize_env_val "$COREDPC_ADB_LAST_ENDPOINT")"
+} > "$DEVICE_ENV"
 
 echo "==> Remembering device ${MODEL:-unknown} ($TARGET) in $DEVICE_ENV"
 echo "==> Installing $(basename "$APK_PATH") to $TARGET..."

@@ -17,8 +17,10 @@
 package com.afwsamples.testdpc.transferownership;
 
 import android.annotation.TargetApi;
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Fragment;
+import android.app.FragmentManager;
 import android.app.admin.DeviceAdminInfo;
 import android.app.admin.DeviceAdminReceiver;
 import android.app.admin.DevicePolicyManager;
@@ -44,6 +46,7 @@ import android.widget.ListView;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import com.afwsamples.testdpc.R;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.InvocationTargetException;
@@ -168,6 +171,18 @@ public class PickTransferComponentFragment extends Fragment {
 
     transferButton.setOnClickListener(
         view -> {
+          Activity activity = getActivity();
+          if (activity == null) {
+            return;
+          }
+          if (!canProceedWithTransfer(activity)) {
+            Toast.makeText(
+                    activity,
+                    R.string.self_control_raw_bypass_blocked_toast,
+                    Toast.LENGTH_LONG)
+                .show();
+            return;
+          }
           ComponentName target =
               ComponentName.unflattenFromString(componentName.getText().toString().trim());
           if (target == null) {
@@ -175,7 +190,7 @@ public class PickTransferComponentFragment extends Fragment {
             return;
           }
           if (isUnsafeTargetPackage(target.getPackageName())) {
-            new AlertDialog.Builder(getActivity())
+            new AlertDialog.Builder(activity)
                 .setTitle("Blocked Unsafe Target")
                 .setMessage(
                     "Transferring Device Ownership to '"
@@ -185,7 +200,18 @@ public class PickTransferComponentFragment extends Fragment {
                 .show();
             return;
           }
-          new AlertDialog.Builder(getActivity())
+          if (!targetSupportsTransferOwnership(activity, target)) {
+            new AlertDialog.Builder(activity)
+                .setTitle("Incompatible Target DPC")
+                .setMessage(
+                    "The target receiver '"
+                        + target.flattenToString()
+                        + "' is missing or does not declare <support-transfer-ownership/> in its device admin metadata.")
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+            return;
+          }
+          new AlertDialog.Builder(activity)
               .setTitle("Confirm Ownership Transfer")
               .setMessage(
                   "Are you sure you want to transfer Device Owner authority from CoreDPC to:\n\n"
@@ -198,12 +224,67 @@ public class PickTransferComponentFragment extends Fragment {
               .show();
         });
 
+    Activity activity = getActivity();
+    if (activity != null && !canProceedWithTransfer(activity)) {
+      transferButton.setEnabled(false);
+      result.setText(R.string.self_control_raw_bypass_blocked_toast);
+    }
+
     return rootView;
   }
 
+  private boolean canProceedWithTransfer(Context context) {
+    if (!SelfControlManager.isSelfControlGuardActive(context)
+        || SelfControlManager.isTransferOwnershipWindowActive(context)) {
+      return true;
+    }
+    FragmentManager fm = getFragmentManager();
+    if (fm != null) {
+      int count = fm.getBackStackEntryCount();
+      if (count > 0
+          && PickTransferComponentFragment.class
+              .getName()
+              .equals(fm.getBackStackEntryAt(count - 1).getName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean targetSupportsTransferOwnership(Context context, ComponentName target) {
+    if (context == null || target == null) {
+      return false;
+    }
+    PackageManager pm = context.getPackageManager();
+    Intent queryIntent = new Intent(DeviceAdminReceiver.ACTION_DEVICE_ADMIN_ENABLED);
+    queryIntent.setComponent(target);
+    List<ResolveInfo> matches =
+        pm.queryBroadcastReceivers(queryIntent, PackageManager.GET_META_DATA);
+    if (matches == null || matches.isEmpty()) {
+      return false;
+    }
+    for (ResolveInfo info : matches) {
+      try {
+        DeviceAdminInfo adminInfo = new DeviceAdminInfo(context, info);
+        if (adminInfo.supportsTransferOwnership()) {
+          return true;
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    return false;
+  }
+
   private String performTransfer(ComponentName target) {
+    Activity activity = getActivity();
+    if (activity == null || !canProceedWithTransfer(activity)) {
+      return "Blocked by Self-Control guard.";
+    }
+    if (!targetSupportsTransferOwnership(activity, target)) {
+      return "Blocked: target does not support ownership transfer.";
+    }
     ComponentName source =
-        com.afwsamples.testdpc.DeviceAdminReceiver.getComponentName(getActivity());
+        com.afwsamples.testdpc.DeviceAdminReceiver.getComponentName(activity);
     Log.i(getClass().getName(), "Transferring ownership from " + source + " to target " + target);
     try {
       PersistableBundle persistableBundle = new PersistableBundle();

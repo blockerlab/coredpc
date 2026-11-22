@@ -18,12 +18,16 @@ package com.afwsamples.testdpc.policy.selfcontrol;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.BankingWatchdogEvent;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.BankingWatchdogResult;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.PendingChange;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -169,6 +173,34 @@ public class PendingChangeTest {
     assertThat(restored.displayTitle).isEqualTo(original.displayTitle);
     assertThat(restored.requestedAtMillis).isEqualTo(original.requestedAtMillis);
     assertThat(restored.readyAtMillis).isEqualTo(original.readyAtMillis);
+    assertThat(restored.autoApplyWhenReady).isFalse();
+
+    PendingChange explicitFalse =
+        new PendingChange(
+            "unsuspend:com.social.app:false",
+            SelfControlManager.ACTION_TYPE_UNSUSPEND_APP,
+            "com.social.app",
+            "30",
+            "Unlock Social App for 30m",
+            1_600_000_000_000L,
+            1_600_000_900_000L,
+            false);
+    PendingChange restoredFalse = PendingChange.fromJson(explicitFalse.toJson());
+    assertThat(restoredFalse.autoApplyWhenReady).isFalse();
+
+    PendingChange withAutoApply =
+        new PendingChange(
+            "unsuspend:com.social.app:true",
+            SelfControlManager.ACTION_TYPE_UNSUSPEND_APP,
+            "com.social.app",
+            "45",
+            "Unlock Social App for 45m",
+            1_600_000_000_000L,
+            1_600_000_900_000L,
+            true);
+    PendingChange restoredTrue = PendingChange.fromJson(withAutoApply.toJson());
+    assertThat(restoredTrue.id).isEqualTo(withAutoApply.id);
+    assertThat(restoredTrue.autoApplyWhenReady).isTrue();
   }
 
   @Test
@@ -2389,5 +2421,600 @@ public class PendingChangeTest {
             SelfControlAccessibilityService.matchTargetedWifiSubcontrolClick(
                 raw, "IP settings, DHCP"))
         .isEqualTo("ip settings");
+  }
+
+  @Test
+  public void urlNormalizationAndPatternMatching_hardensTraversalPercentIdnUserinfoAndGlobs() {
+    // Path traversal canonicalization prevents "../" allowlist bypasses
+    assertThat(
+            SelfControlManager.extractNormalizedUrlFromOmniboxText(
+                "https://allowed.com/ok/../bad"))
+        .isEqualTo("allowed.com/bad");
+    assertThat(
+            SelfControlManager.matchesUrlPattern("allowed.com/ok/../bad", "allowed.com/ok"))
+        .isFalse();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "example.com/ok/../blocked", "example.com/blocked"))
+        .isTrue();
+
+    // Case-insensitive & percent-encoded path matching
+    assertThat(SelfControlManager.matchesUrlPattern("reddit.com/R/shorts", "reddit.com/r/shorts"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern("reddit.com/r/%73horts", "reddit.com/r/shorts"))
+        .isTrue();
+
+    // Authority userinfo '@' extraction takes the real destination host, not spoofed userinfo
+    assertThat(
+            SelfControlManager.extractNormalizedUrlFromOmniboxText(
+                "https://allowed.com@evil.com/page"))
+        .isEqualTo("evil.com/page");
+
+    // Unicode IDN normalization via IDN.toASCII (punycode)
+    assertThat(SelfControlManager.extractNormalizedUrlFromOmniboxText("https://münchen.de/test"))
+        .isEqualTo("xn--mnchen-3ya.de/test");
+
+    // Wildcard glob matching
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "google.com/search?q=test&safe=off", "google.com/*safe=off*"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "duckduckgo.com/?q=test&kp=-2", "duckduckgo.com/?*kp=-2*"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "bing.com/search?q=test&adlt=off", "bing.com/*adlt=off*"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.matchesUrlPattern(
+                "youtube.com/shorts/abc", "youtube.com/short*"))
+        .isTrue();
+  }
+
+  @Test
+  public void resolveEffectiveAppTier_defaultsBrowsersToFullScanAndAllowsExplicitUserExemption() {
+    Set<String> exempt =
+        new HashSet<>(
+            Arrays.asList("com.android.chrome", "com.microsoft.emmx", "org.mozilla.firefox"));
+    for (String browserPkg : exempt) {
+      // By default (without explicit Tier 3 exemption), browsers always default to Full Scan.
+      assertThat(
+              SelfControlManager.resolveEffectiveAppTier(
+                  browserPkg,
+                  SelfControlManager.APP_SHIELD_MODE_SMART,
+                  Collections.emptySet(),
+                  Collections.emptySet(),
+                  Collections.emptySet(),
+                  false,
+                  Collections.emptySet(),
+                  false,
+                  true,
+                  SelfControlManager.APP_TIER_WEB_ONLY))
+          .isEqualTo(SelfControlManager.APP_TIER_FULL_SCAN);
+
+      // When explicitly exempted by the user (after warning + cooldown), customization is respected.
+      assertThat(
+              SelfControlManager.resolveEffectiveAppTier(
+                  browserPkg,
+                  SelfControlManager.APP_SHIELD_MODE_STRICT,
+                  exempt,
+                  Collections.emptySet(),
+                  Collections.emptySet(),
+                  false,
+                  Collections.emptySet(),
+                  false,
+                  true,
+                  SelfControlManager.APP_TIER_WEB_ONLY))
+          .isEqualTo(SelfControlManager.APP_TIER_EXEMPT);
+    }
+  }
+
+  @Test
+  public void baselineSafetyVault_coversAllSecurityCriticalActionsAndRestrictions() {
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_APP_SHIELD_MODE, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_CLEAR_PASSCODE, ""))
+        .isNotNull();
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG, ""))
+        .isNull();
+
+    for (String restriction :
+        Arrays.asList(
+            android.os.UserManager.DISALLOW_FACTORY_RESET,
+            android.os.UserManager.DISALLOW_DEBUGGING_FEATURES,
+            android.os.UserManager.DISALLOW_APPS_CONTROL,
+            android.os.UserManager.DISALLOW_UNINSTALL_APPS,
+            android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
+            android.os.UserManager.DISALLOW_ADD_USER)) {
+      assertThat(
+              SelfControlManager.getBaselinePolicyKeyForAction(
+                  SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restriction))
+          .isNotNull();
+    }
+  }
+
+  @Test
+  public void parseCsvOrJsonArrayToSet_parsesCsvAndLegacyJsonArrayCleanly() {
+    Set<String> fromCsv =
+        SelfControlManager.parseCsvOrJsonArrayToSet("special_perm_hub, special_perm_overlay, ");
+    assertThat(fromCsv)
+        .containsExactly(
+            SelfControlManager.SPECIAL_PERM_HUB, SelfControlManager.SPECIAL_PERM_OVERLAY);
+
+    Set<String> fromLegacyJson =
+        SelfControlManager.parseCsvOrJsonArrayToSet(
+            "[\"special_perm_hub\",\"special_perm_overlay\"]");
+    assertThat(fromLegacyJson)
+        .containsExactly(
+            SelfControlManager.SPECIAL_PERM_HUB, SelfControlManager.SPECIAL_PERM_OVERLAY);
+
+    assertThat(SelfControlManager.parseCsvOrJsonArrayToSet(null)).isEmpty();
+    assertThat(SelfControlManager.parseCsvOrJsonArrayToSet("")).isEmpty();
+  }
+
+  @Test
+  public void gitHubUpdateManager_versionComparisonAndPrereleaseFiltering_workAccurately()
+      throws Exception {
+    assertThat(GitHubUpdateManager.isVersionNewer("9.0.19", "9.0.100")).isTrue();
+    assertThat(GitHubUpdateManager.isVersionNewer("9.0.19", "9.0.19-beta.1")).isFalse();
+    assertThat(GitHubUpdateManager.isVersionNewer("9.0.20-rc1", "9.0.20")).isTrue();
+    assertThat(GitHubUpdateManager.isVersionNewer("9.0.19+build1", "9.0.19")).isFalse();
+    assertThat(GitHubUpdateManager.isVersionNewer(null, "9.0.19")).isFalse();
+    assertThat(GitHubUpdateManager.isVersionNewer("9.0.19", null)).isFalse();
+
+    // Release list parsing skips GitHub draft/prerelease and GitLab upcoming_release entries.
+    String mixedReleasesJson =
+        "["
+            + "{\"tag_name\":\"v9.0.22-draft\",\"draft\":true,"
+            + "\"assets\":[{\"name\":\"TestDPC.apk\",\"browser_download_url\":\"https://github.com/o/r/releases/download/v9.0.22-draft/TestDPC.apk\"}]},"
+            + "{\"tag_name\":\"v9.0.21-rc1\",\"prerelease\":true,"
+            + "\"assets\":[{\"name\":\"TestDPC.apk\",\"browser_download_url\":\"https://github.com/o/r/releases/download/v9.0.21-rc1/TestDPC.apk\"}]},"
+            + "{\"tag_name\":\"v9.0.20-upcoming\",\"upcoming_release\":true,"
+            + "\"assets\":{\"links\":[{\"name\":\"TestDPC.apk\",\"direct_asset_url\":\"https://gitlab.com/o/r/-/releases/v9.0.20/TestDPC.apk\"}]}},"
+            + "{\"tag_name\":\"v9.0.19\",\"name\":\"Stable 9.0.19\","
+            + "\"assets\":[{\"name\":\"TestDPC.apk\",\"browser_download_url\":\"https://github.com/o/r/releases/download/v9.0.19/TestDPC.apk\"}]}"
+            + "]";
+    GitHubUpdateManager.ReleaseInfo selected =
+        GitHubUpdateManager.parseReleaseJson(
+            mixedReleasesJson, "https://github.com/o/r", "9.0.18");
+    assertThat(selected.tagName).isEqualTo("v9.0.19");
+    assertThat(selected.isNewer).isTrue();
+    assertThat(selected.downloadUrl)
+        .isEqualTo("https://github.com/o/r/releases/download/v9.0.19/TestDPC.apk");
+
+    // Single prerelease object is rejected.
+    boolean singlePrereleaseRejected = false;
+    try {
+      GitHubUpdateManager.parseReleaseJson(
+          "{\"tag_name\":\"v9.0.21-beta.1\",\"prerelease\":true}",
+          "https://github.com/o/r",
+          "9.0.19");
+    } catch (java.io.IOException expected) {
+      singlePrereleaseRejected = true;
+    }
+    assertThat(singlePrereleaseRejected).isTrue();
+  }
+
+  @Test
+  public void searchEngineCatalog_hardeningPreventsFalsePositivesAndMatchesSubdomains() {
+    InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+    prefs.edit().putInt(SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE, SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES).apply();
+    prefs.edit().putBoolean("browser_safe_search", true).apply();
+
+    // Previously over-broad entries must NOT be blocked
+    for (String benign :
+        Arrays.asList(
+            "gsc.q",
+            "ne.jp",
+            "ucr.edu",
+            "avast.com",
+            "lenovo.com",
+            "verizon.com",
+            "creativecommons.org")) {
+      assertThat(SearchEngineCatalog.findBlockedSearchEngineDomainInText(prefs, benign)).isNull();
+      assertThat(
+              SearchEngineCatalog.findBlockedSearchEngineDomainInText(
+                  prefs, "https://www." + benign + "/page"))
+          .isNull();
+    }
+
+    // "searx.work" has no leading space and matches cleanly
+    SearchEngineCatalog.MajorEngine searxEngine = null;
+    SearchEngineCatalog.MajorEngine braveEngine = null;
+    for (SearchEngineCatalog.MajorEngine e : SearchEngineCatalog.MAJOR_ENGINES) {
+      if ("searx".equals(e.id)) {
+        searxEngine = e;
+      } else if ("brave".equals(e.id)) {
+        braveEngine = e;
+      }
+    }
+    assertThat(searxEngine).isNotNull();
+    assertThat(Arrays.asList(searxEngine.domains)).contains("searx.work");
+    for (String d : searxEngine.domains) {
+      assertThat(d).isEqualTo(d.trim());
+    }
+    assertThat(
+            SearchEngineCatalog.findBlockedSearchEngineDomainInText(
+                prefs, "https://searx.work/search?q=test"))
+        .isEqualTo("searx.work");
+
+    // Brave safeSearchUrlTemplate enforces safesearch=strict
+    assertThat(braveEngine).isNotNull();
+    assertThat(braveEngine.safeSearchUrlTemplate).contains("safesearch=strict");
+
+    // Subdomain matching under SafeSearch / Block Alternatives
+    assertThat(
+            SearchEngineCatalog.findBlockedSearchEngineDomainInText(
+                prefs, "https://sub.yandex.ru/search?text=test"))
+        .isEqualTo("sub.yandex.ru");
+
+    // Subdomain matching under Strict Allowlist
+    prefs
+        .edit()
+        .putInt(
+            SearchEngineCatalog.KEY_SEARCH_ENGINE_MODE,
+            SearchEngineCatalog.MODE_STRICT_ALLOWLIST)
+        .putStringSet(
+            SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES, Collections.singleton("google"))
+        .apply();
+    assertThat(
+            SearchEngineCatalog.findBlockedSearchEngineDomainInText(
+                prefs, "https://search.brave.com/search?q=test"))
+        .isEqualTo("search.brave.com");
+    assertThat(
+            SearchEngineCatalog.findBlockedSearchEngineDomainInText(
+                prefs, "https://www.google.com/search?q=test"))
+        .isNull();
+
+    // Empty allowedIds in strict allowlist mode returns null for primary engine
+    prefs
+        .edit()
+        .putStringSet(SearchEngineCatalog.KEY_ALLOWED_MAJOR_ENGINES, Collections.emptySet())
+        .apply();
+    assertThat(SearchEngineCatalog.getPrimaryAllowedEngine(prefs)).isNull();
+  }
+
+  @Test
+  public void accessibilityServiceHelpers_normalizeEscapesDetectBypassExtractRootsAndMatchWifiProxy() {
+    assertThat(
+            SelfControlAccessibilityService.CompiledKeywordIndex.normalizeUrlPercentEscapes(
+                "bi%6bini"))
+        .contains("bikini");
+    assertThat(
+            SelfControlAccessibilityService.CompiledKeywordIndex.normalizeUrlPercentEscapes(
+                "%73horts"))
+        .contains("shorts");
+
+    assertThat(
+            SelfControlAccessibilityService.findSafeSearchBypassToken(
+                "https://www.google.com/search?q=cat&safe=off"))
+        .isNotNull();
+    assertThat(
+            SelfControlAccessibilityService.findSafeSearchBypassToken(
+                "https://www.google.com/search?q=cat&safe=active"))
+        .isNull();
+
+    assertThat(
+            SelfControlAccessibilityService.CompiledKeywordIndex.extractRootDomain(
+                "sub.114.za.net"))
+        .isEqualTo("114.za.net");
+
+    assertThat(
+            SelfControlAccessibilityService.matchTargetedWifiSubcontrolScreen(
+                "Proxy", "home_wifi", "proxy host name\nproxy port"))
+        .isEqualTo("proxy");
+  }
+
+  @Test
+  public void preferenceIndex_buildSanitizedFtsQuery_stripsOperatorsAndHandlesEmpty() {
+    String sanitized =
+        com.afwsamples.testdpc.search.PreferenceIndexSqliteOpenHelper.buildSanitizedFtsQuery(
+            "-test (query)*: \"hello\"");
+    assertThat(sanitized).isEqualTo("test* query* hello*");
+    assertThat(sanitized).doesNotContain("-");
+    assertThat(sanitized).doesNotContain("(");
+    assertThat(sanitized).doesNotContain(")");
+    assertThat(sanitized).doesNotContain(":");
+    assertThat(sanitized).doesNotContain("\"");
+
+    assertThat(
+            com.afwsamples.testdpc.search.PreferenceIndexSqliteOpenHelper.buildSanitizedFtsQuery(
+                "---***()"))
+        .isNull();
+    assertThat(
+            com.afwsamples.testdpc.search.PreferenceIndexSqliteOpenHelper.buildSanitizedFtsQuery(
+                null))
+        .isNull();
+  }
+
+  @Test
+  public void accessibilityService_excludesFallbackHomeSettingsAndCoversManageAppIfUnused() {
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "com.android.settings",
+                "com.android.settings.FallbackHome",
+                "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "com.android.settings", null, "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "com.samsung.accessibility", null, "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "com.afwsamples.testdpc", null, "com.afwsamples.testdpc"))
+        .isTrue();
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "com.sec.android.app.launcher",
+                "com.sec.android.app.launcher.activities.LauncherActivity",
+                "com.afwsamples.testdpc"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.isNonLauncherHomePackageOrActivity(
+                "bitpit.launcher",
+                "bitpit.launcher.ui.HomeActivity",
+                "com.afwsamples.testdpc"))
+        .isFalse();
+    assertThat(
+            SelfControlAccessibilityService.shouldShieldAppPageControl(
+                "manage app if unused", false, false, false, true))
+        .isTrue();
+  }
+
+  @Test
+  public void bankingA11yPause_removesOnlySelfAndPreservesOtherServices() {
+    String selfFull =
+        "com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService";
+    String selfShort = "com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService";
+
+    assertThat(
+            SelfControlManager.removeComponentFromAccessibilityServicesList(
+                selfFull, selfFull, selfShort))
+        .isEmpty();
+
+    assertThat(
+            SelfControlManager.removeComponentFromAccessibilityServicesList(
+                selfShort, selfFull, selfShort))
+        .isEmpty();
+
+    String mixed = "com.other/Svc1:" + selfFull + ":com.third/Svc2";
+    assertThat(
+            SelfControlManager.removeComponentFromAccessibilityServicesList(
+                mixed, selfFull, selfShort))
+        .isEqualTo("com.other/Svc1:com.third/Svc2");
+
+    String mixedShort = "com.other/Svc1:" + selfShort + ":com.third/Svc2";
+    assertThat(
+            SelfControlManager.removeComponentFromAccessibilityServicesList(
+                mixedShort, selfFull, selfShort))
+        .isEqualTo("com.other/Svc1:com.third/Svc2");
+  }
+
+  @Test
+  public void bankingA11yPause_eligibilityBlocksBrowsersSettingsAndLaunchers() {
+    Set<String> browsers = new HashSet<>(Arrays.asList("com.custom.browser"));
+    Set<String> launchers = new HashSet<>(Arrays.asList("com.sec.android.app.launcher"));
+    String selfPkg = "com.afwsamples.testdpc";
+
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.android.settings", selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.android.chrome", selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.custom.browser", selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.android.vending", selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                selfPkg, selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.sec.android.app.launcher", selfPkg, browsers, launchers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isBankingA11yPauseForbiddenPackage(
+                "com.egyptianbanks.instapay", selfPkg, browsers, launchers))
+        .isFalse();
+  }
+
+  @Test
+  public void bankingA11yPause_baselineVaultCoversBankingAction() {
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
+  }
+
+  @Test
+  public void bankingA11yPause_watchdogDetectsAppExitTimeoutScreenAndAllowsBiometrics() {
+    String bankingPkg = "com.egyptianbanks.instapay";
+    String selfPkg = "com.afwsamples.testdpc";
+    Set<String> launchers = new HashSet<>(Arrays.asList("com.sec.android.app.launcher"));
+    long start = 10_000L;
+    long grace = start + 3_500L;
+    long until = start + 600_000L;
+
+    // 1. Staying in banking app keeps pause active and marks sawForeground=true
+    List<BankingWatchdogEvent> activeEvents =
+        Arrays.asList(new BankingWatchdogEvent(1, bankingPkg, start + 200L));
+    BankingWatchdogResult r1 =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg, selfPkg, launchers, start, grace, until, false, 0L, start + 1_000L, activeEvents);
+    assertThat(r1.shouldEnd).isFalse();
+    assertThat(r1.sawForeground).isTrue();
+
+    // 2. Biometric prompt over banking app keeps pause active
+    List<BankingWatchdogEvent> biometricEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(1, bankingPkg, start + 200L),
+            new BankingWatchdogEvent(1, "com.samsung.android.biometrics.app.setting", start + 1_500L));
+    BankingWatchdogResult r2 =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg, selfPkg, launchers, start, grace, until, true, start + 200L, start + 2_000L, biometricEvents);
+    assertThat(r2.shouldEnd).isFalse();
+
+    // 3. Switching to Launcher, Settings, or Chrome ends immediately
+    for (String switchedPkg :
+        Arrays.asList("com.sec.android.app.launcher", "com.android.settings", "com.android.chrome")) {
+      List<BankingWatchdogEvent> switchEvents =
+          Arrays.asList(
+              new BankingWatchdogEvent(1, bankingPkg, start + 200L),
+              new BankingWatchdogEvent(1, switchedPkg, start + 2_000L));
+      BankingWatchdogResult rSwitch =
+          SelfControlManager.evaluateBankingWatchdogEvents(
+              bankingPkg, selfPkg, launchers, start, grace, until, true, 0L, start + 2_100L, switchEvents);
+      assertThat(rSwitch.shouldEnd).isTrue();
+    }
+
+    // 4. Pre-emptive tap where banking app never entered foreground past graceUntilMs ends
+    BankingWatchdogResult rMissed =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            false,
+            0L,
+            grace + 100L,
+            Collections.singletonList(
+                new BankingWatchdogEvent(1, "com.sec.android.app.launcher", start + 100L)));
+    assertThat(rMissed.shouldEnd).isTrue();
+
+    // 5. Banking app ACTIVITY_STOPPED (23) for >= 600ms ends
+    List<BankingWatchdogEvent> stoppedEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(1, bankingPkg, start + 200L),
+            new BankingWatchdogEvent(23, bankingPkg, start + 3_000L));
+    BankingWatchdogResult rStopped =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg, selfPkg, launchers, start, grace, until, true, 0L, start + 3_650L, stoppedEvents);
+    assertThat(rStopped.shouldEnd).isTrue();
+
+    // 6. Max session timer expiry ends
+    BankingWatchdogResult rExpired =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg, selfPkg, launchers, start, grace, until, true, 0L, until, Collections.emptyList());
+    assertThat(rExpired.shouldEnd).isTrue();
+  }
+
+  @Test
+  public void pendingChangeDetails_formatsSetDiffsMapDiffsTiersAndPackSubCategories() {
+    SelfControlManager.ItemLabelResolver appNameOnly =
+        pkg -> "com.egyptianbanks.instapay".equals(pkg) ? "InstaPay" : pkg;
+    SelfControlManager.ItemLabelResolver appNameAndPkg =
+        pkg ->
+            "com.egyptianbanks.instapay".equals(pkg)
+                ? "InstaPay (com.egyptianbanks.instapay)"
+                : pkg;
+
+    Set<String> empty = Collections.emptySet();
+    Set<String> singleApp = new HashSet<>(Arrays.asList("com.egyptianbanks.instapay"));
+
+    assertThat(
+            SelfControlManager.formatSetDiffInline(
+                empty, singleApp, appNameOnly, "Adding", "Removing"))
+        .isEqualTo("Adding: InstaPay");
+
+    assertThat(
+            SelfControlManager.formatSetDiffDetailBlock(empty, singleApp, appNameAndPkg, 15))
+        .contains("• InstaPay (com.egyptianbanks.instapay)");
+
+    assertThat(
+            SelfControlManager.buildDescriptivePendingTitle(
+                "Fallback", "Exempt from Keyword Scanner", empty, singleApp, appNameOnly))
+        .isEqualTo("Exempt from Keyword Scanner: InstaPay");
+    assertThat(
+            SelfControlManager.buildDescriptivePendingTitle(
+                "Fallback",
+                "Update Blocked Keywords",
+                new HashSet<>(Arrays.asList("old1")),
+                new HashSet<>(Arrays.asList("new1")),
+                null))
+        .isEqualTo("Update Blocked Keywords: +new1, -old1");
+
+    // Multiple keywords added & removed
+    Set<String> curKw = new HashSet<>(Arrays.asList("alpha", "beta", "gamma"));
+    Set<String> reqKw = new HashSet<>(Arrays.asList("alpha", "delta", "epsilon"));
+    String kwInline =
+        SelfControlManager.formatSetDiffInline(curKw, reqKw, null, "Adding", "Removing");
+    assertThat(kwInline).contains("Adding 2: delta, epsilon");
+    assertThat(kwInline).contains("Removing 2: beta, gamma");
+
+    // Map diff (daily quotas)
+    Map<String, Integer> curQuotas = new HashMap<>();
+    curQuotas.put("com.youtube", 30);
+    curQuotas.put("com.reddit", 15);
+    Map<String, Integer> reqQuotas = new HashMap<>();
+    reqQuotas.put("com.youtube", 60);
+    reqQuotas.put("com.discord", 20);
+    String quotaDetail =
+        SelfControlManager.formatMapDiffDetailBlock(curQuotas, reqQuotas, null, "min/day");
+    assertThat(quotaDetail).contains("com.discord: 20 min/day");
+    assertThat(quotaDetail).contains("com.youtube: 30 min/day → 60 min/day");
+    assertThat(quotaDetail).contains("com.reddit (was 15 min/day)");
+
+    // Custom tier diff
+    Set<String> curFull = new HashSet<>(Arrays.asList("com.reddit"));
+    Set<String> reqWeb = new HashSet<>(Arrays.asList("com.reddit"));
+    String tierDiff =
+        SelfControlManager.formatCustomTierDiffDetailBlock(
+            curFull, empty, empty, reqWeb, null);
+    assertThat(tierDiff).contains("com.reddit: Full Scan → Links-Only");
+
+    // Pack sub-categories diff
+    boolean[] curPack = {true, true, true, true, true};
+    boolean[] reqPack = {true, true, false, true, true};
+    assertThat(SelfControlManager.formatPackSubCategoriesDiff(curPack, reqPack))
+        .contains("Proxies & VPNs: ON → OFF");
+
+    // No-op diff
+    assertThat(
+            SelfControlManager.formatSetDiffInline(
+                singleApp, singleApp, appNameOnly, "Adding", "Removing"))
+        .contains("No net change");
+    assertThat(
+            SelfControlManager.buildDescriptivePendingTitle(
+                "Fallback", "Exempt from Keyword Scanner", singleApp, singleApp, appNameOnly))
+        .isEqualTo("Fallback");
   }
 }

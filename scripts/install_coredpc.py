@@ -175,6 +175,8 @@ def find_adb():
 
 def download_file_with_ua(url, dest_path, timeout=180, retries=3):
     """Downloads URL cleanly with explicit User-Agent and retry logic before atomic replace."""
+    if not str(url).lower().startswith("https://"):
+        raise ValueError(f"Only HTTPS URLs are permitted for downloads: {url}")
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
     tmp_path = dest_path + ".part"
     last_err = None
@@ -429,7 +431,7 @@ def select_device(adb_cmd, preferred_serial=None, wireless_target=None, explicit
 
     if wireless_target is not None:
         if wireless_target:
-            addr = wireless_target if ":" in wireless_target else f"{wireless_target}:5555"
+            addr = normalize_wireless_address(wireless_target)
             log_info(f"Connecting via Wireless Debugging to {addr} ...")
             out, err, _ = run_adb(adb_cmd, ["connect", addr], timeout=15)
             if out or err:
@@ -660,9 +662,10 @@ class PlayProtectAdbBypass:
 
     def __enter__(self):
         for key in self.KEYS:
-            val, _, _ = run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "get", "global", key])
-            self.original[key] = val.strip()
-            run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "put", "global", key, "0"])
+            val, _, code = run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "get", "global", key])
+            if code == 0:
+                self.original[key] = val.strip()
+                run_adb(self.adb_cmd, ["-s", self.serial, "shell", "settings", "put", "global", key, "0"])
         return self
 
     def __exit__(self, *exc):
@@ -776,16 +779,31 @@ def restore_backed_up_package(adb_cmd, serial, pkg, info):
     log_info(f"Restoring {pkg} from local backup ...")
     base = ["install"] if len(apk_list) == 1 else ["install-multiple"]
     base += ["-r", "-d"]
+    installer = info.get("installer")
     attempts = []
-    if info.get("installer") and len(apk_list) == 1:
-        attempts.append(base + ["-i", info["installer"]])
+    if installer:
+        attempts.append(base + ["-i", installer])
     attempts.append(base)
+
     out = err = ""
     for args in attempts:
         out, err, code = run_adb(adb_cmd, ["-s", serial] + args + apk_list, timeout=180)
         if code == 0 and ("Success" in out or "Success" in err):
             log_success(f"Restored {pkg} successfully.")
             return True
+
+    combined = (out + " " + err).lower()
+    if any(k in combined for k in ("deprecated_sdk", "targetsdk", "sdk version")):
+        low_sdk_attempts = []
+        if installer:
+            low_sdk_attempts.append(base + ["--bypass-low-target-sdk-block", "-i", installer])
+        low_sdk_attempts.append(base + ["--bypass-low-target-sdk-block"])
+        for args in low_sdk_attempts:
+            out, err, code = run_adb(adb_cmd, ["-s", serial] + args + apk_list, timeout=180)
+            if code == 0 and ("Success" in out or "Success" in err):
+                log_success(f"Restored {pkg} successfully.")
+                return True
+
     log_warn(f"Could not auto-restore {pkg}: {out} {err}. Reinstall it from Google Play (its data was kept).")
     return False
 
@@ -873,23 +891,29 @@ def locate_or_download_apk(custom_apk=None, no_download=False):
             if not isinstance(releases, list):
                 releases = [releases] if isinstance(releases, dict) else []
             for rel in releases:
+                if rel.get("upcoming_release"):
+                    continue
                 tag_candidate = (rel.get("tag_name") or "").strip()
                 links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
                 for link in links:
-                    candidate = link.get("direct_asset_url") or link.get("url") or ""
+                    candidate = (link.get("direct_asset_url") or link.get("url") or "").strip()
                     name = link.get("name") or ""
+                    if not candidate.lower().startswith("https://"):
+                        continue
                     if name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", candidate, re.IGNORECASE):
                         apk_url = candidate
                         rel_tag = tag_candidate
                         apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (name if name.lower().endswith(".apk") else apk_name)
                         break
                 if not apk_url and rel.get("description"):
-                    m = re.search(r'((?:https?://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
+                    m = re.search(r'((?:https://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
                     if m:
                         found = m.group(1)
-                        apk_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
-                        rel_tag = tag_candidate
-                        apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (os.path.basename(apk_url.split("?")[0]) or apk_name)
+                        candidate_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
+                        if candidate_url.lower().startswith("https://"):
+                            apk_url = candidate_url
+                            rel_tag = tag_candidate
+                            apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (os.path.basename(apk_url.split("?")[0]) or apk_name)
                 if apk_url:
                     break
         except Exception as e:
@@ -1346,19 +1370,31 @@ def main():
 
     # Auto-enable CoreDPC Accessibility Service (duplicate-safe for both full and short component formats)
     a11y_short = f"{PACKAGE_NAME}/.policy.selfcontrol.SelfControlAccessibilityService"
-    cur_a11y, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"])
-    existing = [s.strip() for s in cur_a11y.split(":") if s.strip() and s.strip() != "null"]
-    if A11Y_SERVICE_COMPONENT not in existing and a11y_short not in existing:
-        existing.append(A11Y_SERVICE_COMPONENT)
-        new_a11y = ":".join(existing)
-        _, _, a11y_code = run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y])
+    cur_a11y, a11y_err, get_code = run_adb(
+        adb_cmd, ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"]
+    )
+    if get_code != 0:
+        log_warn(
+            f"Could not read enabled_accessibility_services ({a11y_err or 'ADB error'}); "
+            "skipping automatic update to avoid overwriting existing services."
+        )
+        a11y_ok = False
     else:
-        a11y_code = 0
-    run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
-    a11y_ok = a11y_code == 0
+        existing = [s.strip() for s in cur_a11y.split(":") if s.strip() and s.strip() != "null"]
+        if A11Y_SERVICE_COMPONENT not in existing and a11y_short not in existing:
+            existing.append(A11Y_SERVICE_COMPONENT)
+            new_a11y = ":".join(existing)
+            _, _, a11y_code = run_adb(
+                adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y]
+            )
+        else:
+            a11y_code = 0
+        if a11y_code == 0:
+            run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
+        a11y_ok = a11y_code == 0
     if a11y_ok:
         log_success("Enabled CoreDPC Accessibility Guard service.")
-    else:
+    elif get_code == 0:
         log_warn("Could not enable the Accessibility Guard automatically; enable it in Settings -> Accessibility.")
 
     # 8. Launch CoreDPC

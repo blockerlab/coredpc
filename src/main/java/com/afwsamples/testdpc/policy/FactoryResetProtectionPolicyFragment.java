@@ -22,6 +22,7 @@ import android.app.Fragment;
 import android.app.admin.DevicePolicyManager;
 import android.app.admin.FactoryResetProtectionPolicy;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -30,6 +31,8 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
+import android.os.PersistableBundle;
+import android.os.UserManager;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
@@ -578,7 +581,13 @@ public class FactoryResetProtectionPolicyFragment extends Fragment {
               ClipboardManager cm =
                   (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
               if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("CoreDPC Recovery Sheet", sheet));
+                ClipData clip = ClipData.newPlainText("CoreDPC Recovery Sheet", sheet);
+                if (Build.VERSION.SDK_INT >= VERSION_CODES.TIRAMISU) {
+                  PersistableBundle extras = new PersistableBundle();
+                  extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                  clip.getDescription().setExtras(extras);
+                }
+                cm.setPrimaryClip(clip);
               }
               SelfControlManager.setEfrpRecoveryKitExported(activity, true);
               renderDynamicSections();
@@ -636,9 +645,33 @@ public class FactoryResetProtectionPolicyFragment extends Fragment {
     return sb.toString();
   }
 
+  private boolean isEfrpWeakeningBlockedByCooldown(Activity activity) {
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity,
+            SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+            UserManager.DISALLOW_FACTORY_RESET);
+    if (delayMin > 0) {
+      new AlertDialog.Builder(activity)
+          .setTitle("Protected by Cooldown (" + delayMin + "m)")
+          .setMessage(
+              "Clearing or disabling Enterprise FRP is blocked while a Self-Control cooldown ("
+                  + delayMin
+                  + " min) or Baseline Safety Vault is active.\n\n"
+                  + "Lower your cooldown delay to 0m in Self Control Settings (via Pending Changes) before disabling EFRP.")
+          .setPositiveButton(android.R.string.ok, null)
+          .show();
+      return true;
+    }
+    return false;
+  }
+
   private void confirmClearPolicy() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (isEfrpWeakeningBlockedByCooldown(activity)) {
       return;
     }
     new AlertDialog.Builder(activity)
@@ -677,6 +710,9 @@ public class FactoryResetProtectionPolicyFragment extends Fragment {
       return;
     }
     if (!mEnabled) {
+      if (isEfrpWeakeningBlockedByCooldown(activity)) {
+        return;
+      }
       commitSavePolicy();
       return;
     }

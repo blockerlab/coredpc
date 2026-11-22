@@ -289,15 +289,87 @@ if [ -z "$APK_PATH" ] && command -v curl >/dev/null 2>&1; then
   ENCODED_REPO="${GITLAB_REPO//\//%2F}"
   RELEASE_JSON="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 -A "CoreDPC-Installer/1.0" \
     "https://gitlab.com/api/v4/projects/$ENCODED_REPO/releases?per_page=5" 2>/dev/null || true)"
-  REL_TAG="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name": *"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-  APK_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"(direct_asset_url|url)": *"[^"]*\.apk[^"]*"' | head -n1 | sed -E 's/.*"(https[^"]*)".*/\1/' || true)"
-  if [ -z "$APK_URL" ]; then
-    REL_UPLOAD="$(printf '%s' "$RELEASE_JSON" | grep -oE '/uploads/[^)[:space:]"'"'"']+\.apk' | head -n1 || true)"
-    if [ -n "$REL_UPLOAD" ]; then
-      APK_URL="https://gitlab.com/$GITLAB_REPO$REL_UPLOAD"
+  REL_TAG=""
+  APK_URL=""
+  if [ -n "$RELEASE_JSON" ]; then
+    PARSED_REL=""
+    if has_working_python3; then
+      PARSED_REL="$(printf '%s' "$RELEASE_JSON" | python3 -c '
+import json, re, sys
+repo = sys.argv[1]
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if isinstance(rels, dict):
+    rels = [rels]
+if not isinstance(rels, list):
+    sys.exit(0)
+for rel in rels:
+    if not isinstance(rel, dict) or rel.get("upcoming_release"):
+        continue
+    tag = (rel.get("tag_name") or "").strip()
+    url = ""
+    assets = rel.get("assets") or {}
+    links = assets.get("links") if isinstance(assets, dict) else []
+    for link in links or []:
+        cand = (link.get("direct_asset_url") or link.get("url") or "").strip()
+        name = (link.get("name") or "").strip()
+        if cand.lower().startswith("https://") and (name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", cand, re.I)):
+            url = cand
+            break
+    if not url and rel.get("description"):
+        m = re.search(r"((?:https://[^\s)\]\x22\x27<>]+|/uploads/[^\s)\]\x22\x27<>]+)\.apk)", rel["description"], re.I)
+        if m:
+            found = m.group(1)
+            url = f"https://gitlab.com/{repo}{found}" if found.startswith("/") else found
+    if url.lower().startswith("https://"):
+        print(tag)
+        print(url)
+        break
+' "$GITLAB_REPO" 2>/dev/null || true)"
+    fi
+    if [ -z "$PARSED_REL" ]; then
+      PARSED_REL="$(printf '%s' "$RELEASE_JSON" | tr -d '\n\r' | sed 's/"tag_name"/\n"tag_name"/g' | awk -v repo="$GITLAB_REPO" '
+        /^"tag_name"[[:space:]]*:/ {
+          if ($0 ~ /"upcoming_release"[[:space:]]*:[[:space:]]*true/) next
+          line = $0
+          tag = ""
+          if (match(line, /^"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+            t = substr(line, RSTART, RLENGTH)
+            sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", t)
+            sub(/"$/, "", t)
+            tag = t
+          }
+          url = ""
+          tmp = line
+          while (match(tmp, /"(direct_asset_url|url)"[[:space:]]*:[[:space:]]*"https:\/\/[^"]*\.apk([^"]*)"/)) {
+            m = substr(tmp, RSTART, RLENGTH)
+            sub(/^"[^"]+"[[:space:]]*:[[:space:]]*"/, "", m)
+            sub(/"$/, "", m)
+            url = m
+            break
+          }
+          if (url == "" && match(line, /https:\/\/[^[:space:])\]"'\''<>]+\.apk/)) {
+            url = substr(line, RSTART, RLENGTH)
+          }
+          if (url == "" && match(line, /\/uploads\/[^[:space:])\]"'\''<>]+\.apk/)) {
+            url = "https://gitlab.com/" repo substr(line, RSTART, RLENGTH)
+          }
+          if (url ~ /^https:\/\//) {
+            print tag
+            print url
+            exit
+          }
+        }
+      ' || true)"
+    fi
+    if [ -n "$PARSED_REL" ]; then
+      REL_TAG="$(printf '%s\n' "$PARSED_REL" | sed -n '1p')"
+      APK_URL="$(printf '%s\n' "$PARSED_REL" | sed -n '2p')"
     fi
   fi
-  if [ -z "$APK_URL" ]; then
+  if [ -z "$APK_URL" ] || [[ ! "$APK_URL" =~ ^https:// ]]; then
     APK_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk"
   fi
   if [ -n "$REL_TAG" ] && is_zip_or_apk "$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk" 500000; then
@@ -339,6 +411,7 @@ while [ -z "$APK_PATH" ]; do
   custom_apk="${custom_apk#\"}"
   custom_apk="${custom_apk%\'}"
   custom_apk="${custom_apk#\'}"
+  custom_apk="${custom_apk/#\~/$HOME}"
   [ "$custom_apk" = "q" ] || [ "$custom_apk" = "Q" ] && exit 1
   if is_zip_or_apk "$custom_apk" 500000; then
     APK_PATH="$custom_apk"
@@ -350,8 +423,18 @@ done
 echo "==> Installing $APK_PATH ..."
 # Suppress Google Play Protect popup for ADB installations, then restore the ORIGINAL values
 # (even if the install fails and 'set -e' aborts the script).
-ORIG_VVAI="$("$ADB_BIN" shell settings get global verifier_verify_adb_installs 2>/dev/null | tr -d '\r' || true)"
-ORIG_PVE="$("$ADB_BIN" shell settings get global package_verifier_enable 2>/dev/null | tr -d '\r' || true)"
+VVAI_CAPTURED=0
+ORIG_VVAI=""
+if VVAI_RAW="$("$ADB_BIN" shell settings get global verifier_verify_adb_installs 2>/dev/null)"; then
+  ORIG_VVAI="$(printf '%s' "$VVAI_RAW" | tr -d '\r')"
+  VVAI_CAPTURED=1
+fi
+PVE_CAPTURED=0
+ORIG_PVE=""
+if PVE_RAW="$("$ADB_BIN" shell settings get global package_verifier_enable 2>/dev/null)"; then
+  ORIG_PVE="$(printf '%s' "$PVE_RAW" | tr -d '\r')"
+  PVE_CAPTURED=1
+fi
 restore_setting() {
   if [ -z "$2" ] || [ "$2" = "null" ]; then
     "$ADB_BIN" shell settings delete global "$1" >/dev/null 2>&1 || true
@@ -360,8 +443,12 @@ restore_setting() {
   fi
 }
 restore_verifier() {
-  restore_setting verifier_verify_adb_installs "$ORIG_VVAI"
-  restore_setting package_verifier_enable "$ORIG_PVE"
+  if [ "$VVAI_CAPTURED" = "1" ]; then
+    restore_setting verifier_verify_adb_installs "$ORIG_VVAI"
+  fi
+  if [ "$PVE_CAPTURED" = "1" ]; then
+    restore_setting package_verifier_enable "$ORIG_PVE"
+  fi
   trap - EXIT
 }
 trap restore_verifier EXIT
@@ -403,7 +490,9 @@ while true; do
     *)
       if [ "$ALLOW_PO" = "1" ]; then
         CUR_USR="$("$ADB_BIN" shell am get-current-user 2>/dev/null | tr -d '\r[:space:]' || true)"
-        CUR_USR="${CUR_USR:-0}"
+        if ! [[ "$CUR_USR" =~ ^[0-9]+$ ]]; then
+          CUR_USR="0"
+        fi
         PO_OUT="$("$ADB_BIN" shell dpm set-profile-owner --user "$CUR_USR" "$RECEIVER_COMPONENT" 2>&1 || true)"
         echo "$PO_OUT"
         if printf '%s' "$PO_OUT" | grep -q "Success"; then
@@ -423,16 +512,20 @@ echo "==> Granting system & anti-tamper permissions..."
 "$ADB_BIN" shell dumpsys deviceidle whitelist "+$PACKAGE_NAME" || true
 "$ADB_BIN" shell pm grant "$PACKAGE_NAME" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 
-CUR_A11Y="$("$ADB_BIN" shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
-if [ -z "$CUR_A11Y" ] || [ "$CUR_A11Y" = "null" ]; then
-  NEW_A11Y="$A11Y_SERVICE"
-elif [[ ":$CUR_A11Y:" != *":$A11Y_SERVICE:"* ]] && [[ ":$CUR_A11Y:" != *":$A11Y_SHORT:"* ]]; then
-  NEW_A11Y="$CUR_A11Y:$A11Y_SERVICE"
+if A11Y_RAW="$("$ADB_BIN" shell settings get secure enabled_accessibility_services 2>/dev/null)"; then
+  CUR_A11Y="$(printf '%s' "$A11Y_RAW" | tr -d '\r')"
+  if [ -z "$CUR_A11Y" ] || [ "$CUR_A11Y" = "null" ]; then
+    NEW_A11Y="$A11Y_SERVICE"
+  elif [[ ":$CUR_A11Y:" != *":$A11Y_SERVICE:"* ]] && [[ ":$CUR_A11Y:" != *":$A11Y_SHORT:"* ]]; then
+    NEW_A11Y="$CUR_A11Y:$A11Y_SERVICE"
+  else
+    NEW_A11Y="$CUR_A11Y"
+  fi
+  "$ADB_BIN" shell settings put secure enabled_accessibility_services "$NEW_A11Y" || true
+  "$ADB_BIN" shell settings put secure accessibility_enabled 1 || true
 else
-  NEW_A11Y="$CUR_A11Y"
+  echo "[WARN] Could not read enabled_accessibility_services; skipping automatic update to avoid overwriting existing services."
 fi
-"$ADB_BIN" shell settings put secure enabled_accessibility_services "$NEW_A11Y" || true
-"$ADB_BIN" shell settings put secure accessibility_enabled 1 || true
 
 echo "==> Launching CoreDPC..."
 "$ADB_BIN" shell am start -n "$ACTIVITY_COMPONENT" >/dev/null 2>&1 || true

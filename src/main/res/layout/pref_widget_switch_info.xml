@@ -7,15 +7,15 @@
 
     <ImageView
         android:id="@+id/widget_info_icon"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_gravity="center_vertical"
-        android:padding="8dp"
+        android:padding="12dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:clickable="true"
         android:focusable="true"
         android:src="@drawable/ic_info_glyph"
-        android:contentDescription="Policy Info" />
+        android:contentDescription="@string/self_control_policy_info_cd" />
 
     <Switch
         android:id="@android:id/switch_widget"

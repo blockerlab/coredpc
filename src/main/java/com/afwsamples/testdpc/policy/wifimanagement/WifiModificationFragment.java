@@ -139,7 +139,7 @@ public class WifiModificationFragment extends Fragment
   @Override
   public void onRequestPermissionsResult(
       int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-    if (grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+    if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
       showToast("Location permission denied, network list unavailable.");
     } else {
       updateConfigsList();
@@ -152,7 +152,8 @@ public class WifiModificationFragment extends Fragment
   public View onCreateView(
       LayoutInflater inflater, final ViewGroup container, Bundle savedInstanceState) {
     super.onCreateView(inflater, container, savedInstanceState);
-    mShowOwnedNetworksOnly = getArguments().getBoolean(ARG_OWNED_NETWORKS_ONLY);
+    Bundle args = getArguments();
+    mShowOwnedNetworksOnly = args != null && args.getBoolean(ARG_OWNED_NETWORKS_ONLY, false);
     mWifiManager = getActivity().getSystemService(WifiManager.class);
     View view = inflater.inflate(R.layout.wifi_config_modification, container, false);
 

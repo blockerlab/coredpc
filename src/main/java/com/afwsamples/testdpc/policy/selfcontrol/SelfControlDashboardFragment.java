@@ -394,19 +394,30 @@ public class SelfControlDashboardFragment extends Fragment {
       mPendingCard.setVisibility(View.VISIBLE);
       int readyCount = 0;
       long soonestUnlock = Long.MAX_VALUE;
+      SelfControlManager.PendingChange earliest = pending.get(0);
       for (SelfControlManager.PendingChange pc : pending) {
         if (pc.isReady(now)) {
           readyCount++;
         } else if (pc.readyAtMillis < soonestUnlock) {
           soonestUnlock = pc.readyAtMillis;
         }
+        if (pc.readyAtMillis < earliest.readyAtMillis) {
+          earliest = pc;
+        }
       }
+      String detail = SelfControlManager.formatPendingChangeInlineSummary(activity, earliest);
+      String detailSuffix = !TextUtils.isEmpty(detail) ? (" (" + detail + ")") : "";
       mPendingTitle.setText("⏳ " + pending.size() + " Pending Change(s) — Tap to Review");
       if (readyCount > 0) {
-        mPendingDetails.setText("✅ " + readyCount + " ready to Apply or Cancel now");
+        mPendingDetails.setText(
+            "✅ " + readyCount + " ready — " + earliest.displayTitle + detailSuffix);
       } else {
         mPendingDetails.setText(
-            "Next unlocks in " + formatCountdown(soonestUnlock - now));
+            "Next in "
+                + formatCountdown(soonestUnlock - now)
+                + ": "
+                + earliest.displayTitle
+                + detailSuffix);
       }
     }
 
@@ -503,25 +514,6 @@ public class SelfControlDashboardFragment extends Fragment {
     return row;
   }
 
-  private TextView createStatChip(Activity activity, LinearLayout parent) {
-    TextView tv = new TextView(activity);
-    GradientDrawable bg = new GradientDrawable();
-    bg.setColor(0xFFF8FAFC);
-    bg.setCornerRadius(dp(8));
-    bg.setStroke(Math.max(1, dp(1)), 0xFFE2E8F0);
-    tv.setBackground(bg);
-    tv.setPadding(dp(10), dp(8), dp(10), dp(8));
-    tv.setTextSize(12.5f);
-    tv.setTextColor(0xFF1E293B);
-    LinearLayout.LayoutParams lp =
-        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-    if (parent.getChildCount() == 0) {
-      lp.rightMargin = dp(6);
-    }
-    parent.addView(tv, lp);
-    return tv;
-  }
-
   private void addQuickActionTile(
       Activity activity,
       LinearLayout row,
@@ -549,7 +541,7 @@ public class SelfControlDashboardFragment extends Fragment {
     LinearLayout.LayoutParams lp =
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     if (row.getChildCount() == 0) {
-      lp.rightMargin = dp(8);
+      lp.setMarginEnd(dp(8));
     }
     row.addView(tile, lp);
   }

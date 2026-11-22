@@ -27,7 +27,7 @@ public class SelfControlIndexableFragment extends BaseIndexableFragment {
     indices.add(new PreferenceIndex("browser_lock_history", context.getString(R.string.self_control_browser_history_title), fragmentName));
     indices.add(new PreferenceIndex("browser_extensions", context.getString(R.string.self_control_browser_extensions_title), fragmentName));
     indices.add(new PreferenceIndex("app_shield_hub", "App Shield & Trusted Apps (Per-App Tiers, Mini-Browsers & Exempt Apps)", fragmentName));
-    indices.add(new PreferenceIndex("keyword_exempt_apps", "Allowed Websites, Pages & Ignored Words", fragmentName));
+    indices.add(new PreferenceIndex("keyword_exempt_apps", "Built-in Pack Exceptions (Allowed Sites & Words)", fragmentName));
     indices.add(new PreferenceIndex("whitelist_center", "Allowed Websites, Pages & Ignored Words", fragmentName));
     indices.add(new PreferenceIndex("install_mode", context.getString(R.string.self_control_install_mode_title), fragmentName));
     indices.add(new PreferenceIndex("manage_suspended_apps", context.getString(R.string.self_control_manage_suspended_title), fragmentName));

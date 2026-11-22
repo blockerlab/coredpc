@@ -16,7 +16,6 @@ public class SelfControlSettingsIndexableFragment extends BaseIndexableFragment 
     List<PreferenceIndex> indices = new ArrayList<>();
     indices.add(new PreferenceIndex("management_mode_status", "System Permissions & Authority Health", fragmentName));
     indices.add(new PreferenceIndex("instant_tightening", context.getString(R.string.self_control_instant_tightening_title), fragmentName));
-    indices.add(new PreferenceIndex("lease", context.getString(R.string.self_control_lease_title), fragmentName));
     indices.add(new PreferenceIndex("baseline_floor", context.getString(R.string.self_control_baseline_floor_title), fragmentName));
     indices.add(new PreferenceIndex("toast_mode", context.getString(R.string.self_control_toast_mode_title), fragmentName));
     indices.add(new PreferenceIndex("block_page_delay", "Mandatory Block Page Wait Delay (Escalating)", fragmentName));

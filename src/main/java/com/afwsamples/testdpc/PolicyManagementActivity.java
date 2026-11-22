@@ -76,7 +76,11 @@ public class PolicyManagementActivity extends DumpableActivity
   private static final String LOCK_MODE_ACTION_STATUS = "status";
   private static final String LOCK_MODE_ACTION_STOP = "stop";
 
+  private static final String PREF_NOTIFICATION_PERMISSION_ASKED =
+      "pref_notification_permission_asked";
+
   private boolean mLockTaskMode;
+  private boolean mAskedNotificationPermissionThisSession;
   private View mTabStrip;
   private TextView mTabHome;
   private TextView mTabPolicies;
@@ -280,14 +284,24 @@ public class PolicyManagementActivity extends DumpableActivity
   protected void onResume() {
     super.onResume();
 
-    String lockModeCommand = getIntent().getStringExtra(CMD_LOCK_TASK_MODE);
-    if (lockModeCommand != null) {
-      setLockTaskMode(lockModeCommand);
-    }
-
-    if (getIntent() != null) {
-      if (getIntent().getBooleanExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW, false)) {
-        getIntent().removeExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW);
+    Intent intent = getIntent();
+    if (intent != null) {
+      String lockModeCommand = intent.getStringExtra(CMD_LOCK_TASK_MODE);
+      if (lockModeCommand != null) {
+        intent.removeExtra(CMD_LOCK_TASK_MODE);
+        boolean isInternalCaller = getPackageName().equals(getCallingPackage());
+        boolean blockedByKiosk =
+            LOCK_MODE_ACTION_STOP.equals(lockModeCommand)
+                && SelfControlManager.isKioskSessionActive(this);
+        if (!blockedByKiosk
+            && (isInternalCaller || !SelfControlManager.isSelfControlGuardActive(this))) {
+          setLockTaskMode(lockModeCommand);
+        } else {
+          Log.w(TAG, "Blocked guarded/external CMD_LOCK_TASK_MODE: " + lockModeCommand);
+        }
+      }
+      if (intent.getBooleanExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW, false)) {
+        intent.removeExtra(SelfControlManager.EXTRA_OPEN_CUSTOM_ELEMENT_REVIEW);
         switchToPoliciesTab();
         getFragmentManager().executePendingTransactions();
         Fragment f = getFragmentManager().findFragmentById(R.id.container);
@@ -295,7 +309,7 @@ public class PolicyManagementActivity extends DumpableActivity
           ((SelfControlFragment) f).openLastCapturedElementReviewIfPresent();
         }
       } else {
-        handleQuickActionsFromIntent(getIntent());
+        handleQuickActionsFromIntent(intent);
       }
     }
 
@@ -446,9 +460,15 @@ public class PolicyManagementActivity extends DumpableActivity
       if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
           == PackageManager.PERMISSION_GRANTED) {
         Log.d(TAG, "Notification permission granted");
-      } else {
-        Log.e(TAG, "Notification permission missing");
-        // Directly ask for the permission
+      } else if (!mAskedNotificationPermissionThisSession) {
+        mAskedNotificationPermissionThisSession = true;
+        android.content.SharedPreferences prefs =
+            getSharedPreferences("policy_management_ui_prefs", MODE_PRIVATE);
+        if (prefs.getBoolean(PREF_NOTIFICATION_PERMISSION_ASKED, false)) {
+          return;
+        }
+        prefs.edit().putBoolean(PREF_NOTIFICATION_PERMISSION_ASKED, true).apply();
+        Log.w(TAG, "Notification permission missing; requesting once");
         ActivityCompat.requestPermissions(
             this, new String[] {Manifest.permission.POST_NOTIFICATIONS}, 101);
       }

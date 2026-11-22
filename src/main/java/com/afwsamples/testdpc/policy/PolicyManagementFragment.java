@@ -750,17 +750,23 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
     safeSetClickListener(FACTORY_RESET_DEVICE_KEY);
     safeSetClickListener(REMOVE_DEVICE_OWNER_KEY);
     mEnableBackupServicePreference = (DpcSwitchPreference) findPreference(ENABLE_BACKUP_SERVICE);
-    mEnableBackupServicePreference.setOnPreferenceChangeListener(this);
-    mEnableBackupServicePreference.setCustomConstraint(this::validateDeviceOwnerBeforeQ);
+    if (mEnableBackupServicePreference != null) {
+      mEnableBackupServicePreference.setOnPreferenceChangeListener(this);
+      mEnableBackupServicePreference.setCustomConstraint(this::validateDeviceOwnerBeforeQ);
+    }
     mCommonCriteriaModePreference = (DpcSwitchPreference) findPreference(COMMON_CRITERIA_MODE_KEY);
-    mCommonCriteriaModePreference.setOnPreferenceChangeListener(this);
+    if (mCommonCriteriaModePreference != null) {
+      mCommonCriteriaModePreference.setOnPreferenceChangeListener(this);
+    }
     mEnableUsbDataSignalingPreference =
         (DpcSwitchPreference) findPreference(ENABLE_USB_DATA_SIGNALING_KEY);
-    mEnableUsbDataSignalingPreference.setOnPreferenceChangeListener(this);
-    if (!canUsbDataSignalingBeDisabled()) {
-      Log.d(TAG, "USB data signaling cannot be disabled");
-      mEnableUsbDataSignalingPreference.setChecked(true);
-      mEnableUsbDataSignalingPreference.setCustomConstraint(() -> R.string.not_for_this_device);
+    if (mEnableUsbDataSignalingPreference != null) {
+      mEnableUsbDataSignalingPreference.setOnPreferenceChangeListener(this);
+      if (!canUsbDataSignalingBeDisabled()) {
+        Log.d(TAG, "USB data signaling cannot be disabled");
+        mEnableUsbDataSignalingPreference.setChecked(true);
+        mEnableUsbDataSignalingPreference.setCustomConstraint(() -> R.string.not_for_this_device);
+      }
     }
     safeSetClickListener(REQUEST_BUGREPORT_KEY);
     mEnableSecurityLoggingPreference = (SwitchPreference) findPreference(ENABLE_SECURITY_LOGGING);
@@ -1039,7 +1045,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   }
 
   private void maybeUpdateProfileMaxTimeOff() {
-    if (mProfileMaxTimeOff.isEnabled()) {
+    if (mProfileMaxTimeOff != null && mProfileMaxTimeOff.isEnabled()) {
       final String currentValueAsString =
           Long.toString(
               TimeUnit.MILLISECONDS.toSeconds(
@@ -1136,10 +1142,48 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
     return true;
   }
 
+  private static final Set<String> SENSITIVE_SELF_CONTROL_BYPASS_KEYS =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  UNSUSPEND_APPS_KEY,
+                  UNHIDE_APPS_KEY,
+                  UNHIDE_APPS_PARENT_KEY,
+                  REMOVE_DEVICE_OWNER_KEY,
+                  CLEAR_APP_DATA_KEY,
+                  MANAGED_CONFIGURATIONS_KEY,
+                  SET_PRIVATE_DNS_MODE_KEY,
+                  SET_TIME_KEY,
+                  SET_TIME_ZONE_KEY,
+                  SET_ACCESSIBILITY_SERVICES_KEY,
+                  TRANSFER_OWNERSHIP_KEY,
+                  SET_ALWAYS_ON_VPN_KEY,
+                  MANAGE_LOCK_TASK_LIST_KEY,
+                  SET_LOCK_TASK_FEATURES_KEY,
+                  SET_USER_RESTRICTIONS_KEY,
+                  SET_USER_RESTRICTIONS_PARENT_KEY,
+                  FACTORY_RESET_DEVICE_KEY,
+                  SET_FACTORY_RESET_PROTECTION_POLICY_KEY,
+                  REMOVE_MANAGED_PROFILE_KEY,
+                  SWITCH_USER_KEY,
+                  UNINSTALL_PACKAGE_KEY,
+                  BLOCK_UNINSTALLATION_BY_PKG_KEY,
+                  SET_GLOBAL_HTTP_PROXY_KEY,
+                  CLEAR_GLOBAL_HTTP_PROXY_KEY,
+                  GENERIC_DELEGATION_KEY,
+                  BIND_DEVICE_ADMIN_POLICIES)));
+
+  private boolean isSensitiveSelfControlKey(String key) {
+    return SENSITIVE_SELF_CONTROL_BYPASS_KEYS.contains(key)
+        || (STOP_LOCK_TASK.equals(key) && SelfControlManager.isKioskSessionActive(getActivity()));
+  }
+
   @Override
   public void onResume() {
     super.onResume();
-    getActivity().getActionBar().setTitle(R.string.policies_management);
+    if (getActivity() != null && getActivity().getActionBar() != null) {
+      getActivity().getActionBar().setTitle(R.string.policies_management);
+    }
 
     // The settings might get changed outside the device policy app,
     // so, we need to make sure the preference gets updated accordingly.
@@ -1160,22 +1204,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
       showFragment(new SelfControlFragment());
       return true;
     } else if (SelfControlManager.isSelfControlGuardActive(getActivity())
-        && (UNSUSPEND_APPS_KEY.equals(key)
-            || UNHIDE_APPS_KEY.equals(key)
-            || UNHIDE_APPS_PARENT_KEY.equals(key)
-            || REMOVE_DEVICE_OWNER_KEY.equals(key)
-            || CLEAR_APP_DATA_KEY.equals(key)
-            || MANAGED_CONFIGURATIONS_KEY.equals(key)
-            || SET_PRIVATE_DNS_MODE_KEY.equals(key)
-            || SET_TIME_KEY.equals(key)
-            || SET_TIME_ZONE_KEY.equals(key)
-            || SET_ACCESSIBILITY_SERVICES_KEY.equals(key)
-            || TRANSFER_OWNERSHIP_KEY.equals(key)
-            || SET_ALWAYS_ON_VPN_KEY.equals(key)
-            || MANAGE_LOCK_TASK_LIST_KEY.equals(key)
-            || SET_LOCK_TASK_FEATURES_KEY.equals(key)
-            || (STOP_LOCK_TASK.equals(key)
-                && SelfControlManager.isKioskSessionActive(getActivity())))) {
+        && isSensitiveSelfControlKey(key)) {
       showToast(R.string.self_control_raw_bypass_blocked_toast, Toast.LENGTH_LONG);
       showFragment(new SelfControlFragment());
       return true;
@@ -1637,8 +1666,14 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
 
   @TargetApi(VERSION_CODES.Q)
   private void installUpdate() {
-    File file = new File(getContext().getFilesDir(), "ota.zip");
-    Uri uri = FileProvider.getUriForFile(getActivity(), mPackageName + ".fileprovider", file);
+    Activity activity = getActivity();
+    if (activity == null) {
+      return;
+    }
+    File otaDir = new File(activity.getFilesDir(), "ota");
+    otaDir.mkdirs();
+    File file = new File(otaDir, "ota.zip");
+    Uri uri = FileProvider.getUriForFile(activity, mPackageName + ".fileprovider", file);
     mDevicePolicyManager.installSystemUpdate(
         mAdminComponentName,
         uri,
@@ -1763,10 +1798,11 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
     String key = preference.getKey();
 
     if (SelfControlManager.isSelfControlGuardActive(getActivity())
-        && !Boolean.TRUE.equals(newValue)
-        && (SET_AUTO_TIME_REQUIRED_KEY.equals(key)
-            || SET_AUTO_TIME_KEY.equals(key)
-            || SET_AUTO_TIME_ZONE_KEY.equals(key))) {
+        && ((!Boolean.TRUE.equals(newValue)
+                && (SET_AUTO_TIME_REQUIRED_KEY.equals(key)
+                    || SET_AUTO_TIME_KEY.equals(key)
+                    || SET_AUTO_TIME_ZONE_KEY.equals(key)))
+            || (Boolean.TRUE.equals(newValue) && INSTALL_NONMARKET_APPS_KEY.equals(key)))) {
       showToast(R.string.self_control_raw_bypass_blocked_toast, Toast.LENGTH_LONG);
       showFragment(new SelfControlFragment());
       return false;
@@ -2341,7 +2377,10 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
 
   private void setPreferenceChangeListeners(String[] preferenceKeys) {
     for (String key : preferenceKeys) {
-      findPreference(key).setOnPreferenceChangeListener(this);
+      Preference pref = findPreference(key);
+      if (pref != null) {
+        pref.setOnPreferenceChangeListener(this);
+      }
     }
   }
 
@@ -2354,7 +2393,8 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
    * #BATTERY_PLUGGED_ANY}
    */
   private void updateStayOnWhilePluggedInPreference() {
-    if (!mStayOnWhilePluggedInSwitchPreference.isEnabled()) {
+    if (mStayOnWhilePluggedInSwitchPreference == null
+        || !mStayOnWhilePluggedInSwitchPreference.isEnabled()) {
       return;
     }
 
@@ -2382,6 +2422,9 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
    * {@link DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY} is set, then we disable this preference.
    */
   public void updateInstallNonMarketAppsPreference() {
+    if (mInstallNonMarketAppsPreference == null) {
+      return;
+    }
     int isInstallNonMarketAppsAllowed =
         Settings.Secure.getInt(
             getActivity().getContentResolver(), Settings.Secure.INSTALL_NON_MARKET_APPS, 0);
@@ -2751,7 +2794,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
 
   @TargetApi(VERSION_CODES.N)
   private void loadAppFeedbackNotifications() {
-    if (Util.SDK_INT < VERSION_CODES.N) {
+    if (Util.SDK_INT < VERSION_CODES.N || mEnableAppFeedbackNotificationsPreference == null) {
       // This toggle is only available >= N due to device_policy_header.xml
       // so this code not executing will not be noticed
       return;
@@ -2762,6 +2805,10 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   }
 
   private void loadAppStatus() {
+    Preference appStatusPref = findPreference(APP_STATUS_KEY);
+    if (appStatusPref == null) {
+      return;
+    }
     final @StringRes List<Integer> appStatus = new ArrayList<>();
 
     if (mDevicePolicyManager.isProfileOwnerApp(mPackageName)) {
@@ -2782,14 +2829,12 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
     }
 
     if (appStatus.isEmpty()) {
-      findPreference(APP_STATUS_KEY).setSummary(R.string.this_is_not_an_admin);
+      appStatusPref.setSummary(R.string.this_is_not_an_admin);
     } else if (appStatus.size() == 1) {
-      findPreference(APP_STATUS_KEY).setSummary(appStatus.get(0));
+      appStatusPref.setSummary(appStatus.get(0));
     } else {
-      findPreference(APP_STATUS_KEY)
-          .setSummary(
-              String.join(
-                  "\n", appStatus.stream().map(this::getString).collect(Collectors.toList())));
+      appStatusPref.setSummary(
+          String.join("\n", appStatus.stream().map(this::getString).collect(Collectors.toList())));
     }
   }
 
@@ -2797,7 +2842,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   @SuppressWarnings("SimpleDateFormat")
   private void loadSecurityPatch() {
     Preference securityPatchPreference = findPreference(SECURITY_PATCH_KEY);
-    if (!securityPatchPreference.isEnabled()) {
+    if (securityPatchPreference == null || !securityPatchPreference.isEnabled()) {
       return;
     }
 
@@ -2817,7 +2862,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   @TargetApi(VERSION_CODES.S)
   private void loadEnrollmentSpecificId() {
     Preference enrollmentSpecificIdPreference = findPreference(ENROLLMENT_SPECIFIC_ID_KEY);
-    if (!enrollmentSpecificIdPreference.isEnabled()) {
+    if (enrollmentSpecificIdPreference == null || !enrollmentSpecificIdPreference.isEnabled()) {
       return;
     }
 
@@ -2830,7 +2875,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   @TargetApi(VERSION_CODES.P)
   private void loadSeparateChallenge() {
     final Preference separateChallengePreference = findPreference(SEPARATE_CHALLENGE_KEY);
-    if (!separateChallengePreference.isEnabled()) {
+    if (separateChallengePreference == null || !separateChallengePreference.isEnabled()) {
       return;
     }
 
@@ -2841,7 +2886,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
 
   private void loadPasswordComplexity() {
     Preference passwordComplexityPreference = findPreference(PASSWORD_COMPLEXITY_KEY);
-    if (!passwordComplexityPreference.isEnabled()) {
+    if (passwordComplexityPreference == null || !passwordComplexityPreference.isEnabled()) {
       return;
     }
 
@@ -2869,7 +2914,8 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   private void loadRequiredPasswordComplexity() {
     Preference requiredPasswordComplexityPreference =
         findPreference(REQUIRED_PASSWORD_COMPLEXITY_KEY);
-    if (!requiredPasswordComplexityPreference.isEnabled()) {
+    if (requiredPasswordComplexityPreference == null
+        || !requiredPasswordComplexityPreference.isEnabled()) {
       return;
     }
 
@@ -2920,7 +2966,7 @@ public class PolicyManagementFragment extends BaseSearchablePolicyPreferenceFrag
   @TargetApi(VERSION_CODES.N)
   private void loadPasswordCompliant() {
     Preference passwordCompliantPreference = findPreference(PASSWORD_COMPLIANT_KEY);
-    if (!passwordCompliantPreference.isEnabled()) {
+    if (passwordCompliantPreference == null || !passwordCompliantPreference.isEnabled()) {
       return;
     }
 

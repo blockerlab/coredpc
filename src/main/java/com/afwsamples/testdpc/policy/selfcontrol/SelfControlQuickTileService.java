@@ -17,6 +17,7 @@
 package com.afwsamples.testdpc.policy.selfcontrol;
 
 import android.annotation.TargetApi;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
@@ -54,12 +55,30 @@ public class SelfControlQuickTileService extends TileService {
       updateTileState();
       return;
     }
-    Intent intent = new Intent(this, PolicyManagementActivity.class);
-    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-    intent.putExtra(
-        PolicyManagementActivity.EXTRA_QUICK_ACTION,
-        PolicyManagementActivity.QUICK_ACTION_OPEN_SHIELDS);
-    startActivityAndCollapse(intent);
+    Runnable launchAction =
+        () -> {
+          Intent intent = new Intent(this, PolicyManagementActivity.class);
+          intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+          intent.putExtra(
+              PolicyManagementActivity.EXTRA_QUICK_ACTION,
+              PolicyManagementActivity.QUICK_ACTION_OPEN_SHIELDS);
+          if (Build.VERSION.SDK_INT >= VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            PendingIntent pendingIntent =
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            startActivityAndCollapse(pendingIntent);
+          } else {
+            startActivityAndCollapse(intent);
+          }
+        };
+    if (isLocked()) {
+      unlockAndRun(launchAction);
+    } else {
+      launchAction.run();
+    }
   }
 
   private void updateTileState() {

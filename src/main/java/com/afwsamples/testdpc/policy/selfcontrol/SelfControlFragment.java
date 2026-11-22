@@ -25,6 +25,7 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -77,6 +78,10 @@ import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.CustomElementRule;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager.PendingChange;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -88,6 +93,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -103,6 +109,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private static final int REQUEST_CODE_IMPORT_KEYWORDS_FILE = 9103;
   private static final int REQUEST_CODE_IMPORT_URLS_FILE = 9104;
+  private static final int MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+  private static final String PREF_A11Y_SETTINGS_LOCK_BOOTSTRAPPED =
+      "a11y_settings_lock_bootstrapped";
 
   public static final String FRAGMENT_TAG = "SelfControlFragment";
   private static final String KEY_EMPTY_PENDING_PREF = "empty_pending_pref";
@@ -126,14 +135,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mSearchEnginePolicyPreference;
   private InfoPreference mYouTubeRestrictedPreference;
   private InfoSwitchPreference mBrowserHistoryPreference;
-  private InfoPreference mBrowserBlocklistPreference;
   private InfoPreference mBuiltinContentFilterPreference;
   private InfoPreference mLockDefaultAppsPreference;
-  private InfoSwitchPreference mSmartWebViewPreference;
 
   // Network, DNS & VPN Security
   private InfoPreference mPrivateDnsPreference;
-  private InfoPreference mCaptivePortalAssistPreference;
   private InfoPreference mVpnSecurityPreference;
 
   // Integrity & Bypass Prevention
@@ -155,7 +161,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private InfoPreference mAppShieldPreference;
   private InfoPreference mKeywordExemptAppsPreference;
   private InfoPreference mProtectedCompanionsPreference;
-  private InfoPreference mBlockUnmanagedBrowsersPreference;
   private InfoPreference mBlockedKeywordsPreference;
   private InfoPreference mBlockedSettingsSectionsPreference;
   private InfoPreference mCustomElementBlockerPreference;
@@ -171,12 +176,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       new Runnable() {
         @Override
         public void run() {
-          if (isAdded() && getActivity() != null) {
+          if (isHostAlive(getActivity())) {
             refreshPendingChangesUi();
             mUiHandler.postDelayed(this, 1000L);
           }
         }
       };
+
+  private boolean isHostAlive(Activity activity) {
+    return activity != null && isAdded() && !activity.isFinishing() && !activity.isDestroyed();
+  }
 
   public static class InfoPreference extends Preference {
     private final Runnable mInfoClickAction;
@@ -978,14 +987,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     pref.setSummary(summaryRes);
     pref.setOnPreferenceChangeListener(
         (p, newValue) -> {
-          boolean enable = (Boolean) newValue;
-          if (enable && isHighLockoutDanger) {
-            showDangerConfirmationDialog(
-                infoRes,
-                () -> handleUserRestrictionToggle(restrictionKey, getString(titleRes), true));
-          } else {
-            handleUserRestrictionToggle(restrictionKey, getString(titleRes), enable);
-          }
+          handleUserRestrictionToggle(restrictionKey, getString(titleRes), (Boolean) newValue);
           return false;
         });
     return pref;
@@ -1071,22 +1073,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           });
     }
     b.show();
-  }
-
-  private void showDangerConfirmationDialog(int warningMessageRes, Runnable onConfirm) {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    new AlertDialog.Builder(activity)
-        .setTitle(R.string.self_control_danger_confirm_title)
-        .setIcon(android.R.drawable.ic_dialog_alert)
-        .setMessage(warningMessageRes)
-        .setPositiveButton(
-            R.string.self_control_danger_confirm_enable_button,
-            (dialog, which) -> onConfirm.run())
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
   }
 
   @Override
@@ -1258,13 +1244,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
       mLockDefaultAppsPreference.setSummary(sb.toString());
     }
-    List<String> blockedUrls = SelfControlManager.getBrowserUrlBlocklist(context);
-    if (mBrowserBlocklistPreference != null) {
-      mBrowserBlocklistPreference.setSummary(
-          blockedUrls.isEmpty()
-              ? getString(R.string.self_control_browser_blocklist_empty)
-              : TextUtils.join(", ", blockedUrls));
-    }
 
     // Private DNS
     if (mPrivateDnsPreference != null) {
@@ -1300,18 +1279,27 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         SelfControlManager.healStuckAccessibilityServices(context, false, "UI-ZombieDetected");
       }
       boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(context);
+      SharedPreferences prefs = SelfControlManager.getPrefs(context);
+      boolean bootstrapped = prefs.getBoolean(PREF_A11Y_SETTINGS_LOCK_BOOTSTRAPPED, false);
       if (serviceActive
           && !locked
+          && !bootstrapped
           && !SelfControlManager.hasPendingChange(
               context, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
         SelfControlManager.setLockAccessibilityInSettingsDirect(context, true);
+        prefs.edit().putBoolean(PREF_A11Y_SETTINGS_LOCK_BOOTSTRAPPED, true).apply();
         locked = true;
+      } else if (locked && !bootstrapped) {
+        prefs.edit().putBoolean(PREF_A11Y_SETTINGS_LOCK_BOOTSTRAPPED, true).apply();
       }
       boolean hasAutoReEnable = SelfControlManager.hasWriteSecureSettingsPermission(context);
+      boolean bankingPaused = SelfControlManager.isBankingA11yPauseActive(context);
       String svcStatus =
-          serviceActive
-              ? "Service: ✅ Active"
-              : (serviceConfigured ? "Service: 🔄 Re-binding" : "Service: ⚠️ Off");
+          bankingPaused
+              ? "Service: ⏸️ Paused for Banking"
+              : (serviceActive
+                  ? "Service: ✅ Active"
+                  : (serviceConfigured ? "Service: 🔄 Re-binding" : "Service: ⚠️ Off"));
       String lockStatus = locked ? "Settings Lock: ✅" : "Settings Lock: Off";
       String autoStatus = hasAutoReEnable ? "Silent Recovery: ✅" : "Silent Recovery: ADB Setup";
       mAccessibilityGuardPreference.setSummary(
@@ -1430,9 +1418,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     mDisallowSetTimePreference.setChecked(
         restrictions.getBoolean(UserManager.DISALLOW_CONFIG_DATE_TIME, false));
-    mDisallowSafeBootPreference.setChecked(
-        restrictions.getBoolean(UserManager.DISALLOW_SAFE_BOOT, false)
-            || SelfControlManager.isAccessibilitySafeModeGuardEnabled(context));
+    boolean isDo = Util.isDeviceOwner(context);
+    boolean osSafeBootLocked = restrictions.getBoolean(UserManager.DISALLOW_SAFE_BOOT, false);
+    boolean a11ySafeModeGuard = SelfControlManager.isAccessibilitySafeModeGuardEnabled(context);
+    mDisallowSafeBootPreference.setChecked(isDo ? osSafeBootLocked : a11ySafeModeGuard);
+    if (a11ySafeModeGuard && isDo && !osSafeBootLocked) {
+      mDisallowSafeBootPreference.setSummary(
+          getString(R.string.self_control_disallow_safe_boot_summary)
+              + " (Accessibility Safe Mode Guard is active)");
+    } else if (a11ySafeModeGuard && !isDo) {
+      mDisallowSafeBootPreference.setSummary(
+          "Protected via Accessibility Safe Mode Guard (Profile Owner mode)");
+    } else {
+      mDisallowSafeBootPreference.setSummary(R.string.self_control_disallow_safe_boot_summary);
+    }
     mDisallowUnknownSourcesPreference.setChecked(
         restrictions.getBoolean(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES, false));
     if (mDisallowAppsControlPreference != null) {
@@ -1511,15 +1510,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String key = "pending:" + change.id;
       newKeys.add(key);
 
-      String summary;
+      String detail = SelfControlManager.formatPendingChangeInlineSummary(context, change);
+      String timerSummary;
       if (change.isReady(now)) {
         String expiresIn =
             SelfControlManager.formatDuration(change.getRemainingApplyWindowMillis(now));
-        summary = getString(R.string.self_control_pending_ready_expiring_summary, expiresIn);
+        timerSummary = getString(R.string.self_control_pending_ready_expiring_summary, expiresIn);
       } else {
         String remaining = SelfControlManager.formatDuration(change.getRemainingMillis(now));
-        summary = getString(R.string.self_control_pending_waiting_summary, remaining);
+        timerSummary = getString(R.string.self_control_pending_waiting_summary, remaining);
       }
+      String summary = !TextUtils.isEmpty(detail) ? (detail + "\n" + timerSummary) : timerSummary;
 
       Preference itemPref = existingMap.get(key);
       if (itemPref != null) {
@@ -1583,8 +1584,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         next.isReady(now)
             ? "Ready to apply now!"
             : ("Ready in " + SelfControlManager.formatDuration(next.getRemainingMillis(now)));
+    String detail = SelfControlManager.formatPendingChangeInlineSummary(context, next);
+    String detailPart = !TextUtils.isEmpty(detail) ? (" — " + detail) : "";
     bannerPref.setTitle("⏳ " + pending.size() + " Pending Policy Change(s)");
-    bannerPref.setSummary("Earliest: " + next.displayTitle + " (" + status + ") — Tap to manage");
+    bannerPref.setSummary(
+        "Earliest: " + next.displayTitle + detailPart + " (" + status + ") — Tap to manage");
     bannerPref.setVisible(true);
   }
 
@@ -1605,10 +1609,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           c.isReady(now)
               ? "✅ READY TO APPLY"
               : ("⏳ Wait " + SelfControlManager.formatDuration(c.getRemainingMillis(now)));
+      String detail = SelfControlManager.formatPendingChangeInlineSummary(activity, c);
+      String subtitle =
+          (!TextUtils.isEmpty(detail) ? (detail + "\n") : "")
+              + state
+              + " — Tap to view details or cancel";
       items.add(
           new SelfControlDialogUi.ActionItem(
               c.displayTitle,
-              state + " — Tap to manage or cancel",
+              subtitle,
               false,
               () -> showPendingChangeActionDialog(activity, c, onChanged)));
     }
@@ -1630,26 +1639,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     long now = System.currentTimeMillis();
     boolean ready = change.isReady(now);
+    String detailReport = SelfControlManager.formatPendingChangeDetailReport(activity, change);
 
     AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(change.displayTitle);
     if (ready) {
-      if (SelfControlManager.ACTION_TYPE_UNSUSPEND_APP.equals(change.actionType)) {
-        int leaseMin = 0;
-        try {
-          leaseMin = Integer.parseInt(change.targetValue);
-        } catch (Exception ignored) {
-        }
-        String leaseDesc =
-            leaseMin > 0 ? (leaseMin + " minutes") : "Permanent / Unlimited";
-        builder.setMessage(
-            "This unsuspend request is ready to apply!\n\nTarget App: "
-                + SelfControlManager.getAppLabel(activity, change.targetKey)
-                + "\nConfigured Duration: "
-                + leaseDesc
-                + "\n\nTap 'Apply Now' to unsuspend the app.");
-      } else {
-        builder.setMessage(R.string.self_control_dialog_ready_message);
+      String msg = activity.getString(R.string.self_control_dialog_ready_message);
+      if (!TextUtils.isEmpty(detailReport)) {
+        msg = msg + "\n\n" + detailReport;
       }
+      builder.setMessage(msg);
       builder.setPositiveButton(
           R.string.self_control_apply_now_button,
           (dialog, which) -> {
@@ -1668,19 +1666,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           });
     } else {
       String remaining = SelfControlManager.formatDuration(change.getRemainingMillis(now));
-      String leaseInfo = "";
-      if (SelfControlManager.ACTION_TYPE_UNSUSPEND_APP.equals(change.actionType)) {
-        int leaseMin = 0;
-        try {
-          leaseMin = Integer.parseInt(change.targetValue);
-        } catch (Exception ignored) {
-        }
-        leaseInfo =
-            "\n\nConfigured Duration: "
-                + (leaseMin > 0 ? (leaseMin + " minutes") : "Permanent / Unlimited");
+      String msg = activity.getString(R.string.self_control_dialog_waiting_message, remaining);
+      if (!TextUtils.isEmpty(detailReport)) {
+        msg = msg + "\n\n" + detailReport;
       }
-      builder.setMessage(
-          activity.getString(R.string.self_control_dialog_waiting_message, remaining) + leaseInfo);
+      builder.setMessage(msg);
       if (SelfControlManager.hasPartnerPasscode(activity)) {
         builder.setPositiveButton(
             R.string.self_control_passcode_override_button,
@@ -1704,6 +1694,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private static void promptPartnerPasscodeDialog(
       Activity activity, PendingChange change, Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+      return;
+    }
     final EditText input = new EditText(activity);
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
     input.setHint("Enter Partner Passcode");
@@ -1714,6 +1707,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setPositiveButton(
             android.R.string.ok,
             (dialog, which) -> {
+              if (activity.isFinishing() || activity.isDestroyed()) {
+                return;
+              }
               if (SelfControlManager.verifyPartnerPasscode(
                   activity, input.getText().toString())) {
                 if (SelfControlManager.applyPendingChange(activity, change, true)) {
@@ -1737,13 +1733,27 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     showPendingChangeActionDialog(getActivity(), change, this::refreshAllUi);
   }
 
+  private static final int POLICY_ACTION_NOOP = 0;
+  private static final int POLICY_ACTION_APPLIED = 1;
+  private static final int POLICY_ACTION_QUEUED = 2;
+
   private void confirmAndQueuePendingChange(
       String actionType,
       String targetKey,
       String targetValue,
       String displayTitle) {
+    confirmAndQueuePendingChange(actionType, targetKey, targetValue, displayTitle, (Runnable) null);
+  }
+
+  private void confirmAndQueuePendingChange(
+      String actionType,
+      String targetKey,
+      String targetValue,
+      String displayTitle,
+      Runnable onConfirmed) {
     String pendingId = TextUtils.isEmpty(targetKey) ? actionType : (actionType + ":" + targetKey);
-    confirmAndQueuePendingChange(pendingId, actionType, targetKey, targetValue, displayTitle);
+    confirmAndQueuePendingChange(
+        pendingId, actionType, targetKey, targetValue, displayTitle, onConfirmed);
   }
 
   private void confirmAndQueuePendingChange(
@@ -1752,13 +1762,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String targetKey,
       String targetValue,
       String displayTitle) {
-    Context context = getActivity();
-    if (context == null) {
+    confirmAndQueuePendingChange(
+        pendingId, actionType, targetKey, targetValue, displayTitle, null);
+  }
+
+  private void confirmAndQueuePendingChange(
+      String pendingId,
+      String actionType,
+      String targetKey,
+      String targetValue,
+      String displayTitle,
+      Runnable onConfirmed) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
       return;
     }
     int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(context, actionType, targetKey);
-    new AlertDialog.Builder(context)
+        SelfControlManager.getEffectiveDelayMinutesForAction(activity, actionType, targetKey);
+    new AlertDialog.Builder(activity)
         .setTitle("Queue Policy Change?")
         .setMessage(
             "Are you sure you want to queue this policy change with your "
@@ -1768,21 +1789,31 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setPositiveButton(
             "Queue Change",
             (d, w) -> {
+              if (!isHostAlive(activity)) {
+                return;
+              }
               SelfControlManager.queuePendingChange(
-                  context, pendingId, actionType, targetKey, targetValue, displayTitle);
+                  activity, pendingId, actionType, targetKey, targetValue, displayTitle);
               Toast.makeText(
-                      context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                      activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                   .show();
               refreshAllUi();
+              if (onConfirmed != null) {
+                onConfirmed.run();
+              }
             })
         .setNegativeButton(
             android.R.string.cancel,
             (d, w) -> {
-              refreshAllUi();
+              if (isHostAlive(activity)) {
+                refreshAllUi();
+              }
             })
         .setOnCancelListener(
             d -> {
-              refreshAllUi();
+              if (isHostAlive(activity)) {
+                refreshAllUi();
+              }
             })
         .show();
   }
@@ -1820,25 +1851,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestSetInstallMode(int newMode) {
-    Context context = getActivity();
-    int currentMode = SelfControlManager.getInstallMode(context);
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    int currentMode = SelfControlManager.getInstallMode(activity);
     if (newMode == currentMode) {
       SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE);
+          activity, SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE);
       refreshAllUi();
       return;
     }
 
     boolean isTightening = newMode > currentMode;
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMinutes =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE, "");
 
     if ((isTightening && instantAllowed) || delayMinutes == 0) {
-      SelfControlManager.setInstallModeDirect(context, newMode);
+      SelfControlManager.setInstallModeDirect(activity, newMode);
       Toast.makeText(
-              context,
+              activity,
               getString(
                   R.string.self_control_install_mode_updated_toast, getInstallModeSummary(newMode)),
               Toast.LENGTH_SHORT)
@@ -1860,27 +1894,65 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   // --- Browser & Android System WebView Hardening ---
 
   private void handleBrowserPolicyToggle(String policyKey, String policyTitle, boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    applyOrQueueBrowserPolicy(policyKey, policyTitle, enable, true, null, null);
+  }
+
+  private void handleBrowserPolicyToggle(
+      String policyKey, String policyTitle, boolean enable, Runnable onConfirmed) {
+    applyOrQueueBrowserPolicy(policyKey, policyTitle, enable, true, null, onConfirmed);
+  }
+
+  private int applyOrQueueBrowserPolicy(
+      String policyKey,
+      String policyTitle,
+      boolean enable,
+      boolean confirmWithDialog,
+      String customPendingTitle,
+      Runnable onConfirmed) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY, policyKey);
-    String pendingId = SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY + ":" + policyKey;
+            activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY, policyKey);
 
     if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBrowserPolicyBooleanDirect(context, policyKey, enable);
+      SelfControlManager.setBrowserPolicyBooleanDirect(activity, policyKey, enable);
       refreshAllUi();
-    } else {
-      String title =
-          enable
-              ? getString(R.string.self_control_pending_enable_restriction, policyTitle)
-              : getString(R.string.self_control_pending_disable_restriction, policyTitle);
+      if (onConfirmed != null) {
+        onConfirmed.run();
+      }
+      return POLICY_ACTION_APPLIED;
+    }
+    String title =
+        customPendingTitle != null
+            ? customPendingTitle
+            : (enable
+                ? getString(R.string.self_control_pending_enable_restriction, policyTitle)
+                : getString(R.string.self_control_pending_disable_restriction, policyTitle));
+    if (confirmWithDialog) {
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY,
           policyKey,
           String.valueOf(enable),
+          title,
+          onConfirmed);
+    } else {
+      String pendingId = SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY + ":" + policyKey;
+      SelfControlManager.queuePendingChange(
+          activity,
+          pendingId,
+          SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY,
+          policyKey,
+          String.valueOf(enable),
           title);
+      if (onConfirmed != null) {
+        onConfirmed.run();
+      }
     }
+    return POLICY_ACTION_QUEUED;
   }
 
   private void showSearchEnginePolicyDialog() {
@@ -1919,9 +1991,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void handleSearchEngineModeChange(int newMode) {
+    applyOrQueueSearchEngineMode(newMode, true, true);
+  }
+
+  private int applyOrQueueSearchEngineMode(
+      int newMode, boolean confirmWithDialog, boolean openPickerIfStrict) {
     Activity activity = getActivity();
-    if (activity == null) return;
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
     int currentMode = SearchEngineCatalog.getSearchEngineMode(activity);
+    if (newMode == currentMode) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE);
+      return POLICY_ACTION_NOOP;
+    }
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
@@ -1930,26 +2014,39 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // Tightening: higher mode (more restrictive: Unrestricted < Block Alternatives < Strict Allowlist)
     if ((newMode > currentMode && instantAllowed) || delayMin == 0) {
       SearchEngineCatalog.setSearchEngineModeDirect(activity, newMode);
-      Toast.makeText(
-              activity, "Search engine policy updated immediately.", Toast.LENGTH_SHORT)
-          .show();
+      if (confirmWithDialog) {
+        Toast.makeText(
+                activity, "Search engine policy updated immediately.", Toast.LENGTH_SHORT)
+            .show();
+      }
       refreshAllUi();
-      if (newMode == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
+      if (openPickerIfStrict && newMode == SearchEngineCatalog.MODE_STRICT_ALLOWLIST) {
         showAllowedSearchEnginesPicker();
       }
-    } else {
-      String modeName =
-          newMode == SearchEngineCatalog.MODE_UNRESTRICTED
-              ? "Unrestricted"
-              : (newMode == SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES
-                  ? "Block Alternative Engines"
-                  : "Strict Allowlist");
+      return POLICY_ACTION_APPLIED;
+    }
+    String modeName =
+        newMode == SearchEngineCatalog.MODE_UNRESTRICTED
+            ? "Unrestricted"
+            : (newMode == SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES
+                ? "Block Alternative Engines"
+                : "Strict Allowlist");
+    if (confirmWithDialog) {
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE,
           "",
           String.valueOf(newMode),
           "Change Search Engine Mode to " + modeName);
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE,
+          SelfControlManager.ACTION_TYPE_SET_SEARCH_ENGINE_MODE,
+          "",
+          String.valueOf(newMode),
+          "Change Search Engine Mode to " + modeName);
     }
+    return POLICY_ACTION_QUEUED;
   }
 
   private void showAllowedSearchEnginesPicker() {
@@ -2129,17 +2226,30 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestUpdateUrlBlocklist(String newRaw) {
-    Context context = getActivity();
-    List<String> currentList = SelfControlManager.getBrowserUrlBlocklist(context);
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    List<String> currentList = SelfControlManager.getBrowserUrlBlocklist(activity);
+    Set<String> currentLower = new HashSet<>();
+    for (String item : currentList) {
+      if (item != null) {
+        String lower = item.trim().toLowerCase(Locale.ROOT);
+        if (!lower.isEmpty()) {
+          currentLower.add(lower);
+        }
+      }
+    }
     Set<String> newSet = new HashSet<>();
     StringBuilder sanitized = new StringBuilder();
     for (String part : newRaw.split("[,\\n\\r]+")) {
       String trimmed = part.trim();
       if (!trimmed.isEmpty() && !trimmed.startsWith("#") && !trimmed.startsWith("//")) {
+        String lowerPart = trimmed.toLowerCase(Locale.ROOT);
         // Strip http:// or https:// if entered
-        if (trimmed.startsWith("https://")) {
+        if (lowerPart.startsWith("https://")) {
           trimmed = trimmed.substring(8);
-        } else if (trimmed.startsWith("http://")) {
+        } else if (lowerPart.startsWith("http://")) {
           trimmed = trimmed.substring(7);
         }
         // Strip trailing slash on simple hostnames
@@ -2147,7 +2257,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         if (!trimmed.isEmpty()) {
-          newSet.add(trimmed);
+          newSet.add(trimmed.toLowerCase(Locale.ROOT));
           if (sanitized.length() > 0) {
             sanitized.append("\n");
           }
@@ -2156,20 +2266,30 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       }
     }
     String cleanRaw = sanitized.toString();
-    boolean isTightening = newSet.containsAll(currentList);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    boolean isTightening = newSet.containsAll(currentLower);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBrowserUrlBlocklistDirect(context, cleanRaw);
-      Toast.makeText(context, "Browser & WebView URL blocklist updated", Toast.LENGTH_SHORT)
+      SelfControlManager.setBrowserUrlBlocklistDirect(activity, cleanRaw);
+      Toast.makeText(activity, "Browser & WebView URL blocklist updated", Toast.LENGTH_SHORT)
           .show();
     } else {
+      String urlPrefix =
+          newSet.containsAll(currentLower)
+              ? "Block Websites"
+              : (currentLower.containsAll(newSet) ? "Unblock Websites" : "Update URL Blocklist");
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_url_blocklist),
+              urlPrefix,
+              currentLower,
+              newSet,
+              null);
       confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST,
-          "",
-          cleanRaw,
-          getString(R.string.self_control_pending_url_blocklist));
+          SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "", cleanRaw, pendingTitle);
     }
     refreshAllUi();
   }
@@ -2415,6 +2535,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .setPositiveButton(
                 "Apply DNS Policy",
                 (d, w) -> {
+                  if (!isHostAlive(activity)) {
+                    return;
+                  }
                   String targetDotHost;
                   String targetDohMode;
                   String targetDohTemplate;
@@ -2434,8 +2557,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     targetDohTemplate = "";
                   } else {
                     int pos = providerSpinner.getSelectedItemPosition();
+                    if (pos < 0
+                        || pos >= DNS_PROVIDER_DOT_HOSTS.length
+                        || pos >= DNS_PROVIDER_DOH_TEMPLATES.length) {
+                      Toast.makeText(
+                              activity,
+                              "Please select a valid DNS provider.",
+                              Toast.LENGTH_SHORT)
+                          .show();
+                      return;
+                    }
                     if (pos == 6) {
                       targetDotHost = dotInput.getText().toString().trim();
+                      if (TextUtils.isEmpty(targetDotHost)) {
+                        Toast.makeText(
+                                activity,
+                                "Please enter a System DoT hostname for Custom DNS.",
+                                Toast.LENGTH_SHORT)
+                            .show();
+                        return;
+                      }
                       targetDohTemplate = dohInput.getText().toString().trim();
                       targetDohMode = TextUtils.isEmpty(targetDohTemplate) ? "off" : "secure";
                     } else {
@@ -2446,9 +2587,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   }
 
                   if (Util.SDK_INT >= VERSION_CODES.Q) {
-                    requestSetPrivateDnsHost(targetDotHost);
+                    requestSetPrivateDnsHost(
+                        targetDotHost,
+                        () -> requestSetBrowserDoh(targetDohMode, targetDohTemplate));
+                  } else {
+                    requestSetBrowserDoh(targetDohMode, targetDohTemplate);
                   }
-                  requestSetBrowserDoh(targetDohMode, targetDohTemplate);
                 })
             .setNegativeButton(android.R.string.cancel, null)
             .create();
@@ -2486,37 +2630,68 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestSetBrowserDoh(String mode, String template) {
-    Context context = getActivity();
-    int delayMin = SelfControlManager.getDelayMinutes(context);
-    String currentMode = SelfControlManager.getBrowserDohMode(context);
-    String currentTemplate = SelfControlManager.getBrowserDohTemplate(context);
+    applyOrQueueBrowserDoh(mode, template, true);
+  }
+
+  private int applyOrQueueBrowserDoh(String mode, String template, boolean showToast) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
+    String normalizedMode = TextUtils.isEmpty(mode) ? "off" : mode;
+    String normalizedTemplate = template != null ? template : "";
+    String currentMode = SelfControlManager.getBrowserDohMode(activity);
+    String currentTemplate = SelfControlManager.getBrowserDohTemplate(activity);
+    boolean bothOff =
+        "off".equalsIgnoreCase(currentMode) && "off".equalsIgnoreCase(normalizedMode);
+    if (bothOff
+        || (currentMode.equalsIgnoreCase(normalizedMode)
+            && TextUtils.equals(currentTemplate, normalizedTemplate))) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH);
+      refreshAllUi();
+      return POLICY_ACTION_NOOP;
+    }
+
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH, "");
     boolean wasOff = "off".equalsIgnoreCase(currentMode) || TextUtils.isEmpty(currentTemplate);
-    boolean isTightening = wasOff && !"off".equalsIgnoreCase(mode) && !TextUtils.isEmpty(template);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean isTightening =
+        wasOff
+            && !"off".equalsIgnoreCase(normalizedMode)
+            && !TextUtils.isEmpty(normalizedTemplate);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBrowserDohDirect(context, mode, template);
-      Toast.makeText(context, "Chromium DNS-over-HTTPS updated", Toast.LENGTH_SHORT).show();
-      refreshAllUi();
-    } else {
-      try {
-        JSONObject obj = new JSONObject();
-        obj.put("mode", mode);
-        obj.put("template", template);
-        String title = "Update / Change Chromium DNS-over-HTTPS";
-        SelfControlManager.queuePendingChange(
-            context,
-            SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH,
-            SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH,
-            "",
-            obj.toString(),
-            title);
-        Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-            .show();
-        refreshAllUi();
-      } catch (JSONException e) {
-        Log.w(TAG, "Failed serializing DoH config", e);
+      SelfControlManager.setBrowserDohDirect(activity, normalizedMode, normalizedTemplate);
+      if (showToast) {
+        Toast.makeText(activity, "Chromium DNS-over-HTTPS updated", Toast.LENGTH_SHORT).show();
       }
+      refreshAllUi();
+      return POLICY_ACTION_APPLIED;
+    }
+    try {
+      JSONObject obj = new JSONObject();
+      obj.put("mode", normalizedMode);
+      obj.put("template", normalizedTemplate);
+      String title = "Update / Change Chromium DNS-over-HTTPS";
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH,
+          SelfControlManager.ACTION_TYPE_SET_BROWSER_DOH,
+          "",
+          obj.toString(),
+          title);
+      if (showToast) {
+        Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+            .show();
+      }
+      refreshAllUi();
+      return POLICY_ACTION_QUEUED;
+    } catch (JSONException e) {
+      Log.w(TAG, "Failed serializing DoH config", e);
+      return POLICY_ACTION_NOOP;
     }
   }
 
@@ -2557,8 +2732,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean blocksiActive = currentRaw.contains(EXT_ID_BLOCKSI);
     boolean pluckyActive =
         SelfControlManager.isEdgePluckyEnforced(activity)
-            || currentRaw.contains(EXT_ID_PLUCKY)
-            || currentRaw.contains("mbiehjpcjnckjbpegnahbjgeddpmeigj");
+            || currentRaw.contains(EXT_ID_PLUCKY);
 
     boolean[] initialChecked = {
       ublockActive,
@@ -2584,12 +2758,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         "➕ Custom Extensions…",
         this::showCustomExtensionsManagerDialog,
         checked -> {
+          if (!isHostAlive(activity)) {
+            return;
+          }
           List<String> newExts = new ArrayList<>();
           for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
             if (!line.contains(EXT_ID_UBLOCK)
                 && !line.contains(EXT_ID_PLUCKY)
                 && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
-                && !line.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")
                 && !line.contains(EXT_ID_BLOCKSI)
                 && !line.contains(EXT_ID_ADGUARD)
                 && !line.contains(EXT_ID_BLOCKSITE)) {
@@ -2612,19 +2788,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           boolean wasPlucky = SelfControlManager.isEdgePluckyEnforced(activity);
           if (checked[4]) {
             newExts.add(EXT_ID_PLUCKY + ";" + EXT_STORE_URL_EDGE);
-            if (!wasPlucky) {
-              SelfControlManager.setBrowserPolicyBooleanDirect(
-                  activity, SelfControlManager.getEdgePluckyKey(), true);
-            }
-          } else if (wasPlucky) {
+          }
+
+          final String newRaw = TextUtils.join("\n", newExts);
+          if (checked[4] != wasPlucky) {
             handleBrowserPolicyToggle(
                 SelfControlManager.getEdgePluckyKey(),
                 "Force Plucky Lite Extension (Edge)",
-                false);
+                checked[4],
+                () -> requestUpdateCustomExtensions(newRaw));
+          } else {
+            requestUpdateCustomExtensions(newRaw);
           }
-
-          String newRaw = TextUtils.join("\n", newExts);
-          requestUpdateCustomExtensions(newRaw);
         });
   }
 
@@ -2666,7 +2841,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   updated.remove(entry);
                   if (dlgRef[0] != null) dlgRef[0].dismiss();
                   requestUpdateCustomExtensions(TextUtils.join("\n", updated));
-                  if (SelfControlManager.getDelayMinutes(activity) == 0) {
+                  if (isHostAlive(activity)
+                      && SelfControlManager.getEffectiveDelayMinutesForAction(
+                              activity,
+                              SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS,
+                              "")
+                          == 0) {
                     showCustomExtensionsManagerDialog();
                   }
                 }));
@@ -2747,30 +2927,41 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestUpdateCustomExtensions(String newRaw) {
-    Context context = getActivity();
-    if (context == null) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(activity);
+    if (SelfControlManager.parseExtensionLineSet(currentRaw)
+        .equals(SelfControlManager.parseExtensionLineSet(newRaw))) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS);
+      refreshAllUi();
       return;
     }
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS, "");
-    String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(context);
+            activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS, "");
     boolean isLoosening = SelfControlManager.areExtensionListsLoosened(currentRaw, newRaw);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
 
-    if (delayMin == 0 || !isLoosening) {
-      SelfControlManager.setCustomBrowserExtensionsDirect(context, newRaw);
-      Toast.makeText(context, "Edge extensions policy updated", Toast.LENGTH_SHORT).show();
+    if ((!isLoosening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setCustomBrowserExtensionsDirect(activity, newRaw);
+      Toast.makeText(activity, "Edge extensions policy updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
     } else {
-      String title = "Update / Remove Enforced Edge Extensions";
+      String title =
+          isLoosening
+              ? "Update / Remove Enforced Edge Extensions"
+              : "Add Enforced Edge Extensions";
       SelfControlManager.queuePendingChange(
-          context,
+          activity,
           SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS,
           SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS,
           "",
           newRaw != null ? newRaw.trim() : "",
           title);
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
       refreshAllUi();
     }
   }
@@ -2810,13 +3001,30 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   @TargetApi(VERSION_CODES.Q)
   private void requestSetPrivateDnsHost(String newHost) {
-    Context context = getActivity();
-    String currentHost = SelfControlManager.getLockedPrivateDnsHost(context);
+    applyOrQueuePrivateDnsHost(newHost, true, null);
+  }
+
+  @TargetApi(VERSION_CODES.Q)
+  private void requestSetPrivateDnsHost(String newHost, Runnable onConfirmed) {
+    applyOrQueuePrivateDnsHost(newHost, true, onConfirmed);
+  }
+
+  @TargetApi(VERSION_CODES.Q)
+  private int applyOrQueuePrivateDnsHost(
+      String newHost, boolean confirmWithDialog, Runnable onConfirmed) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
+    String currentHost = SelfControlManager.getLockedPrivateDnsHost(activity);
     if (TextUtils.equals(currentHost, newHost)) {
       SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS);
+          activity, SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS);
       refreshAllUi();
-      return;
+      if (onConfirmed != null) {
+        onConfirmed.run();
+      }
+      return POLICY_ACTION_NOOP;
     }
 
     // Anti-Circumvention Rule:
@@ -2838,45 +3046,63 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     boolean isTightening = wasUnlocked && isTargetVerifiedFilter;
 
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      if (SelfControlManager.setLockedPrivateDnsHostDirect(context, newHost)) {
-        String msg;
-        if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
-          msg = "Private DNS locked to Automatic (Opportunistic DoT)";
-        } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
-          msg = "Private DNS locked to Off";
-        } else if (TextUtils.isEmpty(newHost)) {
-          msg = "Private DNS unlocked";
-        } else {
-          msg = "Locked Private DNS to " + newHost;
+      if (SelfControlManager.setLockedPrivateDnsHostDirect(activity, newHost)) {
+        if (confirmWithDialog) {
+          String msg;
+          if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
+            msg = "Private DNS locked to Automatic (Opportunistic DoT)";
+          } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
+            msg = "Private DNS locked to Off";
+          } else if (TextUtils.isEmpty(newHost)) {
+            msg = "Private DNS unlocked";
+          } else {
+            msg = "Locked Private DNS to " + newHost;
+          }
+          Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show();
         }
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show();
-      } else {
-        Toast.makeText(context, "Could not set Private DNS host", Toast.LENGTH_LONG).show();
+      } else if (confirmWithDialog) {
+        Toast.makeText(activity, "Could not set Private DNS host", Toast.LENGTH_LONG).show();
       }
+      refreshAllUi();
+      if (onConfirmed != null) {
+        onConfirmed.run();
+      }
+      return POLICY_ACTION_APPLIED;
+    }
+
+    String label;
+    if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
+      label = "Lock to Automatic (Opportunistic DoT)";
+    } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
+      label = "Lock to Off";
+    } else if (TextUtils.isEmpty(newHost)) {
+      label = getString(R.string.self_control_dns_unlocked);
     } else {
-      String label;
-      if (SelfControlManager.DNS_MODE_LOCKED_AUTOMATIC.equals(newHost)) {
-        label = "Lock to Automatic (Opportunistic DoT)";
-      } else if (SelfControlManager.DNS_MODE_LOCKED_OFF.equals(newHost)) {
-        label = "Lock to Off";
-      } else if (TextUtils.isEmpty(newHost)) {
-        label = getString(R.string.self_control_dns_unlocked);
-      } else {
-        label = newHost;
-      }
+      label = newHost;
+    }
+    String title = getString(R.string.self_control_pending_dns_title, label);
+    if (confirmWithDialog) {
       confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, "", newHost, title, onConfirmed);
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS,
           SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS,
           "",
           newHost,
-          getString(R.string.self_control_pending_dns_title, label));
+          title);
+      if (onConfirmed != null) {
+        onConfirmed.run();
+      }
     }
-    refreshAllUi();
+    return POLICY_ACTION_QUEUED;
   }
 
   private void showXiaomiOptimizationDialog() {
@@ -3496,18 +3722,45 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               showDefaultBrowserSelectorDialog(installedBrowsers, currentBrowser);
             }));
 
+    String lockBrowserSummary =
+        "Forces HTTP/HTTPS links into your designated browser and blocks clearing default handlers."
+            + (exclusiveMode
+                ? "\n⚠️ Disabling while Exclusive Browser Mode is active will also turn off Exclusive Browser Mode and unhide other browsers."
+                : "");
     sc.body.addView(
         SelfControlDialogUi.createSwitchCard(
             activity,
             "Lock Default Browser & Handlers",
-            "Forces HTTP/HTTPS links into your designated browser and blocks clearing default handlers.",
+            lockBrowserSummary,
             isLocked || exclusiveMode,
             (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
-              handleBrowserPolicyToggle(
-                  SelfControlManager.getLockDefaultBrowserKey(),
-                  getString(R.string.self_control_lock_browser_title),
-                  newVal);
+              String browserKey = SelfControlManager.getLockDefaultBrowserKey();
+              String browserTitle = getString(R.string.self_control_lock_browser_title);
+              if (!newVal && exclusiveMode) {
+                int delayMin =
+                    SelfControlManager.getEffectiveDelayMinutesForAction(
+                        activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_POLICY, browserKey);
+                if (delayMin == 0) {
+                  new AlertDialog.Builder(activity)
+                      .setTitle("Disable Default Browser Lock?")
+                      .setMessage(
+                          "Disabling Default Browser Lock will also turn off Exclusive Browser Mode and unhide all other browsers.\n\nProceed?")
+                      .setPositiveButton(
+                          "Disable Both",
+                          (d, w) -> handleBrowserPolicyToggle(browserKey, browserTitle, false))
+                      .setNegativeButton(android.R.string.cancel, (d, w) -> refreshAllUi())
+                      .setOnCancelListener(d -> refreshAllUi())
+                      .show();
+                } else {
+                  String title =
+                      getString(R.string.self_control_pending_disable_restriction, browserTitle)
+                          + " (also turns off Exclusive Browser Mode & unhides other browsers)";
+                  applyOrQueueBrowserPolicy(browserKey, browserTitle, false, true, title, null);
+                }
+              } else {
+                handleBrowserPolicyToggle(browserKey, browserTitle, newVal);
+              }
             }));
 
     sc.body.addView(
@@ -3657,9 +3910,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         null,
         null,
         which -> {
+          if (!isHostAlive(activity)) {
+            return;
+          }
           String chosenPkg = installedBrowsers.get(which);
           boolean isLocked = SelfControlManager.isLockDefaultBrowserEnabled(activity);
-          int delayMin = SelfControlManager.getDelayMinutes(activity);
+          int delayMin =
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  activity, SelfControlManager.ACTION_TYPE_SET_DEFAULT_BROWSER_PKG, chosenPkg);
           if (isLocked && delayMin > 0 && !chosenPkg.equals(currentPkg)) {
             String chosenLabel = SelfControlManager.getAppLabel(activity, chosenPkg);
             confirmAndQueuePendingChange(
@@ -3681,10 +3939,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleExclusiveBrowserModeToggle(boolean enable) {
     Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+    if (!isHostAlive(activity)) {
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE, "");
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     if (enable) {
       String currentBrowser = SelfControlManager.getLockedDefaultBrowserPackage(activity);
       String browserLabel = SelfControlManager.getAppLabel(activity, currentBrowser);
@@ -3706,13 +3967,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           .setPositiveButton(
               "Activate (" + browserLabel + ")",
               (d, w) -> {
-                SelfControlManager.setExclusiveBrowserModeDirect(activity, true);
-                Toast.makeText(
-                        activity,
-                        "Exclusive Browser Mode active — all other browsers hidden",
-                        Toast.LENGTH_SHORT)
-                    .show();
-                refreshAllUi();
+                if (!isHostAlive(activity)) {
+                  return;
+                }
+                int currentDelayMin =
+                    SelfControlManager.getEffectiveDelayMinutesForAction(
+                        activity, SelfControlManager.ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE, "");
+                boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
+                if (instant || currentDelayMin == 0) {
+                  SelfControlManager.setExclusiveBrowserModeDirect(activity, true);
+                  Toast.makeText(
+                          activity,
+                          "Exclusive Browser Mode active — all other browsers hidden",
+                          Toast.LENGTH_SHORT)
+                      .show();
+                  refreshAllUi();
+                } else {
+                  confirmAndQueuePendingChange(
+                      SelfControlManager.ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE,
+                      "",
+                      "true",
+                      "Enable Exclusive Browser Mode");
+                }
               })
           .setNeutralButton(
               "Choose Default Browser…",
@@ -3735,25 +4011,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleLockLauncherToggle(boolean enable) {
     Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+    if (!isHostAlive(activity)) {
       return;
     }
     boolean instant = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_LOCK_LAUNCHER, "");
 
-    if (enable && (instant || delayMin == 0)) {
-      SelfControlManager.setLockDefaultLauncherDirect(activity, true);
-      Toast.makeText(activity, "Home Launcher locked persistently", Toast.LENGTH_SHORT).show();
+    if ((enable && instant) || delayMin == 0) {
+      SelfControlManager.setLockDefaultLauncherDirect(activity, enable);
+      if (enable) {
+        Toast.makeText(activity, "Home Launcher locked persistently", Toast.LENGTH_SHORT).show();
+      }
       refreshAllUi();
-    } else if (!enable && delayMin > 0) {
+    } else {
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_LOCK_LAUNCHER,
           "",
-          "false",
-          "Unlock Default Home Launcher");
-    } else {
-      SelfControlManager.setLockDefaultLauncherDirect(activity, enable);
-      refreshAllUi();
+          Boolean.toString(enable),
+          enable ? "Lock Default Home Launcher" : "Unlock Default Home Launcher");
     }
   }
 
@@ -3859,19 +4136,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   @TargetApi(VERSION_CODES.N)
   private void suspendPackageImmediate(String packageName) {
-    Context context = getActivity();
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
     String[] failed = mDpm.setPackagesSuspended(mAdminComponent, new String[] {packageName}, true);
     if (failed != null && failed.length == 0) {
-      SelfControlManager.setPackageManuallySuspended(context, packageName, true);
-      SelfControlManager.removePackageFromApproved(context, packageName);
+      SelfControlManager.setPackageManuallySuspended(activity, packageName, true);
+      SelfControlManager.removePackageFromApproved(activity, packageName);
       SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_UNSUSPEND_APP + ":" + packageName);
+          activity, SelfControlManager.ACTION_TYPE_UNSUSPEND_APP + ":" + packageName);
       Toast.makeText(
-              context, getString(R.string.suspend_apps_success, packageName), Toast.LENGTH_SHORT)
+              activity, getString(R.string.suspend_apps_success, packageName), Toast.LENGTH_SHORT)
           .show();
     } else {
       Toast.makeText(
-              context, getString(R.string.suspend_apps_failure, packageName), Toast.LENGTH_LONG)
+              activity, getString(R.string.suspend_apps_failure, packageName), Toast.LENGTH_LONG)
           .show();
     }
     refreshAllUi();
@@ -3981,26 +4261,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void applyOrQueueUnsuspend(String packageName, String label, int chosenMinutes) {
-    Context context = getActivity();
-    if (context == null) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
       return;
     }
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_UNSUSPEND_APP, packageName);
     if (delayMin == 0) {
       if (Util.SDK_INT >= VERSION_CODES.N) {
         String outcome =
-            SelfControlManager.tryExplicitUnsuspendPackage(context, packageName, chosenMinutes);
+            SelfControlManager.tryExplicitUnsuspendPackage(activity, packageName, chosenMinutes);
         if ("".equals(outcome)) {
           String durationDesc =
               chosenMinutes > 0 ? (" for " + chosenMinutes + " minutes") : "";
           Toast.makeText(
-                  context,
+                  activity,
                   "Unsuspended " + label + durationDesc,
                   Toast.LENGTH_SHORT)
               .show();
         } else if (outcome != null) {
           Toast.makeText(
-                  context,
+                  activity,
                   "Manual suspension cleared for "
                       + label
                       + ", still locked by: "
@@ -4009,7 +4291,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               .show();
         } else {
           Toast.makeText(
-                  context,
+                  activity,
                   getString(R.string.unsuspend_apps_failure, packageName),
                   Toast.LENGTH_SHORT)
               .show();
@@ -4021,13 +4303,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           chosenMinutes > 0 ? (" (" + chosenMinutes + "m lease)") : " (Permanent)";
       String title = getString(R.string.self_control_pending_unsuspend_title, label + durationDesc);
       SelfControlManager.queuePendingChange(
-          context,
+          activity,
           id,
           SelfControlManager.ACTION_TYPE_UNSUSPEND_APP,
           packageName,
           String.valueOf(chosenMinutes),
           title);
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
   }
@@ -4123,39 +4405,48 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void hidePackageImmediate(String packageName) {
-    Context context = getActivity();
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
     SelfControlManager.markSelfInitiatedPackageChange(packageName);
     if (mDpm.setApplicationHidden(mAdminComponent, packageName, true)) {
-      SelfControlManager.removePackageFromApproved(context, packageName);
+      SelfControlManager.removePackageFromApproved(activity, packageName);
       SelfControlManager.removePendingChange(
-          context, SelfControlManager.ACTION_TYPE_UNHIDE_APP + ":" + packageName);
+          activity, SelfControlManager.ACTION_TYPE_UNHIDE_APP + ":" + packageName);
       Toast.makeText(
-              context, getString(R.string.hide_apps_success, packageName), Toast.LENGTH_SHORT)
+              activity, getString(R.string.hide_apps_success, packageName), Toast.LENGTH_SHORT)
           .show();
     } else {
-      Toast.makeText(context, getString(R.string.hide_apps_failure, packageName), Toast.LENGTH_LONG)
+      Toast.makeText(activity, getString(R.string.hide_apps_failure, packageName), Toast.LENGTH_LONG)
           .show();
     }
     refreshAllUi();
   }
 
   private void requestUnhidePackage(String packageName) {
-    Context context = getActivity();
-    String label = SelfControlManager.getAppLabel(context, packageName);
-    if (SelfControlManager.getDelayMinutes(context) == 0) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    String label = SelfControlManager.getAppLabel(activity, packageName);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_UNHIDE_APP, packageName);
+    if (delayMin == 0) {
       SelfControlManager.markSelfInitiatedPackageChange(packageName);
       if (mDpm.setApplicationHidden(mAdminComponent, packageName, false)) {
-        SelfControlManager.markPackageApproved(context, packageName);
+        SelfControlManager.markPackageApproved(activity, packageName);
         Toast.makeText(
-                context, getString(R.string.unhide_apps_success, packageName), Toast.LENGTH_SHORT)
+                activity, getString(R.string.unhide_apps_success, packageName), Toast.LENGTH_SHORT)
             .show();
       }
     } else {
       String id = SelfControlManager.ACTION_TYPE_UNHIDE_APP + ":" + packageName;
       String title = getString(R.string.self_control_pending_unhide_title, label);
       SelfControlManager.queuePendingChange(
-          context, id, SelfControlManager.ACTION_TYPE_UNHIDE_APP, packageName, "false", title);
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+          activity, id, SelfControlManager.ACTION_TYPE_UNHIDE_APP, packageName, "false", title);
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
   }
@@ -4173,24 +4464,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleUserRestrictionToggle(
       String restrictionKey, String restrictionTitle, boolean enable) {
+    applyOrQueueUserRestriction(restrictionKey, restrictionTitle, enable, true);
+  }
+
+  private int applyOrQueueUserRestriction(
+      String restrictionKey,
+      String restrictionTitle,
+      boolean enable,
+      boolean confirmWithDialog) {
     Activity activity = getActivity();
-    if (activity == null) {
-      return;
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
     }
     if (SelfControlManager.isDeviceOwnerOnlyRestriction(restrictionKey)
         && !Util.isDeviceOwner(activity)) {
       if (!enable && UserManager.DISALLOW_SAFE_BOOT.equals(restrictionKey)) {
         handleAccessibilitySafeModeGuardToggle(false);
-        return;
+        return POLICY_ACTION_NOOP;
       }
       if (!enable && UserManager.DISALLOW_FACTORY_RESET.equals(restrictionKey)) {
         handleAccessibilityFactoryResetGuardToggle(false);
-        return;
+        return POLICY_ACTION_NOOP;
       }
       if (enable) {
         refreshAllUi();
-        showDeviceOwnerRequiredRestrictionDialog(activity, restrictionKey, restrictionTitle);
-        return;
+        if (confirmWithDialog) {
+          showDeviceOwnerRequiredRestrictionDialog(activity, restrictionKey, restrictionTitle);
+        }
+        return POLICY_ACTION_NOOP;
       }
     }
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
@@ -4203,7 +4504,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       boolean ok =
           SelfControlManager.applyUserRestrictionSafe(activity, restrictionKey, enable);
       SelfControlManager.removePendingChange(activity, pendingId);
-      if (!ok && enable) {
+      if (!ok && enable && confirmWithDialog) {
         Toast.makeText(
                 activity,
                 "This OS lock could not be applied under your current authority mode.",
@@ -4211,19 +4512,30 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .show();
       }
       refreshAllUi();
-    } else {
-      String actionLabel =
-          enable
-              ? getString(R.string.self_control_pending_enable_restriction, restrictionTitle)
-              : getString(R.string.self_control_pending_disable_restriction, restrictionTitle);
+      return ok ? POLICY_ACTION_APPLIED : POLICY_ACTION_NOOP;
+    }
+    String actionLabel =
+        enable
+            ? getString(R.string.self_control_pending_enable_restriction, restrictionTitle)
+            : getString(R.string.self_control_pending_disable_restriction, restrictionTitle);
+    if (confirmWithDialog) {
       confirmAndQueuePendingChange(
           pendingId,
           SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
           restrictionKey,
           String.valueOf(enable),
           actionLabel);
+      refreshAllUi();
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          pendingId,
+          SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+          restrictionKey,
+          String.valueOf(enable),
+          actionLabel);
     }
-    refreshAllUi();
+    return POLICY_ACTION_QUEUED;
   }
 
   private void showDeviceOwnerRequiredRestrictionDialog(
@@ -4372,157 +4684,253 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .setPositiveButton(
             "Apply Changes",
             (dialog, which) -> {
+              if (!isHostAlive(activity)) {
+                return;
+              }
+              int appliedCount = 0;
+              int queuedCount = 0;
+
               // 0. DNS
               if (desired[0] && !dnsActive) {
+                int dohRes;
                 if (isDo && Util.SDK_INT >= VERSION_CODES.Q) {
-                  requestSetPrivateDnsHost("family-filter-dns.cleanbrowsing.org");
+                  int dnsRes =
+                      applyOrQueuePrivateDnsHost(
+                          "family-filter-dns.cleanbrowsing.org", false, null);
+                  if (dnsRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (dnsRes == POLICY_ACTION_QUEUED) queuedCount++;
                 }
-                requestSetBrowserDoh(
-                    "secure", "https://doh.cleanbrowsing.org/doh/family-filter{?dns}");
+                dohRes =
+                    applyOrQueueBrowserDoh(
+                        "secure", "https://doh.cleanbrowsing.org/doh/family-filter{?dns}", false);
+                if (dohRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (dohRes == POLICY_ACTION_QUEUED) queuedCount++;
               } else if (!desired[0] && dnsActive) {
                 if (isDo && Util.SDK_INT >= VERSION_CODES.Q) {
-                  requestSetPrivateDnsHost("");
+                  int dnsRes = applyOrQueuePrivateDnsHost("", false, null);
+                  if (dnsRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (dnsRes == POLICY_ACTION_QUEUED) queuedCount++;
                 }
-                requestSetBrowserDoh("", "");
+                int dohRes = applyOrQueueBrowserDoh("off", "", false);
+                if (dohRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (dohRes == POLICY_ACTION_QUEUED) queuedCount++;
               }
+
               // 1. Built-in Pack
               if (desired[1] != packActive) {
-                handleBuiltinAdultPackToggle(desired[1]);
+                int packRes = applyOrQueueBuiltinAdultPack(desired[1], false);
+                if (packRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (packRes == POLICY_ACTION_QUEUED) queuedCount++;
               }
+
               // 2. SafeSearch + Alt Search + YouTube Moderate
               if (desired[2] && !safeSearchActive) {
-                SelfControlManager.setBrowserPolicyBooleanDirect(
-                    activity, SelfControlManager.getBrowserSafeSearchKey(), true);
+                if (!SelfControlManager.isBrowserSafeSearchForced(activity)) {
+                  int ssRes =
+                      applyOrQueueBrowserPolicy(
+                          SelfControlManager.getBrowserSafeSearchKey(),
+                          getString(R.string.self_control_browser_safesearch_title),
+                          true,
+                          false,
+                          null,
+                          null);
+                  if (ssRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (ssRes == POLICY_ACTION_QUEUED) queuedCount++;
+                }
                 if (SearchEngineCatalog.getSearchEngineMode(activity)
                     == SearchEngineCatalog.MODE_UNRESTRICTED) {
-                  SearchEngineCatalog.setSearchEngineModeDirect(
-                      activity, SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES);
+                  int seRes =
+                      applyOrQueueSearchEngineMode(
+                          SearchEngineCatalog.MODE_BLOCK_ALTERNATIVES, false, false);
+                  if (seRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (seRes == POLICY_ACTION_QUEUED) queuedCount++;
                 }
                 if (SelfControlManager.getYouTubeRestrictedMode(activity)
                     == SelfControlManager.YOUTUBE_RESTRICT_OFF) {
                   SelfControlManager.requestSetYouTubeRestrictedMode(
                       activity, SelfControlManager.YOUTUBE_RESTRICT_MODERATE);
+                  if (SelfControlManager.getYouTubeRestrictedMode(activity)
+                      == SelfControlManager.YOUTUBE_RESTRICT_MODERATE) {
+                    appliedCount++;
+                  } else {
+                    queuedCount++;
+                  }
                 }
               } else if (!desired[2] && safeSearchActive) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getBrowserSafeSearchKey(),
-                    getString(R.string.self_control_browser_safesearch_title),
-                    false);
+                if (SelfControlManager.isBrowserSafeSearchForced(activity)) {
+                  int ssRes =
+                      applyOrQueueBrowserPolicy(
+                          SelfControlManager.getBrowserSafeSearchKey(),
+                          getString(R.string.self_control_browser_safesearch_title),
+                          false,
+                          false,
+                          null,
+                          null);
+                  if (ssRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (ssRes == POLICY_ACTION_QUEUED) queuedCount++;
+                }
+                if (SearchEngineCatalog.getSearchEngineMode(activity)
+                    != SearchEngineCatalog.MODE_UNRESTRICTED) {
+                  int seRes =
+                      applyOrQueueSearchEngineMode(
+                          SearchEngineCatalog.MODE_UNRESTRICTED, false, false);
+                  if (seRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (seRes == POLICY_ACTION_QUEUED) queuedCount++;
+                }
+                if (SelfControlManager.getYouTubeRestrictedMode(activity)
+                    != SelfControlManager.YOUTUBE_RESTRICT_OFF) {
+                  SelfControlManager.requestSetYouTubeRestrictedMode(
+                      activity, SelfControlManager.YOUTUBE_RESTRICT_OFF);
+                  if (SelfControlManager.getYouTubeRestrictedMode(activity)
+                      == SelfControlManager.YOUTUBE_RESTRICT_OFF) {
+                    appliedCount++;
+                  } else {
+                    queuedCount++;
+                  }
+                }
               }
+
               // 3. Incognito
               if (desired[3] != incognitoActive) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getBrowserIncognitoKey(),
-                    getString(R.string.self_control_browser_incognito_title),
-                    desired[3]);
+                int incRes =
+                    applyOrQueueBrowserPolicy(
+                        SelfControlManager.getBrowserIncognitoKey(),
+                        getString(R.string.self_control_browser_incognito_title),
+                        desired[3],
+                        false,
+                        null,
+                        null);
+                if (incRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (incRes == POLICY_ACTION_QUEUED) queuedCount++;
               }
+
               // 4. Smart WebView
               if (desired[4] != webViewActive) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getSmartWebViewEnforcementKey(),
-                    getString(R.string.self_control_smart_webview_title),
-                    desired[4]);
+                int wvRes =
+                    applyOrQueueBrowserPolicy(
+                        SelfControlManager.getSmartWebViewEnforcementKey(),
+                        getString(R.string.self_control_smart_webview_title),
+                        desired[4],
+                        false,
+                        null,
+                        null);
+                if (wvRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (wvRes == POLICY_ACTION_QUEUED) queuedCount++;
               }
+
               // 5. History Lock
               if (desired[5] != historyActive) {
-                handleBrowserPolicyToggle(
-                    SelfControlManager.getBrowserLockHistoryKey(),
-                    getString(R.string.self_control_browser_history_title),
-                    desired[5]);
+                int histRes =
+                    applyOrQueueBrowserPolicy(
+                        SelfControlManager.getBrowserLockHistoryKey(),
+                        getString(R.string.self_control_browser_history_title),
+                        desired[5],
+                        false,
+                        null,
+                        null);
+                if (histRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (histRes == POLICY_ACTION_QUEUED) queuedCount++;
               }
+
               // 6. VPN Guard
               if (desired[6] && !vpnActive) {
                 SelfControlManager.requestSetVpnGuard(
                     activity, SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL, null);
+                if (SelfControlManager.VPN_GUARD_MODE_BLOCK_ALL.equals(
+                    SelfControlManager.getVpnGuardMode(activity))) {
+                  appliedCount++;
+                } else {
+                  queuedCount++;
+                }
               } else if (!desired[6] && vpnActive) {
                 SelfControlManager.requestSetVpnGuard(
                     activity, SelfControlManager.VPN_GUARD_MODE_OFF, null);
-              }
-              // 7. Multi-User & Secondary Profile Lock (Device Owner only)
-              if (isDo && desired[7] != multiUserLocked) {
-                handleUserRestrictionToggle(
-                    UserManager.DISALLOW_ADD_USER,
-                    getString(R.string.self_control_disallow_add_user_title),
-                    desired[7]);
-                if (Util.SDK_INT >= VERSION_CODES.O) {
-                  handleUserRestrictionToggle(
-                      "no_add_managed_profile",
-                      getString(R.string.self_control_disallow_add_managed_profile_title),
-                      desired[7]);
+                if (SelfControlManager.VPN_GUARD_MODE_OFF.equals(
+                    SelfControlManager.getVpnGuardMode(activity))) {
+                  appliedCount++;
+                } else {
+                  queuedCount++;
                 }
               }
-              Toast.makeText(
-                      activity,
-                      "Protection preset updated!",
-                      Toast.LENGTH_SHORT)
-                  .show();
+
+              // 7. Multi-User & Secondary Profile Lock (Device Owner only)
+              if (isDo && desired[7] != multiUserLocked) {
+                int addUserRes =
+                    applyOrQueueUserRestriction(
+                        UserManager.DISALLOW_ADD_USER,
+                        getString(R.string.self_control_disallow_add_user_title),
+                        desired[7],
+                        false);
+                if (addUserRes == POLICY_ACTION_APPLIED) appliedCount++;
+                else if (addUserRes == POLICY_ACTION_QUEUED) queuedCount++;
+                if (Util.SDK_INT >= VERSION_CODES.O) {
+                  int managedProfRes =
+                      applyOrQueueUserRestriction(
+                          "no_add_managed_profile",
+                          getString(R.string.self_control_disallow_add_managed_profile_title),
+                          desired[7],
+                          false);
+                  if (managedProfRes == POLICY_ACTION_APPLIED) appliedCount++;
+                  else if (managedProfRes == POLICY_ACTION_QUEUED) queuedCount++;
+                }
+              }
+
+              if (appliedCount > 0 && queuedCount == 0) {
+                Toast.makeText(activity, "Protection preset updated!", Toast.LENGTH_SHORT).show();
+              } else if (queuedCount > 0) {
+                Toast.makeText(
+                        activity,
+                        appliedCount > 0
+                            ? "Protection preset changes processed"
+                            : getString(R.string.self_control_change_queued_toast),
+                        Toast.LENGTH_LONG)
+                    .show();
+              }
               refreshAllUi();
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
   }
 
-  private void showBlockUnmanagedBrowsersHubDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    boolean isEnabled = SelfControlManager.isBlockUnmanagedBrowsersEnabled(activity);
-    Set<String> allowedEx = SelfControlManager.getAllowedUnmanagedBrowsers(activity);
-
-    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
-
-    final AlertDialog[] dlgRef = new AlertDialog[1];
-
-    sc.body.addView(
-        SelfControlDialogUi.createSwitchCard(
-            activity,
-            "Auto-Hide Unmanaged & Proxy Browsers",
-            "Hides non-Chromium / proxy browsers that ignore Android enterprise URL/SafeSearch policies (falls back to suspend if hiding is restricted).",
-            isEnabled,
-            (sw, newVal) -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              handleBlockUnmanagedBrowsersToggle(newVal);
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🌐 Allowed Browser Exceptions (" + allowedEx.size() + " whitelisted)",
-            "Exempt specific unmanaged browsers from automatic hiding.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showAllowedUnmanagedBrowsersDialog();
-            }));
-
-    AlertDialog dlg =
-        new AlertDialog.Builder(activity)
-            .setTitle(R.string.self_control_block_unmanaged_browsers_title)
-            .setView(sc.scrollView)
-            .setPositiveButton("Done", null)
-            .create();
-    dlgRef[0] = dlg;
-    dlg.show();
+  private void handleBuiltinAdultPackToggle(boolean enable) {
+    applyOrQueueBuiltinAdultPack(enable, true);
   }
 
-  private void handleBuiltinAdultPackToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+  private int applyOrQueueBuiltinAdultPack(boolean enable, boolean confirmWithDialog) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBuiltinAdultPackEnabledDirect(context, enable);
+      SelfControlManager.setBuiltinAdultPackEnabledDirect(activity, enable);
       refreshAllUi();
-    } else {
+      return POLICY_ACTION_APPLIED;
+    }
+    String title =
+        enable
+            ? "Enable Built-in Adult Keyword & Domain Filter"
+            : getString(R.string.self_control_pending_disable_builtin_pack);
+    if (confirmWithDialog) {
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK,
           "",
           String.valueOf(enable),
-          getString(R.string.self_control_pending_disable_builtin_pack));
+          title);
+    } else {
+      SelfControlManager.queuePendingChange(
+          activity,
+          SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK,
+          SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK,
+          "",
+          String.valueOf(enable),
+          title);
     }
+    return POLICY_ACTION_QUEUED;
   }
 
   private void showAccessibilityGuardHubDialog() {
@@ -4535,7 +4943,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
             .isServiceConnected();
     boolean serviceActive = serviceConfigured && serviceConnected;
-    if (serviceConfigured && !serviceConnected) {
+    boolean bankingPaused = SelfControlManager.isBankingA11yPauseActive(activity);
+    if (serviceConfigured && !serviceConnected && !bankingPaused) {
       SelfControlManager.healStuckAccessibilityServices(activity, false, "HubDialog-ZombieDetected");
     }
     boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(activity);
@@ -4552,19 +4961,36 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            (serviceActive ? "✅ " : (serviceConfigured ? "🔄 " : "⚠️ "))
-                + "Screen Accessibility Service",
-            serviceActive
+    String svcCardTitle =
+        bankingPaused
+            ? "⏸️ Screen Accessibility Service (Paused for Banking)"
+            : ((serviceActive ? "✅ " : (serviceConfigured ? "🔄 " : "⚠️ "))
+                + "Screen Accessibility Service");
+    String svcCardSub =
+        bankingPaused
+            ? ("Temporarily paused for "
+                + SelfControlManager.getAppLabel(
+                    activity, SelfControlManager.getActiveBankingA11yPausePackage(activity))
+                + " — tap to resume now")
+            : (serviceActive
                 ? "ACTIVE — Tap to inspect in Android Settings"
                 : (serviceConfigured
                     ? "RE-BINDING — Tap to heal or toggle"
-                    : "OFF — Tap to enable automatically or open Settings"),
-            !serviceActive && !serviceConfigured,
+                    : "OFF — Tap to enable automatically or open Settings"));
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            svcCardTitle,
+            svcCardSub,
+            !serviceActive && !serviceConfigured && !bankingPaused,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
+              if (bankingPaused) {
+                SelfControlManager.endBankingA11yPause(activity, "Manual resume from hub");
+                Toast.makeText(activity, "Accessibility Guard resumed!", Toast.LENGTH_SHORT).show();
+                refreshAllUi();
+                return;
+              }
               if (!serviceActive
                   && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
                 Toast.makeText(
@@ -4606,6 +5032,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     appendSpecialAccessLockControls(
         activity, sc.body, dlgRef, this::showAccessibilityGuardHubDialog);
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🏦 Banking / Sensitive Apps (Auto-Pause A11y)",
+            getBankingA11yPauseCardSubtitle(activity),
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBankingA11yPauseHubDialog();
+            }));
 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
@@ -4754,8 +5191,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestUpdateBlockedKeywords(String newRaw) {
-    Context context = getActivity();
-    Set<String> oldSet = new HashSet<>(SelfControlManager.getBlockedKeywords(context));
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> oldSet = new HashSet<>(SelfControlManager.getBlockedKeywords(activity));
     Set<String> newSet = new HashSet<>();
     StringBuilder sanitized = new StringBuilder();
     for (String part : newRaw.split("[,\\n\\r]+")) {
@@ -4770,20 +5210,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     String cleanRaw = sanitized.toString();
     boolean isTightening = newSet.containsAll(oldSet) && newSet.size() >= oldSet.size();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBlockedKeywordsDirect(context, cleanRaw);
-      Toast.makeText(context, "Blocked keywords & names updated", Toast.LENGTH_SHORT).show();
+      SelfControlManager.setBlockedKeywordsDirect(activity, cleanRaw);
+      Toast.makeText(activity, "Blocked keywords & names updated", Toast.LENGTH_SHORT).show();
     } else {
+      String kwPrefix =
+          newSet.containsAll(oldSet)
+              ? "Block Keywords"
+              : (oldSet.containsAll(newSet) ? "Unblock Keywords" : "Update Blocked Keywords");
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_keywords),
+              kwPrefix,
+              oldSet,
+              newSet,
+              null);
       confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS,
-          "",
-          cleanRaw,
-          getString(R.string.self_control_pending_keywords));
+          SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS, "", cleanRaw, pendingTitle);
     }
     refreshAllUi();
   }
@@ -4919,6 +5367,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void showCustomBlockedSettingsSectionsPrompt() {
     Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
     final EditText input = new EditText(activity);
     input.setHint("e.g. Device admin apps, Developer options");
     input.setText(SelfControlManager.getBlockedSettingsSectionsRaw(activity));
@@ -4934,8 +5385,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void requestUpdateBlockedSettingsSections(String newRaw) {
-    Context context = getActivity();
-    Set<String> oldSet = new HashSet<>(SelfControlManager.getBlockedSettingsSections(context));
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> oldSet = new HashSet<>(SelfControlManager.getBlockedSettingsSections(activity));
     Set<String> newSet = new HashSet<>();
     for (String part : newRaw.split("[,\\n\\r]+")) {
       if (!part.trim().isEmpty()) {
@@ -4944,23 +5398,36 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
 
     boolean isTightening = newSet.containsAll(oldSet) && newSet.size() >= oldSet.size();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBlockedSettingsSectionsDirect(context, newRaw);
-      Toast.makeText(context, "Blocked Settings sections updated", Toast.LENGTH_SHORT).show();
+      SelfControlManager.setBlockedSettingsSectionsDirect(activity, newRaw);
+      Toast.makeText(activity, "Blocked Settings sections updated", Toast.LENGTH_SHORT).show();
     } else {
+      String secPrefix =
+          newSet.containsAll(oldSet)
+              ? "Block Settings Section"
+              : (oldSet.containsAll(newSet)
+                  ? "Unblock Settings Section"
+                  : "Update Settings Sections");
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_settings_sections),
+              secPrefix,
+              oldSet,
+              newSet,
+              null);
       SelfControlManager.queuePendingChange(
-          context,
+          activity,
           SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS,
           SelfControlManager.ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS,
           "",
           newRaw,
-          getString(R.string.self_control_pending_settings_sections));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+          pendingTitle);
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
   }
@@ -5195,11 +5662,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleBrowserScrollSyncLockToggle(boolean enable) {
     Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+    if (!isHostAlive(activity)) {
       return;
     }
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin = SelfControlManager.getDelayMinutes(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
       SelfControlManager.setBrowserScrollSyncLockDirect(activity, enable);
@@ -5859,43 +6328,65 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void requestSaveCustomElementRules(
       List<CustomElementRule> newRules, String toastSuccess) {
-    Context context = getActivity();
-    if (context == null) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
       return;
     }
-    List<CustomElementRule> oldRules = SelfControlManager.getCustomElementRules(context);
+    List<CustomElementRule> oldRules = SelfControlManager.getCustomElementRules(activity);
     String newJson = SelfControlManager.serializeCustomElementRules(newRules);
     boolean isTightening = SelfControlManager.isCustomElementRulesTightening(oldRules, newRules);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
-    int delayMin = SelfControlManager.getDelayMinutes(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setCustomElementRulesDirect(context, newJson);
-      Toast.makeText(context, toastSuccess, Toast.LENGTH_SHORT).show();
+      SelfControlManager.setCustomElementRulesDirect(activity, newJson);
+      Toast.makeText(activity, toastSuccess, Toast.LENGTH_SHORT).show();
     } else {
+      Set<String> oldRuleNames = new HashSet<>();
+      for (CustomElementRule r : oldRules) {
+        oldRuleNames.add(SelfControlManager.getAppLabel(activity, r.targetPackage) + " (" + r.name + ")");
+      }
+      Set<String> newRuleNames = new HashSet<>();
+      for (CustomElementRule r : newRules) {
+        newRuleNames.add(SelfControlManager.getAppLabel(activity, r.targetPackage) + " (" + r.name + ")");
+      }
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_custom_elements),
+              newRuleNames.containsAll(oldRuleNames)
+                  ? "Update Element Rule"
+                  : "Modify/Remove Element Rule",
+              oldRuleNames,
+              newRuleNames,
+              null);
       SelfControlManager.queuePendingChange(
-          context,
+          activity,
           SelfControlManager.ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES,
           SelfControlManager.ACTION_TYPE_SET_CUSTOM_ELEMENT_RULES,
           "",
           newJson,
-          getString(R.string.self_control_pending_custom_elements));
-      Toast.makeText(context, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+          pendingTitle);
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
   }
 
   private void handleBlockUnmanagedBrowsersToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBlockUnmanagedBrowsersDirect(context, enable);
+      SelfControlManager.setBlockUnmanagedBrowsersDirect(activity, enable);
       Toast.makeText(
-              context,
+              activity,
               enable
                   ? "Unmanaged browsers auto-suspended"
                   : "Unmanaged browsers unblocked",
@@ -5960,13 +6451,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             Toast.makeText(activity, "Allowed browser exceptions updated", Toast.LENGTH_SHORT)
                 .show();
           } else {
+            String pendingTitle =
+                SelfControlManager.buildDescriptivePendingTitle(
+                    getString(R.string.self_control_pending_allowed_browsers),
+                    "Allow Browser Exception",
+                    originalAllowed,
+                    newAllowed,
+                    pkg -> SelfControlManager.getAppLabel(activity, pkg));
             SelfControlManager.queuePendingChange(
                 activity,
                 SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
                 SelfControlManager.ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS,
                 "",
                 raw,
-                getString(R.string.self_control_pending_allowed_browsers));
+                pendingTitle);
             Toast.makeText(
                     activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                 .show();
@@ -6297,6 +6795,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
+            "🏦 Banking / Sensitive Apps (Auto-Pause A11y)",
+            getBankingA11yPauseCardSubtitle(activity),
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBankingA11yPauseHubDialog();
+            }));
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
             "🧩 Keep App Allowed, Block Parts Inside It",
             "Keep browsers or Settings open while blocking only specific web sections, risky Settings panes, or specific UI tabs/buttons.",
             false,
@@ -6313,10 +6822,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .create();
     dlgRef[0] = dlg;
     dlg.show();
-  }
-
-  private void showWhitelistAndSafeAppsHubDialog() {
-    showBuiltinPackExceptionsDialog();
   }
 
   private void showWhitelistAndExceptionsHubDialog() {
@@ -6788,13 +7293,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   SelfControlManager.setBuiltinPackExceptionsDirect(activity, newRaw);
                   Toast.makeText(activity, "Whitelist updated", Toast.LENGTH_SHORT).show();
                 } else {
+                  String pendingTitle =
+                      SelfControlManager.buildDescriptivePendingTitle(
+                          getString(R.string.self_control_pending_pack_exceptions),
+                          "Allow in Whitelist",
+                          oldSet,
+                          newSet,
+                          null);
                   SelfControlManager.queuePendingChange(
                       activity,
                       SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
                       SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
                       "",
                       newRaw,
-                      getString(R.string.self_control_pending_pack_exceptions));
+                      pendingTitle);
                   Toast.makeText(
                           activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                       .show();
@@ -6807,16 +7319,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   private void handleLockAccessibilityToggle(boolean enable) {
-    Context context = getActivity();
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            context, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, "");
+            activity, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, "");
 
     if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setLockAccessibilityInSettingsDirect(context, enable);
+      SelfControlManager.setLockAccessibilityInSettingsDirect(activity, enable);
+      SelfControlManager.getPrefs(activity)
+          .edit()
+          .putBoolean(PREF_A11Y_SETTINGS_LOCK_BOOTSTRAPPED, true)
+          .apply();
       Toast.makeText(
-              context,
+              activity,
               enable
                   ? "CoreDPC Accessibility service entry locked in Settings"
                   : "CoreDPC Accessibility lock disabled",
@@ -7028,11 +7547,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     refreshAllUi();
                     if (onReturnToHub != null) onReturnToHub.run();
                   } else {
-                    String jsonStr = new org.json.JSONArray(working).toString();
+                    String csvStr = TextUtils.join(",", working);
                     confirmAndQueuePendingChange(
                         SelfControlManager.ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS,
                         "",
-                        jsonStr,
+                        csvStr,
                         "Update Locked Special App Access Categories ("
                             + working.size()
                             + "/"
@@ -7099,7 +7618,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     SelfControlDialogUi.showChecklistDialog(
         activity,
         "📱 Trusted Apps Exempt from Text Scanner",
-        "Checked apps completely skip keyword & link scanning (great for Docs, PDF viewers, notes, or coding tools). To keep an app allowed while blocking only addictive tabs inside it, use 'Allow App, Block Distracting Tabs Inside It':",
+        "Checked apps completely skip keyword & link scanning (great for Docs, PDF viewers, notes, or coding tools). Banking & IPN apps (like InstaPay) check whether Accessibility is enabled system-wide — for those, use 'Banking / Sensitive Apps (Auto-Pause A11y)' instead.",
         true,
         entries,
         "Save Exempt Apps",
@@ -7117,7 +7636,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
           Set<String> merged = new HashSet<>(originalExempt);
           merged.addAll(recommended);
-          saveOrQueueKeywordExemptApps(activity, originalExempt, merged);
+          confirmBrowserExemptionIfNeeded(
+              activity,
+              originalExempt,
+              merged,
+              () -> saveOrQueueKeywordExemptApps(activity, originalExempt, merged));
         },
         checked -> {
           Set<String> currentExempt = new HashSet<>();
@@ -7126,37 +7649,351 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               currentExempt.add(allPkgs.get(i));
             }
           }
-          saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt);
+          confirmBrowserExemptionIfNeeded(
+              activity,
+              originalExempt,
+              currentExempt,
+              () -> saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt));
         });
+  }
+
+  private void confirmBrowserExemptionIfNeeded(
+      Activity activity, Set<String> origExempt, Set<String> newExempt, Runnable proceed) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    List<String> newlyExemptedBrowsers = new ArrayList<>();
+    if (newExempt != null) {
+      for (String pkg : newExempt) {
+        if (SelfControlManager.isBrowserPackage(pkg)
+            && (origExempt == null || !origExempt.contains(pkg))) {
+          newlyExemptedBrowsers.add(SelfControlManager.getAppLabel(activity, pkg));
+        }
+      }
+    }
+    if (newlyExemptedBrowsers.isEmpty()) {
+      proceed.run();
+      return;
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("⚠️ Exempting Web Browser")
+        .setMessage(
+            "You are placing web browser(s) into Tier 3 (Trusted Exempt):\n• "
+                + TextUtils.join("\n• ", newlyExemptedBrowsers)
+                + "\n\nThis disables Accessibility URL, keyword, SafeSearch, Shorts, and Element scanning inside those browser(s). Only Private DNS and Chromium Managed Policies will remain active.\n\nYour cooldown rules still apply. Continue anyway?")
+        .setPositiveButton("Exempt Anyway", (d, w) -> proceed.run())
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
   private void saveOrQueueKeywordExemptApps(
       Activity activity, Set<String> originalExempt, Set<String> currentExempt) {
-    boolean isTightening = originalExempt.containsAll(currentExempt);
+    saveOrQueueKeywordExemptApps(activity, originalExempt, currentExempt, true);
+  }
+
+  private int saveOrQueueKeywordExemptApps(
+      Activity activity,
+      Set<String> originalExempt,
+      Set<String> currentExempt,
+      boolean showFeedbackToast) {
+    if (!isHostAlive(activity)) {
+      return POLICY_ACTION_NOOP;
+    }
+    Set<String> sanitizedExempt =
+        currentExempt != null ? new HashSet<>(currentExempt) : new HashSet<>();
+    if (originalExempt != null && originalExempt.equals(sanitizedExempt)) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES);
+      refreshAllUi();
+      return POLICY_ACTION_NOOP;
+    }
+    boolean isTightening =
+        originalExempt != null && originalExempt.containsAll(sanitizedExempt);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
             activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
-    String raw = TextUtils.join(",", currentExempt);
+    String raw = TextUtils.join(",", sanitizedExempt);
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setKeywordExemptPackagesDirect(activity, currentExempt);
-      Toast.makeText(
-              activity,
-              "Safe app exemptions updated (" + currentExempt.size() + " apps)",
-              Toast.LENGTH_SHORT)
-          .show();
-    } else {
-      SelfControlManager.queuePendingChange(
-          activity,
-          SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
-          SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
-          "",
-          raw,
-          getString(R.string.self_control_pending_keyword_exempt));
+      SelfControlManager.setKeywordExemptPackagesDirect(activity, sanitizedExempt);
+      if (showFeedbackToast) {
+        Toast.makeText(
+                activity,
+                "Safe app exemptions updated (" + sanitizedExempt.size() + " apps)",
+                Toast.LENGTH_SHORT)
+            .show();
+      }
+      refreshAllUi();
+      return POLICY_ACTION_APPLIED;
+    }
+    String pendingTitle =
+        SelfControlManager.buildDescriptivePendingTitle(
+            getString(R.string.self_control_pending_keyword_exempt),
+            "Exempt from Keyword Scanner",
+            originalExempt,
+            sanitizedExempt,
+            pkg -> SelfControlManager.getAppLabel(activity, pkg));
+    SelfControlManager.queuePendingChange(
+        activity,
+        SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+        SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+        "",
+        raw,
+        pendingTitle);
+    if (showFeedbackToast) {
       Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
     }
     refreshAllUi();
+    return POLICY_ACTION_QUEUED;
+  }
+
+  private String getBankingA11yPauseCardSubtitle(Activity activity) {
+    Set<String> pkgs = SelfControlManager.getBankingA11yPausePackages(activity);
+    if (SelfControlManager.isBankingA11yPauseActive(activity)) {
+      String activePkg = SelfControlManager.getActiveBankingA11yPausePackage(activity);
+      return "⏸️ Currently paused for "
+          + SelfControlManager.getAppLabel(activity, activePkg)
+          + " — tap to manage or resume";
+    }
+    StringBuilder sb = new StringBuilder();
+    sb.append(
+        pkgs.isEmpty()
+            ? "None selected (use for InstaPay & banking/IPN apps)"
+            : (pkgs.size() + " app(s) configured"));
+    if (!SelfControlManager.canUseBankingA11yPause(activity)) {
+      sb.append(" • Needs permissions");
+    }
+    return sb.toString();
+  }
+
+  private void showBankingA11yPauseHubDialog() {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> approved = SelfControlManager.getBankingA11yPausePackages(activity);
+    boolean hasWriteSecure = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    boolean hasUsageStats = SelfControlManager.hasUsageStatsPermission(activity);
+    boolean activePause = SelfControlManager.isBankingA11yPauseActive(activity);
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Seamless Banking / Sensitive Apps Mode",
+            "Banking & IPN apps (like InstaPay) check whether Accessibility is enabled system-wide.\n\n"
+                + "• Opening an approved app automatically pauses ONLY CoreDPC's Accessibility Service and restores it automatically on exit, screen off, or after 10 min max.\n"
+                + "• Other third-party accessibility services are untouched.\n"
+                + "• Adding apps obeys your cooldown delay; browsers, Settings & launchers cannot be added."));
+
+    if (!hasWriteSecure || !hasUsageStats) {
+      StringBuilder missing = new StringBuilder();
+      if (!hasWriteSecure) {
+        missing.append("• WRITE_SECURE_SETTINGS (grant via 1-line ADB setup in Accessibility Guard)\n");
+      }
+      if (!hasUsageStats) {
+        missing.append("• Usage Access (grant in Settings → Special app access → Usage access)\n");
+      }
+      sc.body.addView(
+          SelfControlDialogUi.createWarnBanner(
+              activity,
+              "⚠️ Missing Required Permission(s)",
+              "Auto-pause & auto-resume require both permissions:\n" + missing.toString().trim()));
+    }
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+
+    if (activePause) {
+      String activePkg = SelfControlManager.getActiveBankingA11yPausePackage(activity);
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "🛡️ Resume Accessibility Guard Now",
+              "Currently paused for " + SelfControlManager.getAppLabel(activity, activePkg),
+              true,
+              () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                SelfControlManager.endBankingA11yPause(activity, "Manual resume");
+                Toast.makeText(activity, "Accessibility Guard resumed!", Toast.LENGTH_SHORT).show();
+                refreshAllUi();
+              }));
+    }
+
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "✏️ Select Banking / Sensitive Apps (" + approved.size() + ")",
+            "Choose banking or IPN apps allowed to temporarily pause CoreDPC's Accessibility Guard while in use.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBankingA11yPauseAppsPicker();
+            }));
+
+    List<String> sortedApproved = new ArrayList<>(approved);
+    Collections.sort(
+        sortedApproved,
+        (a, b) ->
+            SelfControlManager.getAppLabel(activity, a)
+                .compareToIgnoreCase(SelfControlManager.getAppLabel(activity, b)));
+    for (String pkg : sortedApproved) {
+      String label = SelfControlManager.getAppLabel(activity, pkg);
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "🚀 Launch " + label + " (Pause Accessibility First)",
+              "Pauses CoreDPC Accessibility before opening " + pkg + " (auto-resumes on exit).",
+              false,
+              () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                launchBankingAppWithPrePause(activity, pkg);
+              }));
+    }
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("🏦 Banking / Sensitive Apps (Auto-Pause A11y)")
+            .setView(sc.scrollView)
+            .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showBankingA11yPauseAppsPicker() {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> original = new HashSet<>(SelfControlManager.getBankingA11yPausePackages(activity));
+    Set<String> candidateSet = new java.util.LinkedHashSet<>();
+    for (String pkg : getLauncherPackageList(activity)) {
+      if (SelfControlManager.isEligibleForBankingA11yPause(activity, pkg)
+          || original.contains(pkg)) {
+        candidateSet.add(pkg);
+      }
+    }
+    List<String> allPkgs = new ArrayList<>(candidateSet);
+    List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
+    for (String pkg : allPkgs) {
+      entries.add(
+          new SelfControlDialogUi.ChecklistEntry(
+              SelfControlManager.getAppLabel(activity, pkg), pkg, original.contains(pkg)));
+    }
+
+    SelfControlDialogUi.showChecklistDialog(
+        activity,
+        "🏦 Select Banking / Sensitive Apps",
+        "Approved apps automatically pause ONLY CoreDPC's Accessibility Service while open and restore it the instant you exit. Browsers, Settings & launchers are excluded.",
+        true,
+        entries,
+        "Save Banking Apps",
+        null,
+        null,
+        checked -> {
+          Set<String> updated = new HashSet<>();
+          for (int i = 0; i < allPkgs.size(); i++) {
+            if (checked[i]) {
+              updated.add(allPkgs.get(i));
+            }
+          }
+          saveOrQueueBankingA11yPauseApps(activity, original, updated);
+        });
+  }
+
+  private void saveOrQueueBankingA11yPauseApps(
+      Activity activity, Set<String> original, Set<String> updated) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> sanitized = new HashSet<>();
+    if (updated != null) {
+      for (String p : updated) {
+        if (SelfControlManager.isEligibleForBankingA11yPause(activity, p)) {
+          sanitized.add(p);
+        }
+      }
+    }
+    if (original.equals(sanitized)) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES);
+      refreshAllUi();
+      return;
+    }
+    boolean isTightening = original.containsAll(sanitized);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES, "");
+    if ((isTightening && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setBankingA11yPausePackagesDirect(activity, sanitized);
+      Toast.makeText(
+              activity,
+              "Banking auto-pause apps updated (" + sanitized.size() + " apps)",
+              Toast.LENGTH_SHORT)
+          .show();
+      refreshAllUi();
+      return;
+    }
+    String raw = TextUtils.join(",", sanitized);
+    String pendingTitle =
+        SelfControlManager.buildDescriptivePendingTitle(
+            "Allow Banking Auto-Pause Accessibility",
+            "Allow Banking Auto-Pause",
+            original,
+            sanitized,
+            pkg -> SelfControlManager.getAppLabel(activity, pkg));
+    confirmAndQueuePendingChange(
+        SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES,
+        "",
+        raw,
+        pendingTitle);
+  }
+
+  private void launchBankingAppWithPrePause(Activity activity, String pkg) {
+    if (!isHostAlive(activity) || TextUtils.isEmpty(pkg)) {
+      return;
+    }
+    if (!SelfControlManager.canUseBankingA11yPause(activity)) {
+      Toast.makeText(
+              activity,
+              "Grant WRITE_SECURE_SETTINGS and Usage Access first to auto-pause Accessibility.",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
+    Intent launchIntent = activity.getPackageManager().getLaunchIntentForPackage(pkg);
+    if (launchIntent == null) {
+      Toast.makeText(activity, "Unable to launch " + pkg, Toast.LENGTH_SHORT).show();
+      return;
+    }
+    boolean paused =
+        SelfControlManager.startBankingA11yPause(activity, pkg, false, "Direct safe launch");
+    if (!paused) {
+      Toast.makeText(
+              activity,
+              "Could not pause Accessibility for "
+                  + SelfControlManager.getAppLabel(activity, pkg),
+              Toast.LENGTH_SHORT)
+          .show();
+      return;
+    }
+    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    mUiHandler.postDelayed(
+        () -> {
+          if (!isHostAlive(activity)) {
+            return;
+          }
+          try {
+            activity.startActivity(launchIntent);
+          } catch (Exception e) {
+            SelfControlManager.endBankingA11yPause(activity, "Launch failed");
+            Toast.makeText(activity, "Failed to open app: " + e.getMessage(), Toast.LENGTH_SHORT)
+                .show();
+          }
+        },
+        250L);
   }
 
   private void showAppShieldModeDialog(Activity activity) {
@@ -7409,21 +8246,126 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         "Done",
         "✨ Reset Defaults",
         () -> {
-          SelfControlManager.setHighRiskUgcPackagesDirect(
-              activity, SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES);
-          SelfControlManager.setCustomTierPackagesDirect(
+          if (!isHostAlive(activity)) {
+            return;
+          }
+          Set<String> origFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+          Set<String> origWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+          Set<String> origExempt = SelfControlManager.getKeywordExemptPackages(activity);
+          Set<String> origUgc = SelfControlManager.getHighRiskUgcPackages(activity);
+          saveOrQueueAppTierChanges(
               activity,
-              SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES,
-              Collections.emptySet());
-          Toast.makeText(activity, "App tiers reset to smart defaults", Toast.LENGTH_SHORT)
-              .show();
-          refreshAllUi();
+              "Reset App Shield Tiers to Smart Defaults",
+              origFull,
+              new HashSet<>(SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES),
+              origWeb,
+              Collections.emptySet(),
+              origExempt,
+              origExempt,
+              origUgc,
+              new HashSet<>(SelfControlManager.DEFAULT_HIGH_RISK_UGC_PACKAGES),
+              "App tiers reset to smart defaults");
           showManageAppTiersDialog(activity);
         });
   }
 
+  private static boolean isWebOnlyChangeTightening(
+      Set<String> origWeb, Set<String> origExempt, Set<String> newWeb) {
+    for (String pkg : newWeb) {
+      boolean wasWeb = origWeb != null && origWeb.contains(pkg);
+      boolean wasExempt = origExempt != null && origExempt.contains(pkg);
+      if (!wasWeb && !wasExempt) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private void saveOrQueueAppTierChanges(
+      Activity activity,
+      String pendingTitle,
+      Set<String> origFull,
+      Set<String> newFull,
+      Set<String> origWeb,
+      Set<String> newWeb,
+      Set<String> origExempt,
+      Set<String> newExempt,
+      Set<String> origUgc,
+      Set<String> newUgc,
+      String appliedToast) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int appliedCount = 0;
+    int queuedCount = 0;
+
+    if (!newExempt.equals(origExempt)) {
+      int exemptRes = saveOrQueueKeywordExemptApps(activity, origExempt, newExempt, false);
+      if (exemptRes == POLICY_ACTION_APPLIED) appliedCount++;
+      else if (exemptRes == POLICY_ACTION_QUEUED) queuedCount++;
+    }
+
+    boolean customChanged = !newFull.equals(origFull) || !newWeb.equals(origWeb);
+    if (customChanged) {
+      boolean customTightening =
+          newFull.containsAll(origFull) && isWebOnlyChangeTightening(origWeb, origExempt, newWeb);
+      int customDelay =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES, "");
+      if ((customTightening && instantAllowed) || customDelay == 0) {
+        SelfControlManager.setCustomTierPackagesDirect(activity, newFull, newWeb);
+        appliedCount++;
+      } else {
+        try {
+          JSONObject obj = new JSONObject();
+          obj.put("full_scan", new JSONArray(newFull));
+          obj.put("web_only", new JSONArray(newWeb));
+          SelfControlManager.queuePendingChange(
+              activity,
+              SelfControlManager.ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES,
+              SelfControlManager.ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES,
+              "",
+              obj.toString(),
+              pendingTitle);
+          queuedCount++;
+        } catch (JSONException e) {
+          Log.w(TAG, "Failed serializing custom tier packages", e);
+        }
+      }
+    }
+
+    boolean ugcChanged = !newUgc.equals(origUgc);
+    if (ugcChanged) {
+      boolean ugcTightening = newUgc.containsAll(origUgc);
+      int ugcDelay =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES, "");
+      if ((ugcTightening && instantAllowed) || ugcDelay == 0) {
+        SelfControlManager.setHighRiskUgcPackagesDirect(activity, newUgc);
+        appliedCount++;
+      } else {
+        SelfControlManager.queuePendingChange(
+            activity,
+            SelfControlManager.ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES,
+            SelfControlManager.ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES,
+            "",
+            TextUtils.join(",", newUgc),
+            pendingTitle + " (UGC list)");
+        queuedCount++;
+      }
+    }
+
+    if (queuedCount > 0) {
+      Toast.makeText(activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG).show();
+    } else if (appliedCount > 0 && !TextUtils.isEmpty(appliedToast)) {
+      Toast.makeText(activity, appliedToast, Toast.LENGTH_SHORT).show();
+    }
+    refreshAllUi();
+  }
+
   private void showBatchAddAppsToTierDialog(Activity activity, int targetTier) {
-    if (activity == null || activity.isFinishing()) {
+    if (!isHostAlive(activity)) {
       return;
     }
     List<String> pkgs = getLauncherPackageList(activity);
@@ -7462,14 +8404,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         "Back",
         () -> showManageAppTiersDialog(activity),
         checked -> {
-          Set<String> customFull =
-              new HashSet<>(SelfControlManager.getCustomTierFullScanPackages(activity));
-          Set<String> customWeb =
-              new HashSet<>(SelfControlManager.getCustomTierWebOnlyPackages(activity));
-          Set<String> exempt =
-              new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
-          Set<String> ugc =
-              new HashSet<>(SelfControlManager.getHighRiskUgcPackages(activity));
+          if (!isHostAlive(activity)) {
+            return;
+          }
+          Set<String> origFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+          Set<String> origWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+          Set<String> origExempt = SelfControlManager.getKeywordExemptPackages(activity);
+          Set<String> origUgc = SelfControlManager.getHighRiskUgcPackages(activity);
+
+          Set<String> customFull = new HashSet<>(origFull);
+          Set<String> customWeb = new HashSet<>(origWeb);
+          Set<String> exempt = new HashSet<>(origExempt);
+          Set<String> ugc = new HashSet<>(origUgc);
 
           for (int i = 0; i < pkgs.size(); i++) {
             String pkg = pkgs.get(i);
@@ -7503,16 +8449,32 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             }
           }
 
-          SelfControlManager.setCustomTierPackagesDirect(activity, customFull, customWeb);
-          SelfControlManager.setKeywordExemptPackagesDirect(activity, exempt);
-          SelfControlManager.setHighRiskUgcPackagesDirect(activity, ugc);
-          Toast.makeText(activity, "Updated " + tierTitle, Toast.LENGTH_SHORT).show();
-          refreshAllUi();
-          showManageAppTiersDialog(activity);
+          confirmBrowserExemptionIfNeeded(
+              activity,
+              origExempt,
+              exempt,
+              () -> {
+                saveOrQueueAppTierChanges(
+                    activity,
+                    "Update " + tierTitle,
+                    origFull,
+                    customFull,
+                    origWeb,
+                    customWeb,
+                    origExempt,
+                    exempt,
+                    origUgc,
+                    ugc,
+                    "Updated " + tierTitle);
+                showManageAppTiersDialog(activity);
+              });
         });
   }
 
   private void showSingleAppTierChooser(Activity activity, String pkg, Runnable onDone) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
     String label = SelfControlManager.getAppLabel(activity, pkg);
     int currentTier = SelfControlManager.getEffectiveAppTier(activity, pkg);
     int autoTier = SelfControlManager.getAutoDetectedTier(activity, pkg);
@@ -7551,14 +8513,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         null,
         null,
         which -> {
-          Set<String> customFull =
-              new HashSet<>(SelfControlManager.getCustomTierFullScanPackages(activity));
-          Set<String> customWeb =
-              new HashSet<>(SelfControlManager.getCustomTierWebOnlyPackages(activity));
-          Set<String> exempt =
-              new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
-          Set<String> ugc =
-              new HashSet<>(SelfControlManager.getHighRiskUgcPackages(activity));
+          if (!isHostAlive(activity)) {
+            return;
+          }
+          Set<String> origFull = SelfControlManager.getCustomTierFullScanPackages(activity);
+          Set<String> origWeb = SelfControlManager.getCustomTierWebOnlyPackages(activity);
+          Set<String> origExempt = SelfControlManager.getKeywordExemptPackages(activity);
+          Set<String> origUgc = SelfControlManager.getHighRiskUgcPackages(activity);
+
+          Set<String> customFull = new HashSet<>(origFull);
+          Set<String> customWeb = new HashSet<>(origWeb);
+          Set<String> exempt = new HashSet<>(origExempt);
+          Set<String> ugc = new HashSet<>(origUgc);
 
           if (which == 0) {
             customFull.add(pkg);
@@ -7586,15 +8552,27 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             }
           }
 
-          SelfControlManager.setCustomTierPackagesDirect(activity, customFull, customWeb);
-          SelfControlManager.setKeywordExemptPackagesDirect(activity, exempt);
-          SelfControlManager.setHighRiskUgcPackagesDirect(activity, ugc);
-
-          Toast.makeText(activity, label + " updated", Toast.LENGTH_SHORT).show();
-          refreshAllUi();
-          if (onDone != null) {
-            onDone.run();
-          }
+          confirmBrowserExemptionIfNeeded(
+              activity,
+              origExempt,
+              exempt,
+              () -> {
+                saveOrQueueAppTierChanges(
+                    activity,
+                    "Set Scan Level: " + label,
+                    origFull,
+                    customFull,
+                    origWeb,
+                    customWeb,
+                    origExempt,
+                    exempt,
+                    origUgc,
+                    ugc,
+                    label + " updated");
+                if (onDone != null) {
+                  onDone.run();
+                }
+              });
         });
   }
 
@@ -7647,13 +8625,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     Toast.LENGTH_SHORT)
                 .show();
           } else {
+            String pendingTitle =
+                SelfControlManager.buildDescriptivePendingTitle(
+                    getString(R.string.self_control_pending_blocked_in_app_webviews),
+                    "Stop Blocking In-App WebViews",
+                    originalBlocked,
+                    Collections.emptySet(),
+                    pkg -> SelfControlManager.getAppLabel(activity, pkg));
             SelfControlManager.queuePendingChange(
                 activity,
                 SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
                 SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
                 "",
                 "",
-                getString(R.string.self_control_pending_blocked_in_app_webviews));
+                pendingTitle);
             Toast.makeText(
                     activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                 .show();
@@ -7678,13 +8663,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             SelfControlManager.setBlockedInAppWebViewPackagesDirect(activity, currentBlocked);
             Toast.makeText(activity, "Targeted app list updated", Toast.LENGTH_SHORT).show();
           } else {
+            String pendingTitle =
+                SelfControlManager.buildDescriptivePendingTitle(
+                    getString(R.string.self_control_pending_blocked_in_app_webviews),
+                    currentBlocked.containsAll(originalBlocked)
+                        ? "Block In-App WebViews"
+                        : "Allow In-App WebViews",
+                    originalBlocked,
+                    currentBlocked,
+                    pkg -> SelfControlManager.getAppLabel(activity, pkg));
             SelfControlManager.queuePendingChange(
                 activity,
                 SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
                 SelfControlManager.ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS,
                 "",
                 raw,
-                getString(R.string.self_control_pending_blocked_in_app_webviews));
+                pendingTitle);
             Toast.makeText(
                     activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                 .show();
@@ -7695,11 +8689,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void handleEdgeCompanionToggle(
       Activity activity, AlertDialog[] dlgRef, boolean enable, Runnable onAfterInstant) {
-    if (enable) {
-      SelfControlManager.setEdgeCompanionProtectedDirect(activity, true);
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
+    if ((enable && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setEdgeCompanionProtectedDirect(activity, enable);
       Toast.makeText(
               activity,
-              "Edge added to Protected Guardian Apps (Clear Data & Uninstall locked)",
+              enable
+                  ? "Edge added to Protected Guardian Apps (Clear Data & Uninstall locked)"
+                  : "Edge removed from Protected Guardian Apps",
               Toast.LENGTH_SHORT)
           .show();
       refreshAllUi();
@@ -7707,26 +8710,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         onAfterInstant.run();
       }
     } else {
-      int delayMin =
-          SelfControlManager.getEffectiveDelayMinutesForAction(
-              activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
-      if (delayMin > 0) {
-        if (dlgRef != null && dlgRef[0] != null) dlgRef[0].dismiss();
-        Set<String> updated =
-            new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
-        updated.remove("com.microsoft.emmx");
-        confirmAndQueuePendingChange(
-            SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
-            "",
-            TextUtils.join(",", updated),
-            "Remove Edge from Protected Companion Apps");
+      if (dlgRef != null && dlgRef[0] != null) dlgRef[0].dismiss();
+      Set<String> updated =
+          new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+      if (enable) {
+        updated.add("com.microsoft.emmx");
       } else {
-        SelfControlManager.setEdgeCompanionProtectedDirect(activity, false);
-        refreshAllUi();
-        if (onAfterInstant != null) {
-          onAfterInstant.run();
-        }
+        updated.remove("com.microsoft.emmx");
       }
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
+          "",
+          TextUtils.join(",", updated),
+          enable
+              ? "Add Edge to Protected Companion Apps"
+              : "Remove Edge from Protected Companion Apps");
     }
   }
 
@@ -8117,11 +9115,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             refreshAllUi();
             showProtectedCompanionsPicker();
           } else {
+            String pendingTitle =
+                SelfControlManager.buildDescriptivePendingTitle(
+                    getString(R.string.self_control_pending_companion_guardian),
+                    "Unprotect Companion App",
+                    originalCompanions,
+                    currentCompanions,
+                    pkg -> SelfControlManager.getAppLabel(activity, pkg));
             confirmAndQueuePendingChange(
                 SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
                 "",
                 raw,
-                getString(R.string.self_control_pending_companion_guardian));
+                pendingTitle);
           }
         });
   }
@@ -8341,7 +9346,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   public void onActivityResult(int requestCode, int resultCode, Intent data) {
     super.onActivityResult(requestCode, resultCode, data);
     Activity activity = getActivity();
-    if (activity == null || resultCode != Activity.RESULT_OK || data == null) {
+    if (!isHostAlive(activity) || resultCode != Activity.RESULT_OK || data == null) {
       return;
     }
     Uri uri = data.getData();
@@ -8349,38 +9354,79 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    int takeFlags =
-        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    if (requestCode != REQUEST_CODE_IMPORT_KEYWORDS_FILE
+        && requestCode != REQUEST_CODE_IMPORT_URLS_FILE) {
+      return;
+    }
+
     try {
-      activity.getContentResolver().takePersistableUriPermission(uri, takeFlags);
+      activity
+          .getContentResolver()
+          .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
     } catch (SecurityException e) {
       Log.w(TAG, "Failed taking persistable URI permission for " + uri, e);
     }
 
-    if (requestCode == REQUEST_CODE_IMPORT_KEYWORDS_FILE) {
-      String importedText = SelfControlManager.readBackupFromUri(activity, uri);
-      if (!TextUtils.isEmpty(importedText)) {
-        String existing = SelfControlManager.getBlockedKeywordsRaw(activity);
-        String combined =
-            TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
-        SelfControlManager.setBlockedKeywordsDirect(activity, combined);
-        Toast.makeText(
-                activity,
-                "Imported & indexed keywords ("
-                    + SelfControlManager.getBlockedKeywords(activity).size()
-                    + " total)!",
-                Toast.LENGTH_LONG)
-            .show();
-        refreshAllUi();
+    final Context appCtx = activity.getApplicationContext();
+    mBgExecutor.execute(
+        () -> {
+          final String[] errMsg = {null};
+          final String importedText = readTextFromUriCapped(appCtx, uri, MAX_IMPORT_FILE_BYTES, errMsg);
+          mUiHandler.post(
+              () -> {
+                Activity host = getActivity();
+                if (!isHostAlive(host)) {
+                  return;
+                }
+                if (errMsg[0] != null) {
+                  Toast.makeText(host, errMsg[0], Toast.LENGTH_LONG).show();
+                  return;
+                }
+                if (TextUtils.isEmpty(importedText)) {
+                  return;
+                }
+                if (requestCode == REQUEST_CODE_IMPORT_KEYWORDS_FILE) {
+                  String existing = SelfControlManager.getBlockedKeywordsRaw(host);
+                  String combined =
+                      TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
+                  requestUpdateBlockedKeywords(combined);
+                } else if (requestCode == REQUEST_CODE_IMPORT_URLS_FILE) {
+                  String existing = SelfControlManager.getBrowserUrlBlocklistRaw(host);
+                  String combined =
+                      TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
+                  requestUpdateUrlBlocklist(combined);
+                }
+              });
+        });
+  }
+
+  private static String readTextFromUriCapped(
+      Context context, Uri uri, int maxBytes, String[] errOut) {
+    try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+      if (is == null) {
+        return null;
       }
-    } else if (requestCode == REQUEST_CODE_IMPORT_URLS_FILE) {
-      String importedText = SelfControlManager.readBackupFromUri(activity, uri);
-      if (!TextUtils.isEmpty(importedText)) {
-        String existing = SelfControlManager.getBrowserUrlBlocklistRaw(activity);
-        String combined =
-            TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
-        requestUpdateUrlBlocklist(combined);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] buf = new byte[8192];
+      int total = 0;
+      int n;
+      while ((n = is.read(buf)) != -1) {
+        total += n;
+        if (total > maxBytes) {
+          if (errOut != null) {
+            errOut[0] = "Import failed: selected file exceeds the 5 MB limit.";
+          }
+          return null;
+        }
+        out.write(buf, 0, n);
       }
+      return new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+    } catch (IOException | SecurityException e) {
+      Log.w(TAG, "Failed reading import file from URI: " + uri, e);
+      if (errOut != null) {
+        errOut[0] = "Could not read selected file.";
+      }
+      return null;
     }
   }
 
@@ -8960,13 +10006,22 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 SelfControlManager.setTelegramWhitelistDirect(activity, newRaw);
                 Toast.makeText(activity, "Telegram whitelist updated", Toast.LENGTH_SHORT).show();
               } else {
+                String pendingTitle =
+                    SelfControlManager.buildDescriptivePendingTitle(
+                        "Update Telegram Channel Whitelist",
+                        newSet.containsAll(oldSet)
+                            ? "Allow Telegram Channel"
+                            : "Update Telegram Whitelist",
+                        oldSet,
+                        newSet,
+                        null);
                 SelfControlManager.queuePendingChange(
                     activity,
                     SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
                     SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
                     "",
                     newRaw,
-                    "Update Telegram Channel Whitelist");
+                    pendingTitle);
                 Toast.makeText(
                         activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
                     .show();
@@ -9016,6 +10071,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void applyOrQueueExceptionCandidate(
       Activity activity, SelfControlManager.ExceptionCandidate candidate) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
     if (candidate.actionType == SelfControlManager.ExceptionCandidate.ACTION_WHITELIST_TERM) {
       Set<String> oldSet = SelfControlManager.getBuiltinPackExceptionsSet(activity);
       if (oldSet.contains(candidate.value.toLowerCase(Locale.ROOT))) {
@@ -9038,25 +10096,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             candidate.buttonLabel);
       }
     } else if (candidate.actionType == SelfControlManager.ExceptionCandidate.ACTION_EXEMPT_APP) {
-      Set<String> updated = new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
+      Set<String> currentExempt = new HashSet<>(SelfControlManager.getKeywordExemptPackages(activity));
+      Set<String> updated = new HashSet<>(currentExempt);
       if (updated.contains(candidate.value)) {
         Toast.makeText(activity, candidate.value + " is already exempt.", Toast.LENGTH_SHORT).show();
         return;
       }
       updated.add(candidate.value);
-      int delayMin =
-          SelfControlManager.getEffectiveDelayMinutesForAction(
-              activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
-      if (delayMin == 0) {
-        SelfControlManager.setKeywordExemptPackagesDirect(activity, updated);
-        Toast.makeText(activity, "Exempted " + candidate.value, Toast.LENGTH_SHORT).show();
-      } else {
-        confirmAndQueuePendingChange(
-            SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
-            "",
-            TextUtils.join(",", updated),
-            candidate.buttonLabel);
-      }
+      confirmBrowserExemptionIfNeeded(
+          activity,
+          currentExempt,
+          updated,
+          () -> {
+            int delayMin =
+                SelfControlManager.getEffectiveDelayMinutesForAction(
+                    activity, SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES, "");
+            if (delayMin == 0) {
+              SelfControlManager.setKeywordExemptPackagesDirect(activity, updated);
+              Toast.makeText(activity, "Exempted " + candidate.value, Toast.LENGTH_SHORT).show();
+            } else {
+              confirmAndQueuePendingChange(
+                  SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+                  "",
+                  TextUtils.join(",", updated),
+                  candidate.buttonLabel);
+            }
+            refreshAllUi();
+          });
+      return;
     }
     refreshAllUi();
   }
@@ -9076,7 +10143,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mDeepLinkHandled = true;
     mUiHandler.post(
         () -> {
-          if (!isAdded() || getActivity() == null) {
+          Activity activity = getActivity();
+          if (!isHostAlive(activity)) {
             return;
           }
           if ("blocked_events_log".equals(key)) {
@@ -9087,6 +10155,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             showBlockPageDelayConfigDialog();
           } else if ("browser_extensions".equals(key)) {
             showBrowserExtensionsDialog();
+          } else if ("browser_blocklist".equals(key)) {
+            showUrlBlocklistDialog();
+          } else if ("onboarding_wizard".equals(key)) {
+            SelfControlOnboardingDialog.show(activity, this::refreshAllUi);
           } else if ("whitelist_center".equals(key)) {
             showWhitelistAndExceptionsHubDialog();
           } else if ("app_shield_hub".equals(key) || "block_in_app_browsers".equals(key)) {
@@ -9137,6 +10209,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   @Override
   public void onDestroy() {
     super.onDestroy();
+    mUiHandler.removeCallbacksAndMessages(null);
     mBgExecutor.shutdownNow();
   }
 }

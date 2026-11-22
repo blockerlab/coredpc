@@ -1,13 +1,30 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 cd "$PROJECT_ROOT"
 
-export PATH="$HOME/android-tools/bin:$HOME/android-tools/sdk/platform-tools:$HOME/android-tools/sdk/build-tools/35.0.0:$HOME/android-tools/jdk/bin:$PATH"
-export ANDROID_HOME="$HOME/android-tools/sdk"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-tools/sdk}"
+BUILD_TOOLS_DIR=""
+if [ -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+  BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/35.0.0"
+elif [ -d "$ANDROID_HOME/build-tools" ]; then
+  LATEST_BT="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | xargs -I{} basename {} | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 || true)"
+  if [ -n "$LATEST_BT" ]; then
+    BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$LATEST_BT"
+  fi
+fi
+
+export PATH="$HOME/android-tools/bin:$ANDROID_HOME/platform-tools${BUILD_TOOLS_DIR:+:$BUILD_TOOLS_DIR}:$HOME/android-tools/jdk/bin:$PATH"
+
+for tool in bazel zipalign apksigner; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Error: '$tool' not found in PATH (ANDROID_HOME=$ANDROID_HOME)." >&2
+    exit 1
+  fi
+done
 
 echo "==> Running automated test suite..."
 bazel test //:PendingChangeTest --test_output=errors

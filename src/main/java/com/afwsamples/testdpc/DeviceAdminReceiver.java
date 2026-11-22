@@ -70,7 +70,15 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
 
   @Override
   public void onReceive(Context context, Intent intent) {
-    switch (intent.getAction()) {
+    if (intent == null) {
+      return;
+    }
+    String action = intent.getAction();
+    if (action == null) {
+      super.onReceive(context, intent);
+      return;
+    }
+    switch (action) {
       case ACTION_PASSWORD_REQUIREMENTS_CHANGED:
       case Intent.ACTION_BOOT_COMPLETED:
         updatePasswordConstraintNotification(context);
@@ -162,43 +170,49 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
   public void onBugreportShared(
       final Context context, Intent intent, final String bugreportFileHash) {
     Log.i(TAG, "Bugreport shared, hash: " + bugreportFileHash);
-    final Uri bugreportUri = intent.getData();
+    final Uri bugreportUri = intent != null ? intent.getData() : null;
     Log.i(TAG, "Bugreport URI: " + bugreportUri);
 
     final PendingResult result = goAsync();
     new AsyncTask<Void, Void, String>() {
       @Override
       protected String doInBackground(Void... params) {
-        File outputBugreportFile;
         String message;
-        InputStream in;
-        OutputStream out;
-        try {
-          ParcelFileDescriptor mInputPfd =
-              context.getContentResolver().openFileDescriptor(bugreportUri, "r");
-          in = new FileInputStream(mInputPfd.getFileDescriptor());
-          outputBugreportFile =
-              new File(context.getExternalFilesDir(null), bugreportUri.getLastPathSegment());
-          Log.i(TAG, "Writing bugreport to " + outputBugreportFile);
-          out = new FileOutputStream(outputBugreportFile);
-          byte[] buffer = new byte[1024];
-          int read;
-          long totalRead = 0;
-          while ((read = in.read(buffer)) != -1) {
-            totalRead += read;
-            out.write(buffer, 0, read);
+        if (bugreportUri == null) {
+          Log.e(TAG, "Null bugreport URI");
+          return context.getString(R.string.received_bugreport_failed_retrieval);
+        }
+        String safeName = sanitizeBugreportFilename(bugreportUri.getLastPathSegment());
+        try (ParcelFileDescriptor inputPfd =
+                context.getContentResolver().openFileDescriptor(bugreportUri, "r")) {
+          if (inputPfd == null) {
+            throw new IOException("Null ParcelFileDescriptor for " + bugreportUri);
           }
-          in.close();
-          out.close();
-          message =
-              context.getString(
-                  R.string.received_bugreport,
-                  outputBugreportFile.getPath(),
-                  bugreportFileHash,
-                  totalRead);
-          Log.i(TAG, message);
-        } catch (IOException e) {
-          Log.e(TAG, e.getMessage());
+          File outputDir = context.getExternalFilesDir(null);
+          if (outputDir == null) {
+            throw new IOException("External files directory unavailable");
+          }
+          File outputBugreportFile = new File(outputDir, safeName);
+          Log.i(TAG, "Writing bugreport to " + outputBugreportFile);
+          try (InputStream in = new FileInputStream(inputPfd.getFileDescriptor());
+              OutputStream out = new FileOutputStream(outputBugreportFile)) {
+            byte[] buffer = new byte[1024];
+            int read;
+            long totalRead = 0;
+            while ((read = in.read(buffer)) != -1) {
+              totalRead += read;
+              out.write(buffer, 0, read);
+            }
+            message =
+                context.getString(
+                    R.string.received_bugreport,
+                    outputBugreportFile.getPath(),
+                    bugreportFileHash,
+                    totalRead);
+            Log.i(TAG, message);
+          }
+        } catch (IOException | SecurityException e) {
+          Log.e(TAG, "Failed retrieving bugreport", e);
           message = context.getString(R.string.received_bugreport_failed_retrieval);
         }
         return message;
@@ -208,9 +222,22 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
       protected void onPostExecute(String message) {
         NotificationUtil.showNotification(
             context, R.string.bugreport_title, message, NotificationUtil.BUGREPORT_NOTIFICATION_ID);
-        result.finish();
+        if (result != null) {
+          result.finish();
+        }
       }
     }.execute();
+  }
+
+  private static String sanitizeBugreportFilename(String rawName) {
+    if (rawName == null) {
+      return "bugreport.zip";
+    }
+    String sanitized = rawName.replace("/", "_").replace("\\", "_").replace("..", "_").trim();
+    if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized)) {
+      return "bugreport.zip";
+    }
+    return sanitized;
   }
 
   @TargetApi(VERSION_CODES.N)
@@ -390,13 +417,18 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
             .getResources()
             .getQuantityString(R.plurals.password_failed_attempts_title, attempts, attempts);
 
-    ArrayList<Date> previousFailedAttempts = getFailedPasswordAttempts(context);
+    ArrayList<Date> previousFailedAttempts = new ArrayList<>();
+    try {
+      previousFailedAttempts = getFailedPasswordAttempts(context);
+    } catch (IllegalStateException e) {
+      Log.e(TAG, "Unable to read failed password attempts", e);
+    }
     Date date = new Date();
     previousFailedAttempts.add(date);
     Collections.sort(previousFailedAttempts, Collections.<Date>reverseOrder());
     try {
       saveFailedPasswordAttempts(context, previousFailedAttempts);
-    } catch (IOException e) {
+    } catch (IOException | IllegalStateException e) {
       Log.e(TAG, "Unable to save failed password attempts", e);
     }
 
@@ -444,7 +476,11 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
   @Override
   public void onPasswordSucceeded(Context context, Intent intent, UserHandle user) {
     if (Process.myUserHandle().equals(user)) {
-      logFile(context).delete();
+      try {
+        logFile(context).delete();
+      } catch (IllegalStateException e) {
+        Log.e(TAG, "Unable to delete failed password attempts log", e);
+      }
     }
   }
 
@@ -470,7 +506,9 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
   }
 
   private static File logFile(Context context) {
-    File parent = context.getDir(LOGS_DIR, Context.MODE_PRIVATE);
+    Context storageContext =
+        Util.SDK_INT >= VERSION_CODES.N ? context.createDeviceProtectedStorageContext() : context;
+    File parent = storageContext.getDir(LOGS_DIR, Context.MODE_PRIVATE);
     return new File(parent, FAILED_PASSWORD_LOG_FILE);
   }
 

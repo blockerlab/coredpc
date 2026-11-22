@@ -43,10 +43,12 @@ import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 import com.afwsamples.testdpc.DeviceAdminReceiver;
 import com.afwsamples.testdpc.PolicyManagementActivity;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.Util;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -155,6 +157,13 @@ public class KioskModeActivity extends Activity {
   }
 
   public void onBackdoorClicked() {
+    if (SelfControlManager.isSelfControlGuardActive(this)
+        || SelfControlManager.isKioskSessionActive(this)) {
+      Toast.makeText(
+              this, R.string.self_control_raw_bypass_blocked_toast, Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
     stopLockTask();
     setDefaultKioskPolicies(false);
     mDevicePolicyManager.clearPackagePersistentPreferredActivities(
