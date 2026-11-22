@@ -257,6 +257,10 @@ public class SelfControlManager {
   private static final String KEY_AUTO_APPLY_PENDING_CHANGES = "auto_apply_pending_changes";
   private static final String KEY_KEYWORD_EXEMPT_PACKAGES = "keyword_exempt_packages";
   private static final String KEY_BANKING_A11Y_PAUSE_PACKAGES = "banking_a11y_pause_packages";
+  private static final String KEY_BANKING_A11Y_PAUSE_ALL_SERVICES =
+      "banking_a11y_pause_all_services";
+  private static final String KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES =
+      "banking_a11y_pause_saved_services";
   private static final String KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG = "banking_a11y_pause_active_pkg";
   private static final String KEY_BANKING_A11Y_PAUSE_STARTED_MS = "banking_a11y_pause_started_ms";
   private static final String KEY_BANKING_A11Y_PAUSE_UNTIL_MS = "banking_a11y_pause_until_ms";
@@ -266,8 +270,11 @@ public class SelfControlManager {
   private static final String KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS =
       "banking_a11y_pause_last_event_ms";
   public static final long BANKING_A11Y_PAUSE_MAX_DURATION_MS = TimeUnit.MINUTES.toMillis(10);
-  public static final long BANKING_A11Y_PAUSE_PREEMPTIVE_GRACE_MS = 3_500L;
-  public static final long BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS = 2_200L;
+  public static final long BANKING_A11Y_PAUSE_PREEMPTIVE_GRACE_MS = 5_000L;
+  public static final long BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS = 5_000L;
+  public static final String ACTION_BANKING_SAFE_LAUNCH =
+      "com.afwsamples.testdpc.ACTION_BANKING_SAFE_LAUNCH";
+  public static final String EXTRA_BANKING_SAFE_LAUNCH_PKG = "banking_safe_launch_pkg";
   private static final String KEY_SAFE_APPS_DOMAIN_ONLY = "safe_apps_domain_only";
   private static final String KEY_SCRUB_EDITABLE_TEXT = "scrub_editable_text";
   private static final String KEY_LOCKOUT_OVERLAY_ENABLED = "lockout_overlay_enabled";
@@ -4026,6 +4033,10 @@ public class SelfControlManager {
       return;
     }
     if (!getPrefs(context).getString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, "").isEmpty()) {
+      long startedMs = getPrefs(context).getLong(KEY_BANKING_A11Y_PAUSE_STARTED_MS, 0L);
+      if (isBankingA11yPauseActive(context) && (System.currentTimeMillis() - startedMs) < 500L) {
+        return;
+      }
       checkBankingA11yPauseWatchdog(context);
       if (isBankingA11yPauseActive(context)) {
         return;
@@ -4183,6 +4194,56 @@ public class SelfControlManager {
     return sb.toString();
   }
 
+  static String mergeAccessibilityServicesLists(String primaryServices, String extraServices) {
+    Set<String> ordered = new LinkedHashSet<>();
+    for (String list : new String[] {primaryServices, extraServices}) {
+      if (list == null || list.trim().isEmpty()) {
+        continue;
+      }
+      for (String part : list.split(":")) {
+        String trimmed = part != null ? part.trim() : "";
+        if (!trimmed.isEmpty()) {
+          ordered.add(trimmed);
+        }
+      }
+    }
+    StringBuilder sb = new StringBuilder();
+    for (String entry : ordered) {
+      if (sb.length() > 0) {
+        sb.append(":");
+      }
+      sb.append(entry);
+    }
+    return sb.toString();
+  }
+
+  static boolean matchesAppLabelCandidate(String appLabel, String candidate) {
+    if (appLabel == null || candidate == null) {
+      return false;
+    }
+    String label = appLabel.trim().toLowerCase(Locale.ROOT);
+    String cand = candidate.trim().toLowerCase(Locale.ROOT);
+    if (label.isEmpty() || cand.isEmpty()) {
+      return false;
+    }
+    if (cand.equals(label)) {
+      return true;
+    }
+    if (cand.startsWith(label) && cand.length() > label.length()) {
+      char next = cand.charAt(label.length());
+      return Character.isWhitespace(next)
+          || next == ','
+          || next == ':'
+          || next == '('
+          || next == '-'
+          || next == '\u2022'
+          || next == '\u2013'
+          || next == '|'
+          || next == '/';
+    }
+    return false;
+  }
+
   static boolean isBankingA11yPauseForbiddenPackage(
       String pkg, String selfPkg, Set<String> browserPkgs, Set<String> launcherPkgs) {
     if (pkg == null || pkg.trim().isEmpty()) {
@@ -4229,7 +4290,8 @@ public class SelfControlManager {
       PackageManager pm = context.getPackageManager();
       Intent homeProbe = new Intent(Intent.ACTION_MAIN);
       homeProbe.addCategory(Intent.CATEGORY_HOME);
-      List<ResolveInfo> resolved = pm.queryIntentActivities(homeProbe, 0);
+      int flags = Util.SDK_INT >= VERSION_CODES.M ? PackageManager.MATCH_ALL : 0;
+      List<ResolveInfo> resolved = pm.queryIntentActivities(homeProbe, flags);
       if (resolved != null) {
         for (ResolveInfo res : resolved) {
           if (res != null
@@ -4238,6 +4300,12 @@ public class SelfControlManager {
             launchers.add(res.activityInfo.packageName);
           }
         }
+      }
+      ResolveInfo defHome = pm.resolveActivity(homeProbe, PackageManager.MATCH_DEFAULT_ONLY);
+      if (defHome != null
+          && defHome.activityInfo != null
+          && !TextUtils.isEmpty(defHome.activityInfo.packageName)) {
+        launchers.add(defHome.activityInfo.packageName);
       }
     } catch (Exception ignored) {
     }
@@ -4297,15 +4365,71 @@ public class SelfControlManager {
     }
   }
 
+  public static boolean isBankingA11yPauseAllServicesEnabled(Context context) {
+    if (context == null) {
+      return false;
+    }
+    return getPrefs(context).getBoolean(KEY_BANKING_A11Y_PAUSE_ALL_SERVICES, false);
+  }
+
+  public static void setBankingA11yPauseAllServicesEnabledDirect(Context context, boolean enabled) {
+    if (context == null) {
+      return;
+    }
+    getPrefs(context).edit().putBoolean(KEY_BANKING_A11Y_PAUSE_ALL_SERVICES, enabled).apply();
+  }
+
+  public static List<String> getOtherEnabledAccessibilityServices(Context context) {
+    List<String> others = new ArrayList<>();
+    if (context == null) {
+      return others;
+    }
+    try {
+      ComponentName selfCn = new ComponentName(context, SelfControlAccessibilityService.class);
+      String existing =
+          Settings.Secure.getString(
+              context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+      String withoutSelf =
+          removeComponentFromAccessibilityServicesList(
+              existing, selfCn.flattenToString(), selfCn.flattenToShortString());
+      if (!TextUtils.isEmpty(withoutSelf)) {
+        for (String part : withoutSelf.split(":")) {
+          String trimmed = part != null ? part.trim() : "";
+          if (!trimmed.isEmpty()) {
+            others.add(trimmed);
+          }
+        }
+      }
+    } catch (Exception ignored) {
+    }
+    return others;
+  }
+
   static final class BankingWatchdogEvent {
     final int eventType;
     final String packageName;
+    final String className;
+    final int instanceId;
     final long timestampMs;
 
     BankingWatchdogEvent(int eventType, String packageName, long timestampMs) {
+      this(eventType, packageName, "", 0, timestampMs);
+    }
+
+    BankingWatchdogEvent(
+        int eventType, String packageName, String className, int instanceId, long timestampMs) {
       this.eventType = eventType;
       this.packageName = packageName;
+      this.className = className != null ? className : "";
+      this.instanceId = instanceId;
       this.timestampMs = timestampMs;
+    }
+
+    String activityKey() {
+      if (instanceId != 0) {
+        return className + "#" + instanceId;
+      }
+      return className;
     }
   }
 
@@ -4353,6 +4477,7 @@ public class SelfControlManager {
     boolean sawForeground = prevSawForeground;
     long lastEventMs = prevLastEventMs;
     long bankingStoppedAtMs = 0L;
+    Map<String, Integer> activeBankingActivities = new HashMap<>();
 
     if (events != null) {
       for (BankingWatchdogEvent ev : events) {
@@ -4368,24 +4493,39 @@ public class SelfControlManager {
         }
         if (ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED) {
           if (bankingPkg != null && bankingPkg.equals(pkg)) {
-            sawForeground = true;
-            bankingStoppedAtMs = 0L;
+            if (ev.timestampMs >= startedMs - 150L || prevSawForeground) {
+              sawForeground = true;
+              bankingStoppedAtMs = 0L;
+              String actKey = ev.activityKey();
+              Integer count = activeBankingActivities.get(actKey);
+              activeBankingActivities.put(actKey, count != null ? (count + 1) : 1);
+            }
+          } else if (!sawForeground
+              && ev.timestampMs <= graceUntilMs
+              && ((selfPkg != null && selfPkg.equals(pkg))
+                  || (launcherPkgs != null && launcherPkgs.contains(pkg)))) {
+            // Ignore launcher settle & CoreDPC trampoline handoff during launch grace.
           } else if (selfPkg != null && selfPkg.equals(pkg) && ev.timestampMs <= graceUntilMs) {
             // Ignore brief CoreDPC handoff during direct safe launch.
-          } else if (!sawForeground
-              && launcherPkgs != null
-              && launcherPkgs.contains(pkg)
-              && ev.timestampMs <= startedMs + 450L) {
-            // Ignore launcher settle event immediately following preemptive tap.
           } else if (ev.timestampMs >= startedMs) {
             return new BankingWatchdogResult(
                 true, "Switched away to " + pkg, sawForeground, lastEventMs);
           }
         } else if (ev.eventType == USAGE_EVENT_ACTIVITY_STOPPED
             && bankingPkg != null
-            && bankingPkg.equals(pkg)
-            && ev.timestampMs >= startedMs) {
-          bankingStoppedAtMs = ev.timestampMs;
+            && bankingPkg.equals(pkg)) {
+          String actKey = ev.activityKey();
+          Integer count = activeBankingActivities.get(actKey);
+          if (count != null) {
+            if (count <= 1) {
+              activeBankingActivities.remove(actKey);
+            } else {
+              activeBankingActivities.put(actKey, count - 1);
+            }
+          }
+          if (ev.timestampMs >= startedMs && activeBankingActivities.isEmpty()) {
+            bankingStoppedAtMs = ev.timestampMs;
+          }
         }
       }
     }
@@ -4453,25 +4593,35 @@ public class SelfControlManager {
                 : BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS);
     boolean initialSawFg = !preemptive && "Window launch".equals(reason);
 
-    SharedPreferences prefs = getPrefs(appCtx);
-    prefs
-        .edit()
-        .putString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, bankingPkg)
-        .putLong(KEY_BANKING_A11Y_PAUSE_STARTED_MS, now)
-        .putLong(KEY_BANKING_A11Y_PAUSE_UNTIL_MS, untilMs)
-        .putLong(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS, graceMs)
-        .putBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, initialSawFg)
-        .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L)
-        .commit();
-
+    boolean pauseAll = isBankingA11yPauseAllServicesEnabled(appCtx);
     ComponentName cn = new ComponentName(appCtx, SelfControlAccessibilityService.class);
     String existing =
         Settings.Secure.getString(
             appCtx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
     String remaining =
-        removeComponentFromAccessibilityServicesList(
-            existing, cn.flattenToString(), cn.flattenToShortString());
+        pauseAll
+            ? ""
+            : removeComponentFromAccessibilityServicesList(
+                existing, cn.flattenToString(), cn.flattenToShortString());
 
+    SharedPreferences prefs = getPrefs(appCtx);
+    SharedPreferences.Editor editor =
+        prefs
+            .edit()
+            .putString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, bankingPkg)
+            .putLong(KEY_BANKING_A11Y_PAUSE_STARTED_MS, now)
+            .putLong(KEY_BANKING_A11Y_PAUSE_UNTIL_MS, untilMs)
+            .putLong(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS, graceMs)
+            .putBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, initialSawFg)
+            .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L);
+    if (pauseAll && !TextUtils.isEmpty(existing)) {
+      editor.putString(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES, existing);
+    } else {
+      editor.remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES);
+    }
+    editor.commit();
+
+    SelfControlAccessibilityService.disableSelfForBankingPause();
     boolean wrote = writeEnabledAccessibilityServicesSetting(appCtx, remaining);
     if (!wrote) {
       prefs
@@ -4482,6 +4632,7 @@ public class SelfControlManager {
           .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
           .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
           .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+          .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
           .commit();
       return false;
     }
@@ -4492,6 +4643,8 @@ public class SelfControlManager {
             + bankingPkg
             + " ("
             + reason
+            + ", pauseAll="
+            + pauseAll
             + ", remainingServices='"
             + remaining
             + "')");
@@ -4499,6 +4652,104 @@ public class SelfControlManager {
     if (Util.SDK_INT >= VERSION_CODES.O) {
       DeviceAdminService.notifyBankingPauseStarted(appCtx);
     }
+    return true;
+  }
+
+  public static boolean launchBankingAppSafelyAsync(
+      final Activity activity, final String pkg, final boolean finishActivityAfterLaunch) {
+    if (activity == null || activity.isFinishing() || TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    if (!isBankingA11yPausePackage(activity, pkg)) {
+      Toast.makeText(
+              activity,
+              getAppLabel(activity, pkg) + " is not in Banking / Sensitive Apps.",
+              Toast.LENGTH_SHORT)
+          .show();
+      return false;
+    }
+    if (!canUseBankingA11yPause(activity)) {
+      Toast.makeText(
+              activity,
+              "Grant WRITE_SECURE_SETTINGS and Usage Access first to auto-pause Accessibility.",
+              Toast.LENGTH_LONG)
+          .show();
+      return false;
+    }
+    final Intent launchIntent = activity.getPackageManager().getLaunchIntentForPackage(pkg);
+    if (launchIntent == null) {
+      Toast.makeText(activity, "Unable to launch " + pkg, Toast.LENGTH_SHORT).show();
+      return false;
+    }
+    if (!startBankingA11yPause(activity, pkg, false, "Direct safe launch")) {
+      Toast.makeText(
+              activity,
+              "Could not pause Accessibility for " + getAppLabel(activity, pkg),
+              Toast.LENGTH_SHORT)
+          .show();
+      return false;
+    }
+    launchIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+
+    final Handler handler = new Handler(Looper.getMainLooper());
+    final long startWaitElapsed = SystemClock.elapsedRealtime();
+    final AtomicBoolean launched = new AtomicBoolean(false);
+    final Runnable doLaunch =
+        () -> {
+          if (!launched.compareAndSet(false, true)) {
+            return;
+          }
+          if (activity.isFinishing()
+              || (Util.SDK_INT >= VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed())) {
+            return;
+          }
+          try {
+            activity.startActivity(launchIntent);
+            if (finishActivityAfterLaunch) {
+              if (Util.SDK_INT >= VERSION_CODES.LOLLIPOP) {
+                activity.finishAndRemoveTask();
+              } else {
+                activity.finish();
+              }
+              activity.overridePendingTransition(0, 0);
+            }
+          } catch (Exception e) {
+            endBankingA11yPause(activity, "Launch failed");
+            Toast.makeText(
+                    activity, "Failed to open app: " + e.getMessage(), Toast.LENGTH_SHORT)
+                .show();
+            if (finishActivityAfterLaunch) {
+              if (Util.SDK_INT >= VERSION_CODES.LOLLIPOP) {
+                activity.finishAndRemoveTask();
+              } else {
+                activity.finish();
+              }
+              activity.overridePendingTransition(0, 0);
+            }
+          }
+        };
+    final Runnable pollUnbind =
+        new Runnable() {
+          @Override
+          public void run() {
+            if (launched.get()
+                || activity.isFinishing()
+                || (Util.SDK_INT >= VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed())) {
+              return;
+            }
+            boolean serviceDisconnected = !SelfControlAccessibilityService.isServiceConnected();
+            long elapsed = SystemClock.elapsedRealtime() - startWaitElapsed;
+            if (serviceDisconnected) {
+              handler.postDelayed(doLaunch, 40L);
+            } else if (elapsed >= 500L) {
+              doLaunch.run();
+            } else {
+              handler.postDelayed(this, 20L);
+            }
+          }
+        };
+    handler.postDelayed(pollUnbind, 20L);
     return true;
   }
 
@@ -4513,6 +4764,7 @@ public class SelfControlManager {
     if (TextUtils.isEmpty(activePkg)) {
       return;
     }
+    String savedServices = prefs.getString(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES, "");
     prefs
         .edit()
         .remove(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG)
@@ -4521,9 +4773,20 @@ public class SelfControlManager {
         .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
         .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
         .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
         .commit();
 
     Log.i(TAG, "Ended Banking Accessibility Pause for " + activePkg + " (" + reason + ")");
+    if (!TextUtils.isEmpty(savedServices)) {
+      String current =
+          Settings.Secure.getString(
+              appCtx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+      ComponentName cn = new ComponentName(appCtx, SelfControlAccessibilityService.class);
+      String restored =
+          mergeAccessibilityServicesLists(
+              mergeAccessibilityServicesLists(current, savedServices), cn.flattenToString());
+      writeEnabledAccessibilityServicesSetting(appCtx, restored);
+    }
     tryAutoReEnableAccessibilityService(appCtx);
     scheduleNextExactReconcileAlarm(appCtx);
     if (Util.SDK_INT >= VERSION_CODES.O) {
@@ -4571,7 +4834,11 @@ public class SelfControlManager {
             ue.getNextEvent(ev);
             events.add(
                 new BankingWatchdogEvent(
-                    ev.getEventType(), ev.getPackageName(), ev.getTimeStamp()));
+                    ev.getEventType(),
+                    ev.getPackageName(),
+                    ev.getClassName(),
+                    0,
+                    ev.getTimeStamp()));
           }
         }
       }
@@ -12140,6 +12407,8 @@ public class SelfControlManager {
       root.put(KEY_KEYWORD_EXEMPT_PACKAGES, new JSONArray(getKeywordExemptPackages(context)));
       root.put(
           KEY_BANKING_A11Y_PAUSE_PACKAGES, new JSONArray(getBankingA11yPausePackages(context)));
+      root.put(
+          KEY_BANKING_A11Y_PAUSE_ALL_SERVICES, isBankingA11yPauseAllServicesEnabled(context));
       root.put(KEY_SAFE_APPS_DOMAIN_ONLY, isSafeAppsDomainOnlyEnabled(context));
       root.put(KEY_SCRUB_EDITABLE_TEXT, isScrubEditableTextEnabled(context));
       root.put(KEY_LOCKOUT_OVERLAY_ENABLED, isLockoutOverlayEnabled(context));
@@ -12499,6 +12768,11 @@ public class SelfControlManager {
           }
         }
         editor.putStringSet(KEY_BANKING_A11Y_PAUSE_PACKAGES, eligibleBanking);
+      }
+      if (root.has(KEY_BANKING_A11Y_PAUSE_ALL_SERVICES)) {
+        editor.putBoolean(
+            KEY_BANKING_A11Y_PAUSE_ALL_SERVICES,
+            root.optBoolean(KEY_BANKING_A11Y_PAUSE_ALL_SERVICES, false));
       }
       if (root.has(KEY_SAFE_APPS_DOMAIN_ONLY)) {
         editor.putBoolean(

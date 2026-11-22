@@ -1617,6 +1617,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
   }
 
+  /**
+   * Immediately requests AccessibilityManagerService to unbind this service before launching or
+   * settling a banking session, avoiding SettingsObserver latency.
+   */
+  public static boolean disableSelfForBankingPause() {
+    SelfControlAccessibilityService svc = sInstance;
+    if (svc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      try {
+        svc.disableSelf();
+        return true;
+      } catch (Throwable t) {
+        Log.w(TAG, "disableSelfForBankingPause failed", t);
+      }
+    }
+    return false;
+  }
+
   @Override
   public boolean onUnbind(Intent intent) {
     sIsServiceConnected = false;
@@ -1710,6 +1727,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
           continue;
         }
+        Rect bounds = new Rect();
+        w.getBoundsInScreen(bounds);
+        if (bounds.width() < 200 || bounds.height() < 200) {
+          continue;
+        }
         AccessibilityNodeInfo root = null;
         try {
           root = w.getRoot();
@@ -1719,6 +1741,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 && !winPkg.equals(allowedPkg)
                 && !winPkg.equals(selfPkg)
                 && !"com.android.systemui".equals(winPkg)
+                && !"com.samsung.android.app.cocktailbarservice".equals(winPkg)
+                && !"com.samsung.android.app.smartcapture".equals(winPkg)
+                && !"com.samsung.android.app.clipboardedge".equals(winPkg)
+                && !winPkg.contains("inputmethod")
+                && !winPkg.contains("keyboard")
                 && !launchers.contains(winPkg)) {
               return true;
             }
@@ -1736,6 +1763,47 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     } catch (Throwable ignored) {
     }
     return false;
+  }
+
+  private void collectNodeTextCandidates(
+      AccessibilityNodeInfo node, List<String> candidates, int depth, int[] visitedCount) {
+    if (node == null || depth > 3 || visitedCount[0] >= 20) {
+      return;
+    }
+    visitedCount[0]++;
+    if (node.getText() != null) {
+      String t = node.getText().toString().trim();
+      if (!t.isEmpty()) {
+        candidates.add(t);
+      }
+    }
+    if (node.getContentDescription() != null) {
+      String cd = node.getContentDescription().toString().trim();
+      if (!cd.isEmpty()) {
+        candidates.add(cd);
+      }
+    }
+    if (depth == 3) {
+      return;
+    }
+    int childCount = node.getChildCount();
+    for (int i = 0; i < childCount && visitedCount[0] < 20; i++) {
+      AccessibilityNodeInfo child = null;
+      try {
+        child = node.getChild(i);
+        if (child != null) {
+          collectNodeTextCandidates(child, candidates, depth + 1, visitedCount);
+        }
+      } catch (Throwable ignored) {
+      } finally {
+        if (child != null) {
+          try {
+            child.recycle();
+          } catch (Exception ignored) {
+          }
+        }
+      }
+    }
   }
 
   private String matchBankingAppFromLauncherClick(AccessibilityEvent event) {
@@ -1767,18 +1835,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     try {
       source = event.getSource();
       if (source != null) {
-        if (source.getText() != null) {
-          String st = source.getText().toString().trim();
-          if (!st.isEmpty()) {
-            candidates.add(st);
-          }
-        }
-        if (source.getContentDescription() != null) {
-          String scd = source.getContentDescription().toString().trim();
-          if (!scd.isEmpty()) {
-            candidates.add(scd);
-          }
-        }
+        collectNodeTextCandidates(source, candidates, 0, new int[] {0});
       }
     } catch (Throwable ignored) {
     } finally {
@@ -1802,7 +1859,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
       String trimmedLabel = label.trim();
       for (String cand : candidates) {
-        if (trimmedLabel.equalsIgnoreCase(cand)) {
+        if (SelfControlManager.matchesAppLabelCandidate(trimmedLabel, cand)) {
           return pkg;
         }
       }
@@ -1910,8 +1967,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return;
     }
 
-    // Pre-emptive Banking Auto-Pause on Launcher icon tap before app startup RASP check
-    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && isHomeLauncherPackage(eventPkg)) {
+    // Pre-emptive Banking Auto-Pause on Launcher / Recents / Edge Panel icon tap before app startup RASP check
+    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        && (isHomeLauncherPackage(eventPkg)
+            || "com.sec.android.app.launcher".equals(eventPkg)
+            || "com.samsung.android.app.cocktailbarservice".equals(eventPkg))) {
       try {
         String bankingPkg = matchBankingAppFromLauncherClick(event);
         if (bankingPkg != null && !hasOtherInteractiveAppWindow(bankingPkg)) {

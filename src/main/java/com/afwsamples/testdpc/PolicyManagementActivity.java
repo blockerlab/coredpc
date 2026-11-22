@@ -81,6 +81,8 @@ public class PolicyManagementActivity extends DumpableActivity
 
   private boolean mLockTaskMode;
   private boolean mAskedNotificationPermissionThisSession;
+  private boolean mIsBankingSafeLaunchTrampoline;
+  private boolean mSkipNextResumeSetup;
   private View mTabStrip;
   private TextView mTabHome;
   private TextView mTabPolicies;
@@ -90,6 +92,10 @@ public class PolicyManagementActivity extends DumpableActivity
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    if (handleBankingSafeLaunchIntentIfPresent(getIntent(), true)) {
+      mIsBankingSafeLaunchTrampoline = true;
+      return;
+    }
     setContentView(R.layout.activity_main);
 
     mTabStrip = findViewById(R.id.main_tab_strip);
@@ -274,15 +280,40 @@ public class PolicyManagementActivity extends DumpableActivity
     return false;
   }
 
+  private boolean handleBankingSafeLaunchIntentIfPresent(Intent intent, boolean finishAfterLaunch) {
+    if (intent == null
+        || !SelfControlManager.ACTION_BANKING_SAFE_LAUNCH.equals(intent.getAction())) {
+      return false;
+    }
+    String pkg = intent.getStringExtra(SelfControlManager.EXTRA_BANKING_SAFE_LAUNCH_PKG);
+    intent.setAction(null);
+    intent.removeExtra(SelfControlManager.EXTRA_BANKING_SAFE_LAUNCH_PKG);
+    boolean started = SelfControlManager.launchBankingAppSafelyAsync(this, pkg, finishAfterLaunch);
+    if (!started && finishAfterLaunch) {
+      finish();
+    }
+    return true;
+  }
+
   @Override
   protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
+    if (handleBankingSafeLaunchIntentIfPresent(intent, mIsBankingSafeLaunchTrampoline)) {
+      mSkipNextResumeSetup = true;
+    }
   }
 
   @Override
   protected void onResume() {
     super.onResume();
+    if (mIsBankingSafeLaunchTrampoline) {
+      return;
+    }
+    if (mSkipNextResumeSetup) {
+      mSkipNextResumeSetup = false;
+      return;
+    }
 
     Intent intent = getIntent();
     if (intent != null) {

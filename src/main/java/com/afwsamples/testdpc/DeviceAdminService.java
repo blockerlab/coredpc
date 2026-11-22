@@ -91,7 +91,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
 
   private void startBankingWatchdog() {
     mHeartbeatHandler.removeCallbacks(mBankingWatchdogRunnable);
-    mHeartbeatHandler.postDelayed(mBankingWatchdogRunnable, 300L);
+    mHeartbeatHandler.postDelayed(mBankingWatchdogRunnable, 500L);
   }
 
   private void stopBankingWatchdog() {

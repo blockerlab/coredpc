@@ -30,7 +30,15 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
 import android.os.Handler;
@@ -71,6 +79,7 @@ import androidx.preference.PreferenceScreen;
 import androidx.preference.PreferenceViewHolder;
 import androidx.preference.SwitchPreference;
 import com.afwsamples.testdpc.DeviceAdminReceiver;
+import com.afwsamples.testdpc.PolicyManagementActivity;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.AppInfoArrayAdapter;
 import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
@@ -7767,6 +7776,25 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     return sb.toString();
   }
 
+  private String formatOtherA11yServiceNames(Activity activity, List<String> components) {
+    if (components == null || components.isEmpty()) {
+      return "";
+    }
+    List<String> names = new ArrayList<>();
+    for (String comp : components) {
+      if (TextUtils.isEmpty(comp)) {
+        continue;
+      }
+      int slashIdx = comp.indexOf('/');
+      String pkg = slashIdx > 0 ? comp.substring(0, slashIdx).trim() : comp.trim();
+      String label = SelfControlManager.getAppLabel(activity, pkg);
+      if (!names.contains(label)) {
+        names.add(label);
+      }
+    }
+    return TextUtils.join(", ", names);
+  }
+
   private void showBankingA11yPauseHubDialog() {
     Activity activity = getActivity();
     if (!isHostAlive(activity)) {
@@ -7776,16 +7804,19 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean hasWriteSecure = SelfControlManager.hasWriteSecureSettingsPermission(activity);
     boolean hasUsageStats = SelfControlManager.hasUsageStatsPermission(activity);
     boolean activePause = SelfControlManager.isBankingA11yPauseActive(activity);
+    boolean pauseAll = SelfControlManager.isBankingA11yPauseAllServicesEnabled(activity);
+    List<String> otherServices = SelfControlManager.getOtherEnabledAccessibilityServices(activity);
+    String otherNames = formatOtherA11yServiceNames(activity, otherServices);
 
     SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
             "Seamless Banking / Sensitive Apps Mode",
-            "Banking & IPN apps (like InstaPay) check whether Accessibility is enabled system-wide.\n\n"
-                + "• Opening an approved app automatically pauses ONLY CoreDPC's Accessibility Service and restores it automatically on exit, screen off, or after 10 min max.\n"
-                + "• Other third-party accessibility services are untouched.\n"
-                + "• Adding apps obeys your cooldown delay; browsers, Settings & launchers cannot be added."));
+            "Banking & IPN apps (like InstaPay) check Accessibility on startup and block or crash if an active service is detected.\n\n"
+                + "• Approved apps pause CoreDPC's Accessibility Service and restore it automatically on exit, screen off, or after 10 min max.\n"
+                + "• For strict apps that crash before a home-screen tap finishes unbinding, pin a 📌 Safe Shortcut to your Home screen — it unbinds Accessibility BEFORE launching the app.\n"
+                + "• You can also toggle pausing other enabled services (such as Alarmy) below if needed."));
 
     if (!hasWriteSecure || !hasUsageStats) {
       StringBuilder missing = new StringBuilder();
@@ -7820,6 +7851,27 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               }));
     }
 
+    String pauseAllSub =
+        pauseAll
+            ? ("ON — pauses CoreDPC and all other accessibility services while in a banking app, then restores them on exit."
+                + (otherNames.isEmpty() ? "" : "\nCurrently enabled: " + otherNames))
+            : ("OFF (Default) — pauses ONLY CoreDPC's Accessibility Service; turn ON if an app still rejects other enabled services."
+                + (otherNames.isEmpty()
+                    ? ""
+                    : "\nDetected other enabled: " + otherNames));
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "🔇 Also Pause Other Accessibility Services",
+            pauseAllSub,
+            pauseAll,
+            (sw, isChecked) -> {
+              SelfControlManager.setBankingA11yPauseAllServicesEnabledDirect(activity, isChecked);
+              sw.setChecked(isChecked);
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showBankingA11yPauseHubDialog();
+            }));
+
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
@@ -7830,6 +7882,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               showBankingA11yPauseAppsPicker();
             }));
+
+    boolean canPinShortcuts = false;
+    if (Build.VERSION.SDK_INT >= VERSION_CODES.O) {
+      ShortcutManager sm = activity.getSystemService(ShortcutManager.class);
+      canPinShortcuts = sm != null && sm.isRequestPinShortcutSupported();
+    }
 
     List<String> sortedApproved = new ArrayList<>(approved);
     Collections.sort(
@@ -7843,12 +7901,23 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           SelfControlDialogUi.createActionCard(
               activity,
               "🚀 Launch " + label + " (Pause Accessibility First)",
-              "Pauses CoreDPC Accessibility before opening " + pkg + " (auto-resumes on exit).",
+              "Pauses Accessibility & confirms unbind before opening " + pkg + " (auto-resumes on exit).",
               false,
               () -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 launchBankingAppWithPrePause(activity, pkg);
               }));
+      if (canPinShortcuts) {
+        sc.body.addView(
+            SelfControlDialogUi.createActionCard(
+                activity,
+                "📌 Pin " + label + " (Safe) to Home Screen",
+                "Adds a 1-tap Home shortcut that unbinds Accessibility first so "
+                    + label
+                    + " never crashes on launch.",
+                false,
+                () -> pinBankingSafeLaunchShortcut(activity, pkg)));
+      }
     }
 
     AlertDialog dlg =
@@ -7955,45 +8024,108 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (!isHostAlive(activity) || TextUtils.isEmpty(pkg)) {
       return;
     }
-    if (!SelfControlManager.canUseBankingA11yPause(activity)) {
+    SelfControlManager.launchBankingAppSafelyAsync(activity, pkg, false);
+  }
+
+  private static Bitmap drawableToBitmap(Drawable drawable, int maxSizePx) {
+    if (drawable == null) {
+      return null;
+    }
+    if (drawable instanceof BitmapDrawable) {
+      Bitmap bmp = ((BitmapDrawable) drawable).getBitmap();
+      if (bmp != null) {
+        return bmp;
+      }
+    }
+    int width = drawable.getIntrinsicWidth();
+    int height = drawable.getIntrinsicHeight();
+    if (width <= 0 || height <= 0) {
+      width = maxSizePx;
+      height = maxSizePx;
+    } else if (width > maxSizePx || height > maxSizePx) {
+      float scale = Math.min((float) maxSizePx / width, (float) maxSizePx / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+    Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(bitmap);
+    drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+    drawable.draw(canvas);
+    return bitmap;
+  }
+
+  private void pinBankingSafeLaunchShortcut(Activity activity, String pkg) {
+    if (!isHostAlive(activity) || TextUtils.isEmpty(pkg)) {
+      return;
+    }
+    if (Build.VERSION.SDK_INT < VERSION_CODES.O) {
+      Toast.makeText(activity, "Pinned shortcuts require Android 8.0+", Toast.LENGTH_SHORT).show();
+      return;
+    }
+    ShortcutManager sm = activity.getSystemService(ShortcutManager.class);
+    if (sm == null || !sm.isRequestPinShortcutSupported()) {
       Toast.makeText(
               activity,
-              "Grant WRITE_SECURE_SETTINGS and Usage Access first to auto-pause Accessibility.",
+              "Your launcher does not support pinned shortcuts — use 🚀 Launch here instead.",
               Toast.LENGTH_LONG)
           .show();
       return;
     }
-    Intent launchIntent = activity.getPackageManager().getLaunchIntentForPackage(pkg);
-    if (launchIntent == null) {
-      Toast.makeText(activity, "Unable to launch " + pkg, Toast.LENGTH_SHORT).show();
-      return;
+    String label = SelfControlManager.getAppLabel(activity, pkg);
+    Intent shortcutIntent = new Intent(activity, PolicyManagementActivity.class);
+    shortcutIntent.setAction(SelfControlManager.ACTION_BANKING_SAFE_LAUNCH);
+    shortcutIntent.putExtra(SelfControlManager.EXTRA_BANKING_SAFE_LAUNCH_PKG, pkg);
+    shortcutIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+            | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+
+    Icon icon = null;
+    try {
+      Drawable appIcon = activity.getPackageManager().getApplicationIcon(pkg);
+      Bitmap bmp = drawableToBitmap(appIcon, 192);
+      if (bmp != null) {
+        icon = Icon.createWithBitmap(bmp);
+      }
+    } catch (Exception ignored) {
     }
-    boolean paused =
-        SelfControlManager.startBankingA11yPause(activity, pkg, false, "Direct safe launch");
-    if (!paused) {
+    if (icon == null) {
+      try {
+        Drawable selfIcon =
+            activity.getPackageManager().getApplicationIcon(activity.getPackageName());
+        Bitmap bmp = drawableToBitmap(selfIcon, 192);
+        if (bmp != null) {
+          icon = Icon.createWithBitmap(bmp);
+        }
+      } catch (Exception ignored) {
+      }
+    }
+
+    ShortcutInfo.Builder builder =
+        new ShortcutInfo.Builder(activity, "banking_safe_" + pkg)
+            .setShortLabel(label + " (Safe)")
+            .setLongLabel("Safe Launch " + label)
+            .setIntent(shortcutIntent);
+    if (icon != null) {
+      builder.setIcon(icon);
+    }
+
+    boolean requested = sm.requestPinShortcut(builder.build(), null);
+    if (requested) {
       Toast.makeText(
               activity,
-              "Could not pause Accessibility for "
-                  + SelfControlManager.getAppLabel(activity, pkg),
+              "Confirm on Home screen to pin '" + label + " (Safe)'.",
+              Toast.LENGTH_LONG)
+          .show();
+    } else {
+      Toast.makeText(
+              activity,
+              "Could not request pinned shortcut from current launcher.",
               Toast.LENGTH_SHORT)
           .show();
-      return;
     }
-    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    mUiHandler.postDelayed(
-        () -> {
-          if (!isHostAlive(activity)) {
-            return;
-          }
-          try {
-            activity.startActivity(launchIntent);
-          } catch (Exception e) {
-            SelfControlManager.endBankingA11yPause(activity, "Launch failed");
-            Toast.makeText(activity, "Failed to open app: " + e.getMessage(), Toast.LENGTH_SHORT)
-                .show();
-          }
-        },
-        250L);
   }
 
   private void showAppShieldModeDialog(Activity activity) {

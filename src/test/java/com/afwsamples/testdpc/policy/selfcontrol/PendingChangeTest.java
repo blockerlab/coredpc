@@ -2938,6 +2938,144 @@ public class PendingChangeTest {
   }
 
   @Test
+  public void bankingA11yPause_multiActivityTransitionAndLauncherGraceAndHelpers() {
+    String bankingPkg = "com.egyptianbanks.instapay";
+    String selfPkg = "com.afwsamples.testdpc";
+    Set<String> launchers =
+        new HashSet<>(Arrays.asList("com.sec.android.app.launcher", "bitpit.launcher"));
+    long start = 10_000L;
+    long grace = start + 5_000L;
+    long until = start + 600_000L;
+
+    // 1. Multi-activity transition (SplashActivity -> LanguageActivity -> SplashActivity STOPPED)
+    //    must keep banking pause active.
+    List<BankingWatchdogEvent> transitionEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start + 100L),
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 2, start + 400L),
+            new BankingWatchdogEvent(
+                23, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start + 500L));
+    BankingWatchdogResult rTransition =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 2_000L,
+            transitionEvents);
+    assertThat(rTransition.shouldEnd).isFalse();
+    assertThat(rTransition.sawForeground).isTrue();
+
+    // 2. Stopping ALL active banking activities (both SplashActivity & LanguageActivity) ends after 600ms.
+    List<BankingWatchdogEvent> allStoppedEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start + 100L),
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 2, start + 400L),
+            new BankingWatchdogEvent(
+                23, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start + 500L),
+            new BankingWatchdogEvent(
+                23, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 2, start + 1_200L));
+    BankingWatchdogResult rAllStopped =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_900L,
+            allStoppedEvents);
+    assertThat(rAllStopped.shouldEnd).isTrue();
+    assertThat(rAllStopped.endReason).isEqualTo("Banking app closed");
+
+    // 3. Launcher ACTIVITY_RESUMED during launch grace before banking enters foreground does NOT end;
+    //    switching to a non-launcher app during grace DOES end immediately.
+    List<BankingWatchdogEvent> launcherSettleEvents =
+        Arrays.asList(new BankingWatchdogEvent(1, "bitpit.launcher", start + 900L));
+    BankingWatchdogResult rLauncherGrace =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            false,
+            0L,
+            start + 1_000L,
+            launcherSettleEvents);
+    assertThat(rLauncherGrace.shouldEnd).isFalse();
+    assertThat(rLauncherGrace.sawForeground).isFalse();
+
+    List<BankingWatchdogEvent> chromeSwitchEvents =
+        Arrays.asList(new BankingWatchdogEvent(1, "com.android.chrome", start + 900L));
+    BankingWatchdogResult rChrome =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            false,
+            0L,
+            start + 1_000L,
+            chromeSwitchEvents);
+    assertThat(rChrome.shouldEnd).isTrue();
+    assertThat(rChrome.endReason).isEqualTo("Switched away to com.android.chrome");
+
+    // 4. Stale pre-startedMs banking RESUMED (startedMs - 400ms) does not poison sawForeground.
+    List<BankingWatchdogEvent> staleAndLauncherEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start - 400L),
+            new BankingWatchdogEvent(1, "bitpit.launcher", start + 50L));
+    BankingWatchdogResult rStale =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            false,
+            0L,
+            start + 200L,
+            staleAndLauncherEvents);
+    assertThat(rStale.shouldEnd).isFalse();
+    assertThat(rStale.sawForeground).isFalse();
+
+    // 5. Label candidate matching (including Niagara badge/accessibility text, excluding prefixes like InstaPayment)
+    assertThat(SelfControlManager.matchesAppLabelCandidate("InstaPay", "InstaPay")).isTrue();
+    assertThat(SelfControlManager.matchesAppLabelCandidate("InstaPay", "instapay")).isTrue();
+    assertThat(
+            SelfControlManager.matchesAppLabelCandidate("InstaPay", "InstaPay, 1 notification"))
+        .isTrue();
+    assertThat(SelfControlManager.matchesAppLabelCandidate("InstaPay", "InstaPay \u2022 Work"))
+        .isTrue();
+    assertThat(SelfControlManager.matchesAppLabelCandidate("InstaPay", "InstaPayment")).isFalse();
+    assertThat(SelfControlManager.matchesAppLabelCandidate("InstaPay", "")).isFalse();
+
+    // 6. Accessibility service list union & deduplication
+    String alarmy = "droom.sleepIfUCan/com.alarmy.shutdownblocker.feature.main.ShutdownBlockerService";
+    String selfSvc =
+        "com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService";
+    assertThat(SelfControlManager.mergeAccessibilityServicesLists(alarmy, alarmy + ":" + selfSvc))
+        .isEqualTo(alarmy + ":" + selfSvc);
+    assertThat(SelfControlManager.mergeAccessibilityServicesLists("", selfSvc)).isEqualTo(selfSvc);
+  }
+
+  @Test
   public void pendingChangeDetails_formatsSetDiffsMapDiffsTiersAndPackSubCategories() {
     SelfControlManager.ItemLabelResolver appNameOnly =
         pkg -> "com.egyptianbanks.instapay".equals(pkg) ? "InstaPay" : pkg;
