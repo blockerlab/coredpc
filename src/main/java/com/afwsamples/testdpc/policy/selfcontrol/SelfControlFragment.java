@@ -2151,6 +2151,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         subtitle,
         initialChecked,
         (sw, isChecked) -> {
+          sw.setChecked(isChecked);
           if (listener != null) {
             listener.onCheckedChanged(sw, isChecked);
           }
@@ -9140,9 +9141,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Pick specific UI buttons or switches inside " + label + " or Settings to shield with Orange Trap Box.",
             false,
             () -> {
-              mask[0] = applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0]);
               if (perAppDlgRef[0] != null) perAppDlgRef[0].dismiss();
-              showCustomElementBlockerHubDialog();
+              if (applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0])) {
+                showCustomElementBlockerHubDialog();
+              }
+            }));
+
+    root.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🗑️ Remove " + label + " from Protected Apps",
+            "Removes Guardian locks on this app (or queues removal under your cooldown delay).",
+            true,
+            () -> {
+              if (perAppDlgRef[0] != null) perAppDlgRef[0].dismiss();
+              Set<String> originalCompanions =
+                  new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+              Set<String> updatedCompanions = new HashSet<>(originalCompanions);
+              updatedCompanions.remove(pkg);
+              saveOrQueueProtectedCompanionApps(
+                  activity, originalCompanions, updatedCompanions);
             }));
 
     scroll.addView(root);
@@ -9154,14 +9172,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             .setPositiveButton(
                 "Save",
                 (d, w) -> {
-                  mask[0] = applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0]);
-                  Toast.makeText(
-                          activity,
-                          "Updated protections for " + label,
-                          Toast.LENGTH_SHORT)
-                      .show();
-                  refreshAllUi();
-                  showProtectedCompanionsPicker();
+                  if (applyPerAppGuardianMaskGuarded(activity, pkg, originalMask, mask[0])) {
+                    refreshAllUi();
+                    showProtectedCompanionsPicker();
+                  }
                 })
             .setNegativeButton(
                 "Back",
@@ -9171,22 +9185,95 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     dlg.show();
   }
 
-  private int applyPerAppGuardianMaskGuarded(
+  private boolean applyPerAppGuardianMaskGuarded(
       Activity activity, String pkg, int originalMask, int requestedMask) {
+    String pendingId =
+        SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS + ":" + pkg;
+    if (requestedMask == originalMask) {
+      SelfControlManager.removePendingChange(activity, pendingId);
+      return true;
+    }
+    String label = SelfControlManager.getAppLabel(activity, pkg);
+    boolean isRelaxing = (originalMask & ~requestedMask) != 0;
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
-            activity, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS, "");
-    int finalMask =
-        SelfControlManager.computeGuardedGuardianMask(originalMask, requestedMask, delayMin);
-    if (finalMask != requestedMask) {
+            activity, SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS, pkg);
+
+    if ((!isRelaxing && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, requestedMask);
+      Toast.makeText(activity, "Updated protections for " + label, Toast.LENGTH_SHORT).show();
+      return true;
+    }
+
+    if (instantAllowed) {
+      int immediateMask =
+          SelfControlManager.computeGuardedGuardianMask(originalMask, requestedMask, delayMin);
+      if (immediateMask != originalMask) {
+        SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, immediateMask);
+      }
+    }
+
+    String pendingTitle =
+        SelfControlManager.buildDescriptivePendingTitle(
+            "Disable Guardian Locks for " + label,
+            "Disable Guardian Lock (" + label + ")",
+            SelfControlManager.guardianMaskToLabelSet(originalMask),
+            SelfControlManager.guardianMaskToLabelSet(requestedMask),
+            null);
+    confirmAndQueuePendingChange(
+        pendingId,
+        SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS,
+        pkg,
+        String.valueOf(requestedMask),
+        pendingTitle);
+    return false;
+  }
+
+  private void saveOrQueueProtectedCompanionApps(
+      Activity activity, Set<String> originalCompanions, Set<String> updatedCompanions) {
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> sanitized =
+        updatedCompanions != null ? new HashSet<>(updatedCompanions) : new HashSet<>();
+    if (sanitized.equals(originalCompanions)) {
+      SelfControlManager.removePendingChange(
+          activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS);
+      refreshAllUi();
+      showProtectedCompanionsPicker();
+      return;
+    }
+    boolean isRelaxing = !sanitized.containsAll(originalCompanions);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
+    String raw = TextUtils.join(",", sanitized);
+
+    if ((!isRelaxing && instantAllowed) || delayMin == 0) {
+      SelfControlManager.setProtectedCompanionAppsDirect(activity, sanitized);
       Toast.makeText(
               activity,
-              "Note: Unchecking active protections while a delay is active is blocked to prevent bypass. To remove an app from Guardian Mode, use 'Add or Remove Protected Apps' (subject to cooldown delay).",
-              Toast.LENGTH_LONG)
+              "Protected apps updated (" + sanitized.size() + " apps)",
+              Toast.LENGTH_SHORT)
           .show();
+      refreshAllUi();
+      showProtectedCompanionsPicker();
+    } else {
+      String pendingTitle =
+          SelfControlManager.buildDescriptivePendingTitle(
+              getString(R.string.self_control_pending_companion_guardian),
+              "Unprotect Companion App",
+              originalCompanions,
+              sanitized,
+              pkg -> SelfControlManager.getAppLabel(activity, pkg));
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
+          "",
+          raw,
+          pendingTitle);
     }
-    SelfControlManager.setGuardianAppOptionsMaskDirect(activity, pkg, finalMask);
-    return finalMask;
   }
 
   private void showAddRemoveProtectedAppsDialog() {
@@ -9194,17 +9281,30 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    List<String> rawPkgs = getSafeSystemAndLauncherPackageList(activity);
-    List<String> allPkgs = new ArrayList<>();
-    String myPkg = activity.getPackageName();
-    for (String pkg : rawPkgs) {
-      if (!pkg.equals(myPkg)) {
-        allPkgs.add(pkg);
-      }
-    }
-
     Set<String> originalCompanions =
         new HashSet<>(SelfControlManager.getProtectedCompanionApps(activity));
+    String myPkg = activity.getPackageName();
+
+    List<String> sortedOriginals = new ArrayList<>();
+    for (String pkg : originalCompanions) {
+      if (!TextUtils.isEmpty(pkg) && !pkg.equals(myPkg)) {
+        sortedOriginals.add(pkg);
+      }
+    }
+    Collections.sort(
+        sortedOriginals,
+        (a, b) ->
+            SelfControlManager.getAppLabel(activity, a)
+                .compareToIgnoreCase(SelfControlManager.getAppLabel(activity, b)));
+
+    Set<String> allPkgSet = new java.util.LinkedHashSet<>(sortedOriginals);
+    for (String pkg : getSafeSystemAndLauncherPackageList(activity)) {
+      if (!pkg.equals(myPkg)) {
+        allPkgSet.add(pkg);
+      }
+    }
+    List<String> allPkgs = new ArrayList<>(allPkgSet);
+
     List<SelfControlDialogUi.ChecklistEntry> entries = new ArrayList<>();
     for (String pkg : allPkgs) {
       entries.add(
@@ -9230,36 +9330,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               currentCompanions.add(allPkgs.get(i));
             }
           }
-          boolean isRelaxing = !currentCompanions.containsAll(originalCompanions);
-          boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-          int delayMin =
-              SelfControlManager.getEffectiveDelayMinutesForAction(
-                  activity, SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS, "");
-          String raw = TextUtils.join(",", currentCompanions);
-
-          if ((!isRelaxing && instantAllowed) || delayMin == 0) {
-            SelfControlManager.setProtectedCompanionAppsDirect(activity, currentCompanions);
-            Toast.makeText(
-                    activity,
-                    "Protected apps updated (" + currentCompanions.size() + " apps)",
-                    Toast.LENGTH_SHORT)
-                .show();
-            refreshAllUi();
-            showProtectedCompanionsPicker();
-          } else {
-            String pendingTitle =
-                SelfControlManager.buildDescriptivePendingTitle(
-                    getString(R.string.self_control_pending_companion_guardian),
-                    "Unprotect Companion App",
-                    originalCompanions,
-                    currentCompanions,
-                    pkg -> SelfControlManager.getAppLabel(activity, pkg));
-            confirmAndQueuePendingChange(
-                SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
-                "",
-                raw,
-                pendingTitle);
-          }
+          saveOrQueueProtectedCompanionApps(activity, originalCompanions, currentCompanions);
         });
   }
 

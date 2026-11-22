@@ -817,6 +817,23 @@ public class SelfControlManager {
     return requestedMask;
   }
 
+  public static Set<String> guardianMaskToLabelSet(int mask) {
+    Set<String> labels = new LinkedHashSet<>();
+    if ((mask & GUARDIAN_OPT_UNINSTALL) != 0) {
+      labels.add("No-Uninstall");
+    }
+    if ((mask & GUARDIAN_OPT_APP_INFO) != 0) {
+      labels.add("No-ForceStop");
+    }
+    if ((mask & GUARDIAN_OPT_PERMISSIONS) != 0) {
+      labels.add("Lock-Perms");
+    }
+    if ((mask & GUARDIAN_OPT_A11Y_WATCHDOG) != 0) {
+      labels.add("A11y-Watchdog");
+    }
+    return labels;
+  }
+
   /**
    * Protects the DPC app itself and any Protected Companion Apps (with {@link #GUARDIAN_OPT_APP_INFO})
    * from having their storage cleared, being disabled, or being force-stopped in Android
@@ -3376,6 +3393,7 @@ public class SelfControlManager {
       armorCompanionPackage(context, dpm, admin, pm, pkg);
       reconcileCompanionGuardian(context);
     }
+    removePendingChange(context, ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS + ":" + pkg);
   }
 
   public static void setProtectedCompanionAppsDirect(Context context, Set<String> packages) {
@@ -4692,6 +4710,7 @@ public class SelfControlManager {
     launchIntent.addFlags(
         Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
 
+    final boolean pauseAll = isBankingA11yPauseAllServicesEnabled(activity);
     final Handler handler = new Handler(Looper.getMainLooper());
     final long startWaitElapsed = SystemClock.elapsedRealtime();
     final AtomicBoolean launched = new AtomicBoolean(false);
@@ -4738,11 +4757,11 @@ public class SelfControlManager {
                 || (Util.SDK_INT >= VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed())) {
               return;
             }
-            boolean serviceDisconnected = !SelfControlAccessibilityService.isServiceConnected();
+            boolean unbindConfirmed = isBankingA11yUnbindConfirmed(activity, pauseAll);
             long elapsed = SystemClock.elapsedRealtime() - startWaitElapsed;
-            if (serviceDisconnected) {
-              handler.postDelayed(doLaunch, 40L);
-            } else if (elapsed >= 500L) {
+            if (unbindConfirmed) {
+              handler.postDelayed(doLaunch, 50L);
+            } else if (elapsed >= 800L) {
               doLaunch.run();
             } else {
               handler.postDelayed(this, 20L);
@@ -4751,6 +4770,46 @@ public class SelfControlManager {
         };
     handler.postDelayed(pollUnbind, 20L);
     return true;
+  }
+
+  private static boolean isBankingA11yUnbindConfirmed(Context context, boolean pauseAll) {
+    if (SelfControlAccessibilityService.isServiceConnected()) {
+      return false;
+    }
+    try {
+      android.view.accessibility.AccessibilityManager am =
+          (android.view.accessibility.AccessibilityManager)
+              context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+      if (am == null) {
+        return true;
+      }
+      List<android.accessibilityservice.AccessibilityServiceInfo> enabled =
+          am.getEnabledAccessibilityServiceList(
+              android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+      if (pauseAll) {
+        return enabled == null || enabled.isEmpty();
+      }
+      if (enabled == null || enabled.isEmpty()) {
+        return true;
+      }
+      String selfPkg = context.getPackageName();
+      for (android.accessibilityservice.AccessibilityServiceInfo asi : enabled) {
+        if (asi == null) {
+          continue;
+        }
+        ServiceInfo si = asi.getResolveInfo() != null ? asi.getResolveInfo().serviceInfo : null;
+        if (si != null && selfPkg.equals(si.packageName)) {
+          return false;
+        }
+        String id = asi.getId();
+        if (id != null && id.startsWith(selfPkg + "/")) {
+          return false;
+        }
+      }
+      return true;
+    } catch (Exception e) {
+      return true;
+    }
   }
 
   public static synchronized void endBankingA11yPause(Context context, String reason) {
@@ -10862,6 +10921,17 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
+        if (!TextUtils.isEmpty(change.targetKey) && !TextUtils.isEmpty(change.targetValue)) {
+          try {
+            int targetMask = Integer.parseInt(change.targetValue.trim());
+            setGuardianAppOptionsMaskDirect(context, change.targetKey, targetMask);
+            success = true;
+          } catch (NumberFormatException ignored) {
+          }
+        }
+        break;
+
       case ACTION_TYPE_SET_BASELINE_FLOOR:
         try {
           int floorMin = Integer.parseInt(change.targetValue);
@@ -11495,6 +11565,8 @@ public class SelfControlManager {
         return "Allowed Unmanaged Browsers";
       case ACTION_TYPE_SET_PROTECTED_COMPANIONS:
         return "Protected Companion Apps (Guardian)";
+      case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
+        return "Guardian App Locks";
       case ACTION_TYPE_SET_TELEGRAM_WHITELIST:
         return "Telegram Channel & Bot Whitelist";
       case ACTION_TYPE_SET_BROWSER_EXTENSIONS:
@@ -11571,6 +11643,23 @@ public class SelfControlManager {
               shortAppResolver,
               "Adding",
               "Removing");
+        case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
+          if (!TextUtils.isEmpty(change.targetKey) && !TextUtils.isEmpty(change.targetValue)) {
+            try {
+              int curMask = getGuardianAppOptionsMask(context, change.targetKey);
+              int reqMask = Integer.parseInt(change.targetValue.trim());
+              return getAppLabel(context, change.targetKey)
+                  + ": "
+                  + formatSetDiffInline(
+                      guardianMaskToLabelSet(curMask),
+                      guardianMaskToLabelSet(reqMask),
+                      null,
+                      "Enabling",
+                      "Disabling");
+            } catch (NumberFormatException ignored) {
+            }
+          }
+          return change.displayTitle != null ? change.displayTitle : "";
         case ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES:
           return formatSetDiffInline(
               getHighRiskUgcPackages(context),
@@ -12003,6 +12092,27 @@ public class SelfControlManager {
                   parseCsvToSet(change.targetValue),
                   fullAppResolver,
                   15);
+          break;
+        case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
+          if (!TextUtils.isEmpty(change.targetKey) && !TextUtils.isEmpty(change.targetValue)) {
+            try {
+              int curMask = getGuardianAppOptionsMask(context, change.targetKey);
+              int reqMask = Integer.parseInt(change.targetValue.trim());
+              body =
+                  "Target app: "
+                      + resolveLabelSafe(change.targetKey, fullAppResolver)
+                      + "\n\n"
+                      + formatSetDiffDetailBlock(
+                          guardianMaskToLabelSet(curMask),
+                          guardianMaskToLabelSet(reqMask),
+                          null,
+                          10);
+            } catch (NumberFormatException ignored) {
+              body = change.displayTitle != null ? change.displayTitle : "";
+            }
+          } else {
+            body = change.displayTitle != null ? change.displayTitle : "";
+          }
           break;
         case ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES:
           body =

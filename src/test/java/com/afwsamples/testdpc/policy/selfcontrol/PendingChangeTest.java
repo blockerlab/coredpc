@@ -3076,6 +3076,34 @@ public class PendingChangeTest {
   }
 
   @Test
+  public void guardianMaskToLabelSet_mapsAllBitsAndFormatsCooldownDiffCleanly() {
+    assertThat(SelfControlManager.guardianMaskToLabelSet(0)).isEmpty();
+    Set<String> allLabels =
+        SelfControlManager.guardianMaskToLabelSet(SelfControlManager.GUARDIAN_OPT_ALL);
+    assertThat(allLabels)
+        .containsExactly("No-Uninstall", "No-ForceStop", "Lock-Perms", "A11y-Watchdog")
+        .inOrder();
+
+    int withoutWatchdog =
+        SelfControlManager.GUARDIAN_OPT_ALL & ~SelfControlManager.GUARDIAN_OPT_A11Y_WATCHDOG;
+    Set<String> reducedLabels = SelfControlManager.guardianMaskToLabelSet(withoutWatchdog);
+    assertThat(reducedLabels).containsExactly("No-Uninstall", "No-ForceStop", "Lock-Perms").inOrder();
+
+    assertThat(
+            SelfControlManager.formatSetDiffInline(
+                allLabels, reducedLabels, null, "Enabling", "Disabling"))
+        .isEqualTo("Disabling: A11y-Watchdog");
+    assertThat(
+            SelfControlManager.buildDescriptivePendingTitle(
+                "Fallback",
+                "Disable Guardian Lock (Alarmy)",
+                allLabels,
+                reducedLabels,
+                null))
+        .isEqualTo("Disable Guardian Lock (Alarmy): A11y-Watchdog");
+  }
+
+  @Test
   public void pendingChangeDetails_formatsSetDiffsMapDiffsTiersAndPackSubCategories() {
     SelfControlManager.ItemLabelResolver appNameOnly =
         pkg -> "com.egyptianbanks.instapay".equals(pkg) ? "InstaPay" : pkg;
