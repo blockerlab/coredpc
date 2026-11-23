@@ -654,7 +654,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    long configuredDelayMillis = SelfControlManager.getDelayMillis(activity);
+    long configuredDelayMillis =
+        Math.max(
+            SelfControlManager.getDelayMillis(activity),
+            SelfControlManager.getBaselineFloorMillis(activity));
     long delayToApply = Math.max(TimeUnit.MINUTES.toMillis(15), configuredDelayMillis);
     String delayFormatted = SelfControlManager.formatDuration(delayToApply);
     String remainingFormatted = SelfControlManager.formatDuration(remainingMillis);
@@ -1058,7 +1061,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             .setNegativeButton(android.R.string.cancel, null)
             .show();
       } else {
-        int delayMin = SelfControlManager.getDelayMinutes(activity);
+        int delayMin =
+            Math.max(
+                SelfControlManager.getDelayMinutes(activity),
+                SelfControlManager.getBaselineFloorMinutes(activity));
         long delayMillis = TimeUnit.MINUTES.toMillis(delayMin);
         if (delayMin > 0 && remaining > delayMillis) {
           long newEnd =

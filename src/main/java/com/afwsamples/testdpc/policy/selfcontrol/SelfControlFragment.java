@@ -2201,7 +2201,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Also Block Long Site Names (5+ Letters) Everywhere",
             "ON: Distinct site names like 'reddit' or 'onlyfans' are also blocked across apps and searches (short words like 'box' are ignored).\nOFF: Only blocks the website links themselves.",
             asKeywordsState[0],
-            (btn, isChecked) -> asKeywordsState[0] = isChecked));
+            (btn, isChecked) -> {
+              btn.setChecked(isChecked);
+              asKeywordsState[0] = isChecked;
+            }));
 
     final EditText input =
         SelfControlDialogUi.createStyledInput(
@@ -3830,7 +3833,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               "Locks Clear Data / Storage / Uninstall on Microsoft Edge so enforced extension filters (uBlock Origin) cannot be wiped.",
               edgeCompanion,
               (sw, newVal) ->
-                  handleEdgeCompanionToggle(activity, dlgRef, newVal, null)));
+                  handleEdgeCompanionToggle(
+                      activity, dlgRef, newVal, () -> sw.setChecked(newVal))));
     }
 
     sc.body.addView(
@@ -3857,6 +3861,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       activity, SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS, "");
               if ((newVal && (instant || delayMin == 0)) || delayMin == 0) {
                 SelfControlManager.setLockDefaultAppsSettingsDirect(activity, newVal);
+                sw.setChecked(newVal);
                 Toast.makeText(
                         activity,
                         newVal
@@ -6673,7 +6678,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Also Block Custom Site Brand Stems on Screen",
             "Screens 5+ letter site names (e.g. 'reddit' from reddit.com) across apps and searches in addition to Chromium URLBlocklist.",
             urlAsKw,
-            (sw, newVal) -> requestUpdateUrlBlocklistAsKeywords(newVal)));
+            (sw, newVal) -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              requestUpdateUrlBlocklistAsKeywords(newVal);
+            }));
 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
@@ -7258,7 +7266,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             "Skip Blocked-Word Checks on Allowed Pages",
             "ON: Allowed websites and pages won't be scanned for blocked words (warning: bad searches on allowed Google/Reddit would also be skipped).\nOFF: Allowed websites stay open, but blocked words on the page still trigger unless added below.",
             skipKeywordsState[0],
-            (btn, isChecked) -> skipKeywordsState[0] = isChecked));
+            (btn, isChecked) -> {
+              btn.setChecked(isChecked);
+              skipKeywordsState[0] = isChecked;
+            }));
 
     final EditText input =
         SelfControlDialogUi.createStyledInput(
@@ -7515,6 +7526,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               subs[i],
               working.contains(k),
               (sw, checked) -> {
+                sw.setChecked(checked);
                 if (checked) {
                   working.add(k);
                 } else {
@@ -7867,10 +7879,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             pauseAllSub,
             pauseAll,
             (sw, isChecked) -> {
-              SelfControlManager.setBankingA11yPauseAllServicesEnabledDirect(activity, isChecked);
-              sw.setChecked(isChecked);
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showBankingA11yPauseHubDialog();
+              boolean isTightening = !isChecked;
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity,
+                      SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES,
+                      "");
+              if ((isTightening && instantAllowed) || delayMin == 0) {
+                SelfControlManager.setBankingA11yPauseAllServicesEnabledDirect(activity, isChecked);
+                sw.setChecked(isChecked);
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                showBankingA11yPauseHubDialog();
+              } else {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES,
+                    "",
+                    Boolean.toString(isChecked),
+                    isChecked
+                        ? "Allow Banking Auto-Pause to Pause Other Accessibility Services"
+                        : "Stop Banking Auto-Pause from Pausing Other Accessibility Services");
+              }
             }));
 
     sc.body.addView(
@@ -9061,6 +9091,37 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     root.setOrientation(LinearLayout.VERTICAL);
     int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
     root.setPadding(pad, pad / 2, pad, pad / 2);
+
+    int effectiveDelay =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS, pkg);
+    if (effectiveDelay > 0) {
+      root.addView(
+          SelfControlDialogUi.createInfoBanner(
+              activity,
+              "Cooldown Protected (" + formatMinutesLabel(effectiveDelay) + ")",
+              "Turning OFF any active lock below will queue a "
+                  + formatMinutesLabel(effectiveDelay)
+                  + " cooldown timer when you tap Save."));
+    }
+    String guardianPendingId =
+        SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS + ":" + pkg;
+    for (SelfControlManager.PendingChange pc : SelfControlManager.getPendingChanges(activity)) {
+      if (guardianPendingId.equals(pc.id)) {
+        long nowMs = System.currentTimeMillis();
+        String statusText =
+            pc.isReady(nowMs)
+                ? "A queued lock change for " + label + " is READY to apply on the Dashboard."
+                : ("A queued lock change for "
+                    + label
+                    + " waits "
+                    + SelfControlManager.formatDuration(pc.getRemainingMillis(nowMs))
+                    + " before applying.");
+        root.addView(
+            SelfControlDialogUi.createWarnBanner(activity, "Pending Change Active", statusText));
+        break;
+      }
+    }
 
     int customRuleCount = 0;
     for (CustomElementRule rule : SelfControlManager.getCustomElementRules(activity)) {

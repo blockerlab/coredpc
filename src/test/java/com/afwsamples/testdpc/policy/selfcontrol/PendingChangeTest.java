@@ -3183,4 +3183,71 @@ public class PendingChangeTest {
                 "Fallback", "Exempt from Keyword Scanner", singleApp, singleApp, appNameOnly))
         .isEqualTo("Fallback");
   }
+
+  @Test
+  public void guardianActions_alwaysEnforceBaselineFloorEvenWhenGeneralDelayZeroAndA11yPolicyUnchecked() {
+    for (String guardianAction :
+        Arrays.asList(
+            SelfControlManager.ACTION_TYPE_SET_PROTECTED_COMPANIONS,
+            SelfControlManager.ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS,
+            SelfControlManager.ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION)) {
+      assertThat(
+              SelfControlManager.getBaselinePolicyKeyForAction(guardianAction, "droom.sleepIfUCan"))
+          .isEqualTo("baseline_vault_self");
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  0,
+                  30,
+                  Collections.emptySet(),
+                  true,
+                  guardianAction,
+                  "droom.sleepIfUCan"))
+          .isEqualTo(30);
+    }
+  }
+
+  @Test
+  public void newlyHardenedSecurityActions_enforceBaselineVaultFloor() {
+    Set<String> fullVault = new HashSet<>(SelfControlManager.getDefaultBaselinePolicies());
+    fullVault.add(SelfControlManager.BASELINE_POLICY_UNKNOWN_SOURCES);
+
+    for (String actionType :
+        Arrays.asList(
+            SelfControlManager.ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES,
+            SelfControlManager.ACTION_TYPE_SET_INSTALL_MODE,
+            SelfControlManager.ACTION_TYPE_SET_DEFAULT_BROWSER_PKG,
+            SelfControlManager.ACTION_TYPE_SET_LOCK_LAUNCHER,
+            SelfControlManager.ACTION_TYPE_SET_BROWSER_EXTENSIONS,
+            SelfControlManager.ACTION_TYPE_SET_LOCKOUT_OVERLAY,
+            SelfControlManager.ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS,
+            SelfControlManager.ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK,
+            SelfControlManager.ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY,
+            SelfControlManager.ACTION_TYPE_SET_SCRUB_EDITABLE_TEXT,
+            SelfControlManager.ACTION_TYPE_SET_SMART_APP_SHIELD,
+            SelfControlManager.ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER)) {
+      assertThat(SelfControlManager.getBaselinePolicyKeyForAction(actionType, "")).isNotNull();
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  0, 20, fullVault, true, actionType, ""))
+          .isEqualTo(20);
+    }
+
+    for (String restriction :
+        Arrays.asList(
+            "no_config_default_apps", android.os.UserManager.DISALLOW_NETWORK_RESET)) {
+      assertThat(
+              SelfControlManager.getBaselinePolicyKeyForAction(
+                  SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION, restriction))
+          .isNotNull();
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  0,
+                  20,
+                  fullVault,
+                  true,
+                  SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
+                  restriction))
+          .isEqualTo(20);
+    }
+  }
 }

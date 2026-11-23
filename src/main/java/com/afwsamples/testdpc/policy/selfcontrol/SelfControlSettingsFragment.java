@@ -1119,19 +1119,31 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             || (mDpm != null && mDpm.isAdminActive(mAdminComponent));
     boolean canTransfer =
         Util.isDeviceOwner(activity) && Util.SDK_INT >= VERSION_CODES.P;
-    long delayMs =
-        Math.min(SelfControlManager.getDelayMillis(activity), TimeUnit.HOURS.toMillis(48));
-    String delayDesc =
-        delayMs == 0
+    long resetDelayMs =
+        Math.min(
+            SelfControlManager.getEffectiveDelayMillisForAction(
+                activity, SelfControlManager.ACTION_TYPE_EMERGENCY_RESET, ""),
+            TimeUnit.HOURS.toMillis(48));
+    String resetDelayDesc =
+        resetDelayMs == 0
             ? "Immediate (0m delay)"
-            : ("Requires " + SelfControlManager.formatDuration(delayMs) + " cooldown");
+            : ("Requires " + SelfControlManager.formatDuration(resetDelayMs) + " cooldown");
+    long removeDelayMs =
+        Math.min(
+            SelfControlManager.getEffectiveDelayMillisForAction(
+                activity, SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER, ""),
+            TimeUnit.HOURS.toMillis(48));
+    String removeDelayDesc =
+        removeDelayMs == 0
+            ? "Immediate (0m delay)"
+            : ("Requires " + SelfControlManager.formatDuration(removeDelayMs) + " cooldown");
 
     List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
     items.add(
         new SelfControlDialogUi.ActionItem(
             "🔄 Reset All Policies to Default",
             "Clears all blocks & unsuspends all apps while keeping Device Owner active ("
-                + delayDesc
+                + resetDelayDesc
                 + ").",
             false,
             this::queueBreakGlassEmergencyReset));
@@ -1140,7 +1152,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           new SelfControlDialogUi.ActionItem(
               "🔓 Unenroll & Remove Device Owner Completely",
               "Resets all policies AND removes CoreDPC's admin authority so you can uninstall ("
-                  + delayDesc
+                  + removeDelayDesc
                   + ").",
               true,
               this::requestRemoveDeviceOwner));

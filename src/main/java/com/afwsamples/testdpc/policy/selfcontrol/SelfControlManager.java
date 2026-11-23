@@ -430,6 +430,8 @@ public class SelfControlManager {
       "set_keyword_exempt_packages";
   public static final String ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES =
       "set_banking_a11y_pause_packages";
+  public static final String ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES =
+      "set_banking_a11y_pause_all_services";
   public static final String ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS =
       "set_blocked_in_app_webviews";
   public static final String ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS =
@@ -1090,6 +1092,14 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_HIGH_RISK_UGC_PACKAGES:
       case ACTION_TYPE_SET_EXCLUSIVE_BROWSER_MODE:
       case ACTION_TYPE_SET_PANIC_LOCK_PACKAGES:
+      case ACTION_TYPE_SET_BROWSER_EXTENSIONS:
+      case ACTION_TYPE_SET_LOCKOUT_OVERLAY:
+      case ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS:
+      case ACTION_TYPE_SET_BROWSER_SCROLL_SYNC_LOCK:
+      case ACTION_TYPE_SET_SAFE_APPS_DOMAIN_ONLY:
+      case ACTION_TYPE_SET_SCRUB_EDITABLE_TEXT:
+      case ACTION_TYPE_SET_SMART_APP_SHIELD:
+      case ACTION_TYPE_SET_DEFAULT_UNCATEGORIZED_TIER:
         return BASELINE_POLICY_ADULT_PACK;
 
       case ACTION_TYPE_SET_BROWSER_POLICY:
@@ -1125,13 +1135,17 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
       case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
       case ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS:
-      case ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION:
       case ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS:
       case ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD:
       case ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD:
-      case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
       case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES:
+      case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES:
+      case ACTION_TYPE_SET_LOCK_LAUNCHER:
+      case ACTION_TYPE_SET_LOCK_DEFAULT_APPS:
         return BASELINE_POLICY_LOCK_ACCESSIBILITY;
+
+      case ACTION_TYPE_SET_INSTALL_MODE:
+        return BASELINE_POLICY_UNKNOWN_SOURCES;
 
       case ACTION_TYPE_SET_YOUTUBE_RESTRICT:
         return BASELINE_POLICY_YOUTUBE_RESTRICT;
@@ -1150,8 +1164,11 @@ public class SelfControlManager {
           return BASELINE_POLICY_SAFE_BOOT;
         } else if (UserManager.DISALLOW_CONFIG_VPN.equals(targetKey)) {
           return BASELINE_POLICY_VPN_GUARD;
-        } else if (UserManager.DISALLOW_CONFIG_PRIVATE_DNS.equals(targetKey)) {
+        } else if (UserManager.DISALLOW_CONFIG_PRIVATE_DNS.equals(targetKey)
+            || UserManager.DISALLOW_NETWORK_RESET.equals(targetKey)) {
           return BASELINE_POLICY_PRIVATE_DNS;
+        } else if ("no_config_default_apps".equals(targetKey)) {
+          return BASELINE_POLICY_LOCK_ACCESSIBILITY;
         } else if (UserManager.DISALLOW_FACTORY_RESET.equals(targetKey)
             || UserManager.DISALLOW_DEBUGGING_FEATURES.equals(targetKey)
             || UserManager.DISALLOW_APPS_CONTROL.equals(targetKey)
@@ -1171,8 +1188,12 @@ public class SelfControlManager {
 
       case ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS:
       case ACTION_TYPE_SET_ALLOWED_UNMANAGED_BROWSERS:
+      case ACTION_TYPE_SET_DEFAULT_BROWSER_PKG:
         return BASELINE_POLICY_UNMANAGED_BROWSERS;
 
+      case ACTION_TYPE_SET_PROTECTED_COMPANIONS:
+      case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
+      case ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION:
       case ACTION_TYPE_SET_BASELINE_FLOOR:
       case ACTION_TYPE_SET_BASELINE_POLICIES:
       case ACTION_TYPE_EMERGENCY_RESET:
@@ -1181,9 +1202,6 @@ public class SelfControlManager {
       case ACTION_TYPE_TRANSFER_OWNERSHIP:
       case ACTION_TYPE_CLEAR_PASSCODE:
         return "baseline_vault_self";
-
-      case ACTION_TYPE_SET_LOCK_DEFAULT_APPS:
-        return BASELINE_POLICY_LOCK_ACCESSIBILITY;
 
       default:
         return null;
@@ -4395,6 +4413,7 @@ public class SelfControlManager {
       return;
     }
     getPrefs(context).edit().putBoolean(KEY_BANKING_A11Y_PAUSE_ALL_SERVICES, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES);
   }
 
   public static List<String> getOtherEnabledAccessibilityServices(Context context) {
@@ -10891,6 +10910,18 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES:
+        setBankingA11yPauseAllServicesEnabledDirect(
+            context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_PANIC_LOCK_PACKAGES:
+        setPanicLockPackagesDirect(context, parseCsvToSet(change.targetValue));
+        reconcilePanicLock(context);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS:
         setBlockedInAppWebViewPackagesDirect(context, parseCsvToSet(change.targetValue));
         success = true;
@@ -11539,6 +11570,10 @@ public class SelfControlManager {
         return "Keyword Scanner Exempt Apps";
       case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES:
         return "Banking Auto-Pause Accessibility Apps";
+      case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES:
+        return "Banking Auto-Pause (Other Services)";
+      case ACTION_TYPE_SET_PANIC_LOCK_PACKAGES:
+        return "Immediate Lockdown Apps";
       case ACTION_TYPE_SET_BLOCKED_KEYWORDS:
         return "Custom Blocked Keywords & Names";
       case ACTION_TYPE_SET_URL_BLOCKLIST:
@@ -11611,6 +11646,13 @@ public class SelfControlManager {
         case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES:
           return formatSetDiffInline(
               getBankingA11yPausePackages(context),
+              parseCsvToSet(change.targetValue),
+              shortAppResolver,
+              "Adding",
+              "Removing");
+        case ACTION_TYPE_SET_PANIC_LOCK_PACKAGES:
+          return formatSetDiffInline(
+              getPanicLockPackages(context),
               parseCsvToSet(change.targetValue),
               shortAppResolver,
               "Adding",
@@ -12006,6 +12048,8 @@ public class SelfControlManager {
         return isBuiltinPackDomainsAsKeywordsEnabled(context);
       case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
         return isLockAccessibilityInSettingsEnabled(context);
+      case ACTION_TYPE_SET_BANKING_A11Y_PAUSE_ALL_SERVICES:
+        return isBankingA11yPauseAllServicesEnabled(context);
       case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
         return isLockAccessibilityInstalledAppsEnabled(context);
       case ACTION_TYPE_SET_LOCKOUT_OVERLAY:
@@ -12057,6 +12101,14 @@ public class SelfControlManager {
           body =
               formatSetDiffDetailBlock(
                   getBankingA11yPausePackages(context),
+                  parseCsvToSet(change.targetValue),
+                  fullAppResolver,
+                  15);
+          break;
+        case ACTION_TYPE_SET_PANIC_LOCK_PACKAGES:
+          body =
+              formatSetDiffDetailBlock(
+                  getPanicLockPackages(context),
                   parseCsvToSet(change.targetValue),
                   fullAppResolver,
                   15);
