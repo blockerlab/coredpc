@@ -1698,6 +1698,38 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private long mLastOverlayWindowMutationMs = 0L;
   private Set<String> mCachedLauncherPkgs = Collections.emptySet();
   private long mCachedLauncherPkgsMs = 0L;
+  private Map<String, String> mCachedBankingLabels = Collections.emptyMap();
+  private Set<String> mCachedBankingPkgs = Collections.emptySet();
+  private long mCachedBankingLabelsMs = 0L;
+
+  private Map<String, String> getCachedBankingAppLabels() {
+    Set<String> bankingPkgs = SelfControlManager.getBankingA11yPausePackages(this);
+    if (bankingPkgs.isEmpty()) {
+      mCachedBankingPkgs = Collections.emptySet();
+      mCachedBankingLabels = Collections.emptyMap();
+      return mCachedBankingLabels;
+    }
+    long now = System.currentTimeMillis();
+    if (bankingPkgs.equals(mCachedBankingPkgs)
+        && !mCachedBankingLabels.isEmpty()
+        && (now - mCachedBankingLabelsMs) < 30_000L) {
+      return mCachedBankingLabels;
+    }
+    Map<String, String> labels = new HashMap<>();
+    for (String pkg : bankingPkgs) {
+      if (!SelfControlManager.isEligibleForBankingA11yPause(this, pkg)) {
+        continue;
+      }
+      String label = SelfControlManager.getAppLabel(this, pkg);
+      if (!TextUtils.isEmpty(label)) {
+        labels.put(pkg, label.trim());
+      }
+    }
+    mCachedBankingPkgs = new HashSet<>(bankingPkgs);
+    mCachedBankingLabels = labels;
+    mCachedBankingLabelsMs = now;
+    return mCachedBankingLabels;
+  }
 
   private Set<String> getCachedLauncherPackages() {
     long now = System.currentTimeMillis();
@@ -1744,6 +1776,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 && !"com.samsung.android.app.cocktailbarservice".equals(winPkg)
                 && !"com.samsung.android.app.smartcapture".equals(winPkg)
                 && !"com.samsung.android.app.clipboardedge".equals(winPkg)
+                && !"com.samsung.android.lool".equals(winPkg)
                 && !winPkg.contains("inputmethod")
                 && !winPkg.contains("keyboard")
                 && !launchers.contains(winPkg)) {
@@ -1810,8 +1843,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (event == null || !SelfControlManager.canUseBankingA11yPause(this)) {
       return null;
     }
-    Set<String> bankingPkgs = SelfControlManager.getBankingA11yPausePackages(this);
-    if (bankingPkgs.isEmpty()) {
+    Map<String, String> bankingLabels = getCachedBankingAppLabels();
+    if (bankingLabels.isEmpty()) {
       return null;
     }
     List<String> candidates = new ArrayList<>();
@@ -1849,18 +1882,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (candidates.isEmpty()) {
       return null;
     }
-    for (String pkg : bankingPkgs) {
-      if (!SelfControlManager.isEligibleForBankingA11yPause(this, pkg)) {
-        continue;
-      }
-      String label = SelfControlManager.getAppLabel(this, pkg);
-      if (TextUtils.isEmpty(label)) {
-        continue;
-      }
-      String trimmedLabel = label.trim();
+    for (Map.Entry<String, String> entry : bankingLabels.entrySet()) {
+      String trimmedLabel = entry.getValue();
       for (String cand : candidates) {
         if (SelfControlManager.matchesAppLabelCandidate(trimmedLabel, cand)) {
-          return pkg;
+          return entry.getKey();
         }
       }
     }
@@ -1930,6 +1956,33 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return;
     }
 
+    // Pre-emptive Banking Auto-Pause on Launcher / Recents / Edge Panel icon tap BEFORE any heavier work
+    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        && (isHomeLauncherPackage(eventPkg)
+            || "com.sec.android.app.launcher".equals(eventPkg)
+            || "com.samsung.android.app.cocktailbarservice".equals(eventPkg))) {
+      try {
+        String bankingPkg = matchBankingAppFromLauncherClick(event);
+        if (bankingPkg != null && !hasOtherInteractiveAppWindow(bankingPkg)) {
+          SelfControlManager.startBankingA11yPause(this, bankingPkg, true, "Launcher tap");
+          return;
+        }
+      } catch (Throwable t) {
+        Log.w(TAG, "Banking launcher click pre-pause failed", t);
+      }
+    }
+
+    // Immediate Banking Auto-Pause if ANY window or content event arrives directly from a banking app
+    if ((eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            || eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        && !TextUtils.isEmpty(eventPkg)
+        && getCachedBankingAppLabels().containsKey(eventPkg)
+        && SelfControlManager.canUseBankingA11yPause(this)
+        && !hasOtherInteractiveAppWindow(eventPkg)) {
+      SelfControlManager.startBankingA11yPause(this, eventPkg, false, "Window launch");
+      return;
+    }
+
     // 0. Always update mCurrentActivity / mCurrentPackage FIRST on window state changes
     //    (including launcher/SystemUI transitions) so mCurrentActivity is never stale when returning to Settings!
     if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !TextUtils.isEmpty(eventPkg)) {
@@ -1965,22 +2018,6 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         scheduleTrailingContentScan(eventPkg);
       }
       return;
-    }
-
-    // Pre-emptive Banking Auto-Pause on Launcher / Recents / Edge Panel icon tap before app startup RASP check
-    if (eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
-        && (isHomeLauncherPackage(eventPkg)
-            || "com.sec.android.app.launcher".equals(eventPkg)
-            || "com.samsung.android.app.cocktailbarservice".equals(eventPkg))) {
-      try {
-        String bankingPkg = matchBankingAppFromLauncherClick(event);
-        if (bankingPkg != null && !hasOtherInteractiveAppWindow(bankingPkg)) {
-          SelfControlManager.startBankingA11yPause(this, bankingPkg, true, "Launcher tap");
-          return;
-        }
-      } catch (Throwable t) {
-        Log.w(TAG, "Banking launcher click pre-pause failed", t);
-      }
     }
 
     // Custom UI Element Button/Switch Blocker (applies to both Settings and third-party apps)

@@ -3597,4 +3597,112 @@ public class PendingChangeTest {
           .isFalse();
     }
   }
+
+  @Test
+  public void bankingA11yPause_replayDoesNotPoisonPreLaunchLauncherEventsAndDetectsPreStartCrash() {
+    String bankingPkg = "com.egyptianbanks.instapay";
+    String selfPkg = "com.afwsamples.testdpc";
+    Set<String> launchers =
+        new HashSet<>(Arrays.asList("com.sec.android.app.launcher", "bitpit.launcher"));
+    long start = 10_000L;
+    long grace = start + 5_000L;
+    long until = start + 600_000L;
+
+    // Exact live trace (22:39:53 - 22:39:58): bitpit.launcher resumed during grace BEFORE
+    // InstaPay opened; poll #1 saw sawForeground=true and saved it; poll #2 (prevSawForeground=true)
+    // MUST NOT replay the earlier bitpit.launcher event as a switch-away!
+    List<BankingWatchdogEvent> preLaunchLauncherThenBanking =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, "bitpit.launcher", "bitpit.launcher.ui.HomeActivity", 1, start + 2_900L),
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 2, start + 4_500L),
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 3, start + 4_600L));
+
+    BankingWatchdogResult poll1 =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            false,
+            0L,
+            start + 4_750L,
+            preLaunchLauncherThenBanking);
+    assertThat(poll1.shouldEnd).isFalse();
+    assertThat(poll1.sawForeground).isTrue();
+
+    BankingWatchdogResult poll2 =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            poll1.lastEventMs,
+            start + 5_250L,
+            preLaunchLauncherThenBanking);
+    assertThat(poll2.shouldEnd).isFalse();
+    assertThat(poll2.sawForeground).isTrue();
+
+    // Pressing Home AFTER InstaPay opened (even while still inside grace!) MUST still end immediately
+    List<BankingWatchdogEvent> returnedHomeAfterBanking =
+        new ArrayList<>(preLaunchLauncherThenBanking);
+    returnedHomeAfterBanking.add(
+        new BankingWatchdogEvent(
+            1, "bitpit.launcher", "bitpit.launcher.ui.HomeActivity", 1, start + 4_900L));
+    BankingWatchdogResult pollExit =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            poll1.lastEventMs,
+            start + 4_950L,
+            returnedHomeAfterBanking);
+    assertThat(pollExit.shouldEnd).isTrue();
+    assertThat(pollExit.endReason).isEqualTo("Switched away to bitpit.launcher");
+
+    // Pre-start crash detection (SplashActivity crashed 333ms before startBankingA11yPause)
+    List<BankingWatchdogEvent> preStartCrash =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start - 333L),
+            new BankingWatchdogEvent(
+                23, bankingPkg, "com.olive.insta_pay.activity.SplashActivity", 1, start - 250L));
+    assertThat(SelfControlManager.hasRecentStartupCrashInEvents(bankingPkg, start, preStartCrash))
+        .isTrue();
+
+    // Samsung AppErrorDialogActivity crash dialog after MainActivity crash
+    List<BankingWatchdogEvent> samsungCrashDialog =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.MainActivity", 1, start - 1_700L),
+            new BankingWatchdogEvent(
+                1,
+                "com.samsung.android.lool",
+                "com.samsung.android.sm.iafd.dialog.AppErrorDialogActivity",
+                2,
+                start + 850L));
+    assertThat(
+            SelfControlManager.hasRecentStartupCrashInEvents(bankingPkg, start, samsungCrashDialog))
+        .isTrue();
+
+    // If banking app subsequently resumed cleanly and stayed active, NOT a crash
+    List<BankingWatchdogEvent> recoveredCleanly = new ArrayList<>(preStartCrash);
+    recoveredCleanly.add(
+        new BankingWatchdogEvent(
+            1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 2, start + 200L));
+    assertThat(
+            SelfControlManager.hasRecentStartupCrashInEvents(bankingPkg, start, recoveredCleanly))
+        .isFalse();
+  }
 }

@@ -4394,11 +4394,22 @@ public class SelfControlManager {
     return launcherPkgs != null && launcherPkgs.contains(pkg);
   }
 
+  private static volatile Set<String> sCachedLauncherPackages = Collections.emptySet();
+  private static volatile long sCachedLauncherPackagesMs = 0L;
+  private static volatile Set<String> sCachedInstalledBrowsers = Collections.emptySet();
+  private static volatile long sCachedInstalledBrowsersMs = 0L;
+  private static final long BANKING_PKG_CACHE_TTL_MS = 30_000L;
+
   public static Set<String> getInstalledLauncherPackages(Context context) {
-    Set<String> launchers = new HashSet<>();
     if (context == null) {
-      return launchers;
+      return new HashSet<>();
     }
+    long now = System.currentTimeMillis();
+    Set<String> cached = sCachedLauncherPackages;
+    if (!cached.isEmpty() && (now - sCachedLauncherPackagesMs) < BANKING_PKG_CACHE_TTL_MS) {
+      return new HashSet<>(cached);
+    }
+    Set<String> launchers = new HashSet<>();
     try {
       PackageManager pm = context.getPackageManager();
       Intent homeProbe = new Intent(Intent.ACTION_MAIN);
@@ -4422,15 +4433,30 @@ public class SelfControlManager {
       }
     } catch (Exception ignored) {
     }
+    if (!launchers.isEmpty()) {
+      sCachedLauncherPackages = Collections.unmodifiableSet(new HashSet<>(launchers));
+      sCachedLauncherPackagesMs = now;
+    }
     return launchers;
+  }
+
+  private static Set<String> getCachedInstalledBrowsers(Context context) {
+    long now = System.currentTimeMillis();
+    Set<String> cached = sCachedInstalledBrowsers;
+    if (!cached.isEmpty() && (now - sCachedInstalledBrowsersMs) < BANKING_PKG_CACHE_TTL_MS) {
+      return cached;
+    }
+    Set<String> fresh = new HashSet<>(getInstalledBrowsers(context));
+    sCachedInstalledBrowsers = Collections.unmodifiableSet(fresh);
+    sCachedInstalledBrowsersMs = now;
+    return sCachedInstalledBrowsers;
   }
 
   public static boolean isEligibleForBankingA11yPause(Context context, String pkg) {
     if (context == null || TextUtils.isEmpty(pkg)) {
       return false;
     }
-    Set<String> browsers = new HashSet<>();
-    browsers.addAll(getInstalledBrowsers(context));
+    Set<String> browsers = new HashSet<>(getCachedInstalledBrowsers(context));
     browsers.addAll(getAllKnownUnmanagedBrowsers(context));
     Set<String> launchers = getInstalledLauncherPackages(context);
     return !isBankingA11yPauseForbiddenPackage(
@@ -4669,6 +4695,44 @@ public class SelfControlManager {
     return false;
   }
 
+  static boolean hasRecentStartupCrashInEvents(
+      String bankingPkg, long startedMs, List<BankingWatchdogEvent> events) {
+    if (bankingPkg == null || bankingPkg.trim().isEmpty() || events == null || events.isEmpty()) {
+      return false;
+    }
+    long windowStart = startedMs - 2_500L;
+    long windowEnd = startedMs + BANKING_A11Y_PAUSE_AUTO_RETRY_WINDOW_MS;
+    long lastBankingResumeMs = 0L;
+    boolean crashedAfterLastResume = false;
+    for (BankingWatchdogEvent ev : events) {
+      if (ev == null || ev.timestampMs < windowStart || ev.timestampMs > windowEnd) {
+        continue;
+      }
+      String pkg = ev.packageName;
+      if (pkg == null || pkg.trim().isEmpty()) {
+        continue;
+      }
+      if (bankingPkg.equals(pkg)) {
+        if (ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED) {
+          lastBankingResumeMs = ev.timestampMs;
+          crashedAfterLastResume = false;
+        } else if (ev.eventType == USAGE_EVENT_ACTIVITY_STOPPED
+            && lastBankingResumeMs > 0L
+            && ev.timestampMs >= lastBankingResumeMs) {
+          crashedAfterLastResume = true;
+        }
+      } else if (lastBankingResumeMs > 0L
+          && ev.timestampMs >= lastBankingResumeMs
+          && ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED) {
+        String lowerCls = ev.className != null ? ev.className.toLowerCase(Locale.ROOT) : "";
+        if ("com.samsung.android.lool".equals(pkg) || lowerCls.contains("apperrordialog")) {
+          crashedAfterLastResume = true;
+        }
+      }
+    }
+    return lastBankingResumeMs > 0L && crashedAfterLastResume;
+  }
+
   static BankingWatchdogResult evaluateBankingWatchdogEvents(
       String bankingPkg,
       String selfPkg,
@@ -4684,7 +4748,21 @@ public class SelfControlManager {
       return new BankingWatchdogResult(
           true, "Max banking session timer expired", prevSawForeground, prevLastEventMs);
     }
-    boolean sawForeground = prevSawForeground;
+    // Never let prevSawForeground poison earlier pre-launch launcher events when replaying
+    // the full stream from startedMs - 500ms on subsequent watchdog polls.
+    boolean hasBankingResumeInStream = false;
+    if (events != null && bankingPkg != null) {
+      for (BankingWatchdogEvent ev : events) {
+        if (ev != null
+            && ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED
+            && bankingPkg.equals(ev.packageName)
+            && ev.timestampMs >= startedMs - 150L) {
+          hasBankingResumeInStream = true;
+          break;
+        }
+      }
+    }
+    boolean sawForeground = !hasBankingResumeInStream && prevSawForeground;
     long lastEventMs = prevLastEventMs;
     long bankingStoppedAtMs = 0L;
     String pendingRecentsPkg = null;
@@ -5161,7 +5239,7 @@ public class SelfControlManager {
       UsageStatsManager usm =
           (UsageStatsManager) appCtx.getSystemService(Context.USAGE_STATS_SERVICE);
       if (usm != null) {
-        UsageEvents ue = usm.queryEvents(Math.max(0L, startedMs - 500L), now);
+        UsageEvents ue = usm.queryEvents(Math.max(0L, startedMs - 2_500L), now);
         if (ue != null) {
           UsageEvents.Event ev = new UsageEvents.Event();
           while (ue.hasNextEvent()) {
@@ -5192,16 +5270,19 @@ public class SelfControlManager {
             prevLastEventMs,
             now,
             events);
+    boolean retryEligible = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE, false);
+    boolean alreadyRetried = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, false);
+    boolean recentStartupCrash =
+        retryEligible
+            && !alreadyRetried
+            && hasRecentStartupCrashInEvents(activePkg, startedMs, events);
     if (res.shouldEnd) {
-      boolean retryEligible = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE, false);
-      boolean alreadyRetried = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, false);
-      Set<String> browserPkgs = new HashSet<>();
-      browserPkgs.addAll(getInstalledBrowsers(appCtx));
+      Set<String> browserPkgs = new HashSet<>(getCachedInstalledBrowsers(appCtx));
       browserPkgs.addAll(getAllKnownUnmanagedBrowsers(appCtx));
       if (shouldAutoRetryCrashedBankingLaunch(
               retryEligible,
               alreadyRetried,
-              res.sawForeground,
+              res.sawForeground || recentStartupCrash,
               startedMs,
               now,
               res.endReason,
@@ -5213,6 +5294,13 @@ public class SelfControlManager {
       }
       endBankingA11yPause(appCtx, res.endReason);
       return false;
+    }
+    if (recentStartupCrash
+        && !res.sawForeground
+        && (now - startedMs) >= 400L
+        && (now - startedMs) <= BANKING_A11Y_PAUSE_AUTO_RETRY_WINDOW_MS
+        && scheduleBankingAutoRetryOnce(appCtx, activePkg, Math.max(now, res.lastEventMs))) {
+      return true;
     }
     if (res.sawForeground != prevSawFg || res.lastEventMs != prevLastEventMs) {
       prefs
