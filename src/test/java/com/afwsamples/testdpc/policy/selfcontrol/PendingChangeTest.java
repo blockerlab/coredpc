@@ -3298,4 +3298,303 @@ public class PendingChangeTest {
     assertThat(SelfControlManager.getPendingActionCategoryLabel(disableChange))
         .isEqualTo("Disable CoreDPC Accessibility Service");
   }
+
+  @Test
+  public void bankingA11yPause_transientAuthAllowsPinBiometricAndRejectsSettingsBypass() {
+    // Allowed transient auth prompts during banking login
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings",
+                "com.android.settings.password.ConfirmDeviceCredentialActivity"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings",
+                "com.android.settings.password.ConfirmLockPassword$InternalActivity"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings", "com.android.settings.password.ConfirmLockPattern"))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.samsung.android.biometrics.app.setting", "BiometricPrompt"))
+        .isTrue();
+    assertThat(SelfControlManager.isTransientBankingAuthEvent("com.android.systemui", ""))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent("com.samsung.android.samsungpass", ""))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent("com.android.credentialmanager", ""))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.google.android.permissioncontroller",
+                "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity"))
+        .isTrue();
+
+    // Forbidden Settings, Permission management, and Browser pages MUST NOT be treated as transient
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings",
+                "com.android.settings.Settings$AccessibilitySettingsActivity"))
+        .isFalse();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings", "com.android.settings.SubSettings"))
+        .isFalse();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.android.settings",
+                "com.android.settings.applications.InstalledAppDetails"))
+        .isFalse();
+    assertThat(SelfControlManager.isTransientBankingAuthEvent("com.android.settings", ""))
+        .isFalse();
+    assertThat(
+            SelfControlManager.isTransientBankingAuthEvent(
+                "com.google.android.permissioncontroller",
+                "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"))
+        .isFalse();
+    assertThat(SelfControlManager.isTransientBankingAuthEvent("com.android.chrome", "")).isFalse();
+  }
+
+  @Test
+  public void bankingA11yPause_watchdogSurvivesPinPromptAndSamsungRecentsFlicker() {
+    String bankingPkg = "com.egyptianbanks.instapay";
+    String selfPkg = "com.afwsamples.testdpc";
+    Set<String> launchers =
+        new HashSet<>(Arrays.asList("com.sec.android.app.launcher", "bitpit.launcher"));
+    long start = 10_000L;
+    long grace = start + 5_000L;
+    long until = start + 600_000L;
+
+    // 1. Exact InstaPay PIN unlock trace: LoginActivity stops behind full-screen
+    //    ConfirmDeviceCredentialActivity for 3 seconds (> 600ms), then returns to LoginActivity -> MainActivity.
+    List<BankingWatchdogEvent> pinPromptActiveEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LoginActivity", 1, start + 200L),
+            new BankingWatchdogEvent(
+                1,
+                "com.android.settings",
+                "com.android.settings.password.ConfirmDeviceCredentialActivity",
+                2,
+                start + 1_000L),
+            new BankingWatchdogEvent(
+                23, bankingPkg, "com.olive.insta_pay.activity.LoginActivity", 1, start + 1_200L));
+    BankingWatchdogResult rDuringPin =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 4_000L,
+            pinPromptActiveEvents);
+    assertThat(rDuringPin.shouldEnd).isFalse();
+    assertThat(rDuringPin.sawForeground).isTrue();
+
+    // After PIN prompt completes and MainActivity opens, still active; stopping MainActivity later ends.
+    List<BankingWatchdogEvent> afterPinEvents = new ArrayList<>(pinPromptActiveEvents);
+    afterPinEvents.add(
+        new BankingWatchdogEvent(
+            1, bankingPkg, "com.olive.insta_pay.activity.MainActivity", 3, start + 4_200L));
+    afterPinEvents.add(
+        new BankingWatchdogEvent(
+            23,
+            "com.android.settings",
+            "com.android.settings.password.ConfirmDeviceCredentialActivity",
+            2,
+            start + 4_400L));
+    BankingWatchdogResult rAfterPin =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 5_000L,
+            afterPinEvents);
+    assertThat(rAfterPin.shouldEnd).isFalse();
+
+    // Opening Accessibility Settings during banking STILL ends immediately
+    List<BankingWatchdogEvent> settingsTamperEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LoginActivity", 1, start + 200L),
+            new BankingWatchdogEvent(
+                1,
+                "com.android.settings",
+                "com.android.settings.Settings$AccessibilitySettingsActivity",
+                2,
+                start + 1_000L));
+    BankingWatchdogResult rSettingsTamper =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_050L,
+            settingsTamperEvents);
+    assertThat(rSettingsTamper.shouldEnd).isTrue();
+    assertThat(rSettingsTamper.endReason).isEqualTo("Switched away to com.android.settings");
+
+    // 2. Samsung One UI RecentsActivity flicker between LanguageActivity and TutorialActivity
+    List<BankingWatchdogEvent> recentsFlickerSameBatch =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 1, start + 500L),
+            new BankingWatchdogEvent(
+                1,
+                "com.sec.android.app.launcher",
+                "com.android.quickstep.RecentsActivity",
+                2,
+                start + 1_000L),
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.TutorialActivity", 3, start + 1_120L));
+    BankingWatchdogResult rFlickerBatch =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_500L,
+            recentsFlickerSameBatch);
+    assertThat(rFlickerBatch.shouldEnd).isFalse();
+
+    // Mid-flicker poll (< 700ms after RecentsActivity) waits briefly before ending
+    List<BankingWatchdogEvent> recentsOnlyEvents =
+        Arrays.asList(
+            new BankingWatchdogEvent(
+                1, bankingPkg, "com.olive.insta_pay.activity.LanguageActivity", 1, start + 500L),
+            new BankingWatchdogEvent(
+                1,
+                "com.sec.android.app.launcher",
+                "com.android.quickstep.RecentsActivity",
+                2,
+                start + 1_000L));
+    BankingWatchdogResult rRecentsBrief =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_300L,
+            recentsOnlyEvents);
+    assertThat(rRecentsBrief.shouldEnd).isFalse();
+
+    // Staying in Recents >= 700ms DOES end the pause
+    BankingWatchdogResult rRecentsSustained =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_750L,
+            recentsOnlyEvents);
+    assertThat(rRecentsSustained.shouldEnd).isTrue();
+    assertThat(rRecentsSustained.endReason)
+        .isEqualTo("Switched away to com.sec.android.app.launcher");
+
+    // Swiping through Recents into Chrome ends IMMEDIATELY (no 700ms delay for Chrome)
+    List<BankingWatchdogEvent> recentsToChrome = new ArrayList<>(recentsOnlyEvents);
+    recentsToChrome.add(new BankingWatchdogEvent(1, "com.android.chrome", start + 1_150L));
+    BankingWatchdogResult rRecentsChrome =
+        SelfControlManager.evaluateBankingWatchdogEvents(
+            bankingPkg,
+            selfPkg,
+            launchers,
+            start,
+            grace,
+            until,
+            true,
+            0L,
+            start + 1_200L,
+            recentsToChrome);
+    assertThat(rRecentsChrome.shouldEnd).isTrue();
+    assertThat(rRecentsChrome.endReason).isEqualTo("Switched away to com.android.chrome");
+  }
+
+  @Test
+  public void bankingA11yPause_autoRetryOnlyFiresOnceForFastNonRestrictedStartupCrash() {
+    String selfPkg = "com.afwsamples.testdpc";
+    Set<String> browsers = new HashSet<>(Arrays.asList("com.custom.browser"));
+    long start = 10_000L;
+
+    // Fast crash back to launcher, WhatsApp, or stopped -> auto-retries once
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, false, true, start, start + 600L, "Switched away to bitpit.launcher", selfPkg, browsers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, false, true, start, start + 800L, "Switched away to com.whatsapp", selfPkg, browsers))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, false, true, start, start + 900L, "Banking app closed", selfPkg, browsers))
+        .isTrue();
+
+    // Direct safe launch (not retry-eligible), already retried, never saw foreground, or > 3s -> NEVER retries
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                false, false, true, start, start + 600L, "Switched away to bitpit.launcher", selfPkg, browsers))
+        .isFalse();
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, true, true, start, start + 600L, "Switched away to bitpit.launcher", selfPkg, browsers))
+        .isFalse();
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, false, false, start, start + 600L, "Switched away to bitpit.launcher", selfPkg, browsers))
+        .isFalse();
+    assertThat(
+            SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                true, false, true, start, start + 3_500L, "Switched away to bitpit.launcher", selfPkg, browsers))
+        .isFalse();
+
+    // Switching to Settings, Chrome, custom browser, Play Store, or CoreDPC -> NEVER retries
+    for (String restricted :
+        Arrays.asList(
+            "com.android.settings",
+            "com.android.chrome",
+            "com.custom.browser",
+            "com.android.vending",
+            selfPkg)) {
+      assertThat(
+              SelfControlManager.shouldAutoRetryCrashedBankingLaunch(
+                  true,
+                  false,
+                  true,
+                  start,
+                  start + 500L,
+                  "Switched away to " + restricted,
+                  selfPkg,
+                  browsers))
+          .isFalse();
+    }
+  }
 }

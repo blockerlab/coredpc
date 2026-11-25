@@ -269,9 +269,16 @@ public class SelfControlManager {
   private static final String KEY_BANKING_A11Y_PAUSE_SAW_FG = "banking_a11y_pause_saw_fg";
   private static final String KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS =
       "banking_a11y_pause_last_event_ms";
+  private static final String KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE =
+      "banking_a11y_pause_auto_retry_eligible";
+  private static final String KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED =
+      "banking_a11y_pause_auto_retried";
   public static final long BANKING_A11Y_PAUSE_MAX_DURATION_MS = TimeUnit.MINUTES.toMillis(10);
   public static final long BANKING_A11Y_PAUSE_PREEMPTIVE_GRACE_MS = 5_000L;
   public static final long BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS = 5_000L;
+  static final long BANKING_A11Y_PAUSE_RECENTS_FLICKER_GRACE_MS = 700L;
+  static final long BANKING_A11Y_PAUSE_TRANSIENT_AUTH_MAX_MS = 60_000L;
+  static final long BANKING_A11Y_PAUSE_AUTO_RETRY_WINDOW_MS = 3_000L;
   public static final String ACTION_BANKING_SAFE_LAUNCH =
       "com.afwsamples.testdpc.ACTION_BANKING_SAFE_LAUNCH";
   public static final String EXTRA_BANKING_SAFE_LAUNCH_PKG = "banking_safe_launch_pkg";
@@ -3941,6 +3948,8 @@ public class SelfControlManager {
         .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
         .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
         .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE)
+        .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED)
         .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
         .commit();
     if (wasBankingPaused && Util.SDK_INT >= VERSION_CODES.O) {
@@ -4564,6 +4573,102 @@ public class SelfControlManager {
         || lower.contains("biometrics");
   }
 
+  static boolean isTransientBankingAuthEvent(String pkg, String className) {
+    if (pkg == null || pkg.trim().isEmpty()) {
+      return false;
+    }
+    if (isTransientBankingBiometricPackage(pkg)) {
+      return true;
+    }
+    String lowerPkg = pkg.trim().toLowerCase(Locale.ROOT);
+    if ("com.android.systemui".equals(lowerPkg)
+        || "com.samsung.android.samsungpass".equals(lowerPkg)
+        || "com.samsung.android.authfw".equals(lowerPkg)
+        || "com.android.credentialmanager".equals(lowerPkg)
+        || "com.google.android.gms.auth.api.credentials".equals(lowerPkg)) {
+      return true;
+    }
+    String lowerCls = className != null ? className.trim().toLowerCase(Locale.ROOT) : "";
+    if ("com.android.settings".equals(lowerPkg)) {
+      return lowerCls.contains("confirmdevicecredential")
+          || lowerCls.contains("confirmlockpassword")
+          || lowerCls.contains("confirmlockpattern")
+          || lowerCls.contains("confirmlockpin")
+          || lowerCls.contains("confirmlock")
+          || lowerCls.contains("biometric");
+    }
+    if ("com.google.android.permissioncontroller".equals(lowerPkg)
+        || "com.android.permissioncontroller".equals(lowerPkg)) {
+      return lowerCls.contains("grantpermissions");
+    }
+    return false;
+  }
+
+  static boolean isRecentsOrOverviewActivity(String className) {
+    if (className == null || className.trim().isEmpty()) {
+      return false;
+    }
+    String lower = className.trim().toLowerCase(Locale.ROOT);
+    return lower.contains("recentsactivity")
+        || lower.contains("fallbackrecents")
+        || lower.contains("overviewactivity")
+        || lower.endsWith(".recents")
+        || lower.endsWith("$recents");
+  }
+
+  static boolean isBankingAutoRetrySafeReturnPackage(
+      String pkg, String selfPkg, Set<String> browserPkgs) {
+    if (pkg == null || pkg.trim().isEmpty()) {
+      return false;
+    }
+    String trimmed = pkg.trim();
+    if (selfPkg != null && selfPkg.equals(trimmed)) {
+      return false;
+    }
+    if ("com.android.settings".equals(trimmed)
+        || "com.android.packageinstaller".equals(trimmed)
+        || "com.google.android.packageinstaller".equals(trimmed)
+        || "com.samsung.android.packageinstaller".equals(trimmed)
+        || "com.android.permissioncontroller".equals(trimmed)
+        || "com.google.android.permissioncontroller".equals(trimmed)
+        || "com.android.vending".equals(trimmed)
+        || "com.sec.android.app.samsungapps".equals(trimmed)
+        || "com.android.documentsui".equals(trimmed)
+        || "com.google.android.documentsui".equals(trimmed)) {
+      return false;
+    }
+    if (isBrowserPackage(trimmed)) {
+      return false;
+    }
+    return browserPkgs == null || !browserPkgs.contains(trimmed);
+  }
+
+  static boolean shouldAutoRetryCrashedBankingLaunch(
+      boolean retryEligible,
+      boolean alreadyRetried,
+      boolean sawForeground,
+      long startedMs,
+      long nowMs,
+      String endReason,
+      String selfPkg,
+      Set<String> browserPkgs) {
+    if (!retryEligible || alreadyRetried || !sawForeground) {
+      return false;
+    }
+    if (nowMs < startedMs || (nowMs - startedMs) > BANKING_A11Y_PAUSE_AUTO_RETRY_WINDOW_MS) {
+      return false;
+    }
+    if ("Banking app closed".equals(endReason)) {
+      return true;
+    }
+    final String prefix = "Switched away to ";
+    if (endReason != null && endReason.startsWith(prefix)) {
+      String switchedPkg = endReason.substring(prefix.length()).trim();
+      return isBankingAutoRetrySafeReturnPackage(switchedPkg, selfPkg, browserPkgs);
+    }
+    return false;
+  }
+
   static BankingWatchdogResult evaluateBankingWatchdogEvents(
       String bankingPkg,
       String selfPkg,
@@ -4582,7 +4687,11 @@ public class SelfControlManager {
     boolean sawForeground = prevSawForeground;
     long lastEventMs = prevLastEventMs;
     long bankingStoppedAtMs = 0L;
+    String pendingRecentsPkg = null;
+    long pendingRecentsAtMs = 0L;
     Map<String, Integer> activeBankingActivities = new HashMap<>();
+    Map<String, Integer> activeTransientAuthActivities = new HashMap<>();
+    long transientAuthStartedAtMs = 0L;
 
     if (events != null) {
       for (BankingWatchdogEvent ev : events) {
@@ -4593,7 +4702,34 @@ public class SelfControlManager {
           lastEventMs = ev.timestampMs;
         }
         String pkg = ev.packageName;
-        if (pkg == null || pkg.trim().isEmpty() || isTransientBankingBiometricPackage(pkg)) {
+        if (pkg == null || pkg.trim().isEmpty()) {
+          continue;
+        }
+        if (isTransientBankingAuthEvent(pkg, ev.className)) {
+          String authKey = pkg + "/" + ev.activityKey();
+          if (ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED && ev.timestampMs >= startedMs) {
+            Integer count = activeTransientAuthActivities.get(authKey);
+            activeTransientAuthActivities.put(authKey, count != null ? (count + 1) : 1);
+            if (transientAuthStartedAtMs == 0L) {
+              transientAuthStartedAtMs = ev.timestampMs;
+            }
+            bankingStoppedAtMs = 0L;
+          } else if (ev.eventType == USAGE_EVENT_ACTIVITY_STOPPED) {
+            Integer count = activeTransientAuthActivities.get(authKey);
+            if (count != null) {
+              if (count <= 1) {
+                activeTransientAuthActivities.remove(authKey);
+              } else {
+                activeTransientAuthActivities.put(authKey, count - 1);
+              }
+            }
+            if (activeTransientAuthActivities.isEmpty()) {
+              transientAuthStartedAtMs = 0L;
+              if (ev.timestampMs >= startedMs && activeBankingActivities.isEmpty()) {
+                bankingStoppedAtMs = ev.timestampMs;
+              }
+            }
+          }
           continue;
         }
         if (ev.eventType == USAGE_EVENT_ACTIVITY_RESUMED) {
@@ -4601,6 +4737,10 @@ public class SelfControlManager {
             if (ev.timestampMs >= startedMs - 150L || prevSawForeground) {
               sawForeground = true;
               bankingStoppedAtMs = 0L;
+              pendingRecentsPkg = null;
+              pendingRecentsAtMs = 0L;
+              activeTransientAuthActivities.clear();
+              transientAuthStartedAtMs = 0L;
               String actKey = ev.activityKey();
               Integer count = activeBankingActivities.get(actKey);
               activeBankingActivities.put(actKey, count != null ? (count + 1) : 1);
@@ -4613,8 +4753,17 @@ public class SelfControlManager {
           } else if (selfPkg != null && selfPkg.equals(pkg) && ev.timestampMs <= graceUntilMs) {
             // Ignore brief CoreDPC handoff during direct safe launch.
           } else if (ev.timestampMs >= startedMs) {
-            return new BankingWatchdogResult(
-                true, "Switched away to " + pkg, sawForeground, lastEventMs);
+            boolean isLauncherRecents =
+                launcherPkgs != null
+                    && launcherPkgs.contains(pkg)
+                    && isRecentsOrOverviewActivity(ev.className);
+            if (isLauncherRecents) {
+              pendingRecentsPkg = pkg;
+              pendingRecentsAtMs = ev.timestampMs;
+            } else {
+              return new BankingWatchdogResult(
+                  true, "Switched away to " + pkg, sawForeground, lastEventMs);
+            }
           }
         } else if (ev.eventType == USAGE_EVENT_ACTIVITY_STOPPED
             && bankingPkg != null
@@ -4628,16 +4777,29 @@ public class SelfControlManager {
               activeBankingActivities.put(actKey, count - 1);
             }
           }
-          if (ev.timestampMs >= startedMs && activeBankingActivities.isEmpty()) {
+          if (ev.timestampMs >= startedMs
+              && activeBankingActivities.isEmpty()
+              && activeTransientAuthActivities.isEmpty()) {
             bankingStoppedAtMs = ev.timestampMs;
           }
         }
       }
     }
 
+    if (pendingRecentsPkg != null
+        && (nowMs - pendingRecentsAtMs) >= BANKING_A11Y_PAUSE_RECENTS_FLICKER_GRACE_MS) {
+      return new BankingWatchdogResult(
+          true, "Switched away to " + pendingRecentsPkg, sawForeground, lastEventMs);
+    }
     if (!sawForeground && nowMs >= graceUntilMs) {
       return new BankingWatchdogResult(
           true, "Banking app did not enter foreground", false, lastEventMs);
+    }
+    if (sawForeground
+        && activeBankingActivities.isEmpty()
+        && transientAuthStartedAtMs > 0L
+        && (nowMs - transientAuthStartedAtMs) >= BANKING_A11Y_PAUSE_TRANSIENT_AUTH_MAX_MS) {
+      return new BankingWatchdogResult(true, "Banking app closed", true, lastEventMs);
     }
     if (sawForeground && bankingStoppedAtMs > 0L && (nowMs - bankingStoppedAtMs) >= 600L) {
       return new BankingWatchdogResult(true, "Banking app closed", true, lastEventMs);
@@ -4709,6 +4871,8 @@ public class SelfControlManager {
             : removeComponentFromAccessibilityServicesList(
                 existing, cn.flattenToString(), cn.flattenToShortString());
 
+    boolean autoRetryEligible =
+        "Launcher tap".equals(reason) || "Window launch".equals(reason);
     SharedPreferences prefs = getPrefs(appCtx);
     SharedPreferences.Editor editor =
         prefs
@@ -4718,7 +4882,9 @@ public class SelfControlManager {
             .putLong(KEY_BANKING_A11Y_PAUSE_UNTIL_MS, untilMs)
             .putLong(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS, graceMs)
             .putBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, initialSawFg)
-            .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L);
+            .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L)
+            .putBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE, autoRetryEligible)
+            .putBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, false);
     if (pauseAll && !TextUtils.isEmpty(existing)) {
       editor.putString(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES, existing);
     } else {
@@ -4737,6 +4903,8 @@ public class SelfControlManager {
           .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
           .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
           .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+          .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE)
+          .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED)
           .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
           .commit();
       return false;
@@ -4811,6 +4979,14 @@ public class SelfControlManager {
             return;
           }
           try {
+            long launchNow = System.currentTimeMillis();
+            SharedPreferences p = getPrefs(activity);
+            if (pkg.equals(p.getString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, ""))) {
+              long newGrace = launchNow + BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS;
+              if (newGrace > p.getLong(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS, 0L)) {
+                p.edit().putLong(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS, newGrace).apply();
+              }
+            }
             activity.startActivity(launchIntent);
             if (finishActivityAfterLaunch) {
               if (Util.SDK_INT >= VERSION_CODES.LOLLIPOP) {
@@ -4847,8 +5023,8 @@ public class SelfControlManager {
             boolean unbindConfirmed = isBankingA11yUnbindConfirmed(activity, pauseAll);
             long elapsed = SystemClock.elapsedRealtime() - startWaitElapsed;
             if (unbindConfirmed) {
-              handler.postDelayed(doLaunch, 50L);
-            } else if (elapsed >= 800L) {
+              handler.postDelayed(doLaunch, 120L);
+            } else if (elapsed >= 1_200L) {
               doLaunch.run();
             } else {
               handler.postDelayed(this, 20L);
@@ -4873,8 +5049,9 @@ public class SelfControlManager {
       List<android.accessibilityservice.AccessibilityServiceInfo> enabled =
           am.getEnabledAccessibilityServiceList(
               android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
-      if (pauseAll) {
-        return enabled == null || enabled.isEmpty();
+      boolean noOtherServices = pauseAll || getOtherEnabledAccessibilityServices(context).isEmpty();
+      if (noOtherServices) {
+        return (enabled == null || enabled.isEmpty()) && !am.isEnabled();
       }
       if (enabled == null || enabled.isEmpty()) {
         return true;
@@ -4919,6 +5096,8 @@ public class SelfControlManager {
         .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
         .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
         .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE)
+        .remove(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED)
         .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
         .commit();
 
@@ -4968,6 +5147,15 @@ public class SelfControlManager {
     boolean prevSawFg = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, false);
     long prevLastEventMs = prefs.getLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L);
 
+    if (now >= untilMs) {
+      endBankingA11yPause(appCtx, "Max banking session timer expired");
+      return false;
+    }
+    if (now < startedMs) {
+      // Waiting for a scheduled clean auto-retry launch after Accessibility unbind settles.
+      return true;
+    }
+
     List<BankingWatchdogEvent> events = new ArrayList<>();
     try {
       UsageStatsManager usm =
@@ -5005,6 +5193,24 @@ public class SelfControlManager {
             now,
             events);
     if (res.shouldEnd) {
+      boolean retryEligible = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRY_ELIGIBLE, false);
+      boolean alreadyRetried = prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, false);
+      Set<String> browserPkgs = new HashSet<>();
+      browserPkgs.addAll(getInstalledBrowsers(appCtx));
+      browserPkgs.addAll(getAllKnownUnmanagedBrowsers(appCtx));
+      if (shouldAutoRetryCrashedBankingLaunch(
+              retryEligible,
+              alreadyRetried,
+              res.sawForeground,
+              startedMs,
+              now,
+              res.endReason,
+              appCtx.getPackageName(),
+              browserPkgs)
+          && scheduleBankingAutoRetryOnce(
+              appCtx, activePkg, Math.max(now, res.lastEventMs))) {
+        return true;
+      }
       endBankingA11yPause(appCtx, res.endReason);
       return false;
     }
@@ -5015,6 +5221,102 @@ public class SelfControlManager {
           .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, res.lastEventMs)
           .apply();
     }
+    return true;
+  }
+
+  private static synchronized boolean scheduleBankingAutoRetryOnce(
+      final Context appCtx, final String activePkg, final long crashLastEventMs) {
+    SharedPreferences prefs = getPrefs(appCtx);
+    if (!activePkg.equals(prefs.getString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, ""))
+        || prefs.getBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, false)) {
+      return false;
+    }
+    final Intent launchIntent = appCtx.getPackageManager().getLaunchIntentForPackage(activePkg);
+    if (launchIntent == null) {
+      return false;
+    }
+    launchIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+
+    final long now = System.currentTimeMillis();
+    final long pendingStartMs = Math.max(now + 1_200L, crashLastEventMs + 250L);
+    prefs
+        .edit()
+        .putBoolean(KEY_BANKING_A11Y_PAUSE_AUTO_RETRIED, true)
+        .putLong(KEY_BANKING_A11Y_PAUSE_STARTED_MS, pendingStartMs)
+        .putLong(
+            KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS,
+            pendingStartMs + BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS)
+        .putBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, false)
+        .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L)
+        .commit();
+
+    Log.i(
+        TAG,
+        "Banking app "
+            + activePkg
+            + " exited within startup race window; waiting for clean Accessibility unbind to"
+            + " auto-retry once");
+
+    final boolean pauseAll = isBankingA11yPauseAllServicesEnabled(appCtx);
+    final Handler handler = new Handler(Looper.getMainLooper());
+    final long waitStartElapsed = SystemClock.elapsedRealtime();
+    final AtomicBoolean launched = new AtomicBoolean(false);
+    final Runnable doRetryLaunch =
+        () -> {
+          if (!launched.compareAndSet(false, true)) {
+            return;
+          }
+          if (!isBankingA11yPauseActive(appCtx)
+              || !activePkg.equals(getActiveBankingA11yPausePackage(appCtx))) {
+            return;
+          }
+          PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+          if (pm != null && !pm.isInteractive()) {
+            endBankingA11yPause(appCtx, "Screen off before auto-retry");
+            return;
+          }
+          long launchNow = Math.max(System.currentTimeMillis(), crashLastEventMs + 250L);
+          getPrefs(appCtx)
+              .edit()
+              .putLong(KEY_BANKING_A11Y_PAUSE_STARTED_MS, launchNow)
+              .putLong(
+                  KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS,
+                  launchNow + BANKING_A11Y_PAUSE_LAUNCH_GRACE_MS)
+              .putBoolean(KEY_BANKING_A11Y_PAUSE_SAW_FG, false)
+              .putLong(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS, 0L)
+              .commit();
+          try {
+            appCtx.startActivity(launchIntent);
+            Log.i(TAG, "Auto-retried Banking app launch cleanly after unbind: " + activePkg);
+            if (Util.SDK_INT >= VERSION_CODES.O) {
+              DeviceAdminService.notifyBankingPauseStarted(appCtx);
+            }
+          } catch (Exception e) {
+            Log.w(TAG, "Auto-retry banking launch failed for " + activePkg, e);
+            endBankingA11yPause(appCtx, "Auto-retry launch failed");
+          }
+        };
+    final Runnable pollUnbind =
+        new Runnable() {
+          @Override
+          public void run() {
+            if (launched.get()
+                || !isBankingA11yPauseActive(appCtx)
+                || !activePkg.equals(getActiveBankingA11yPausePackage(appCtx))) {
+              return;
+            }
+            boolean unbindConfirmed = isBankingA11yUnbindConfirmed(appCtx, pauseAll);
+            long elapsed = SystemClock.elapsedRealtime() - waitStartElapsed;
+            long minWaitMs = Math.max(120L, (crashLastEventMs + 250L) - System.currentTimeMillis());
+            if (unbindConfirmed || elapsed >= 800L) {
+              handler.postDelayed(doRetryLaunch, minWaitMs);
+            } else {
+              handler.postDelayed(this, 20L);
+            }
+          }
+        };
+    handler.postDelayed(pollUnbind, 20L);
     return true;
   }
 
