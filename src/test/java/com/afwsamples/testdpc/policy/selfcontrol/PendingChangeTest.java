@@ -3250,4 +3250,52 @@ public class PendingChangeTest {
           .isEqualTo(20);
     }
   }
+
+  @Test
+  public void accessibilityAutoReEnableRespectsLockAndDisableActionUsesBaselineVault() {
+    assertThat(SelfControlManager.shouldAutoReEnableSelfAccessibility(false, false)).isFalse();
+    assertThat(SelfControlManager.shouldAutoReEnableSelfAccessibility(true, false)).isTrue();
+    assertThat(SelfControlManager.shouldAutoReEnableSelfAccessibility(false, true)).isTrue();
+
+    assertThat(SelfControlManager.shouldWriteAccessibilityEnabledFlag(false, false, 0)).isFalse();
+    assertThat(SelfControlManager.shouldWriteAccessibilityEnabledFlag(false, true, 0)).isTrue();
+    assertThat(SelfControlManager.shouldWriteAccessibilityEnabledFlag(false, true, 1)).isFalse();
+    assertThat(SelfControlManager.shouldWriteAccessibilityEnabledFlag(true, false, 0)).isTrue();
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE, ""))
+        .isEqualTo("baseline_vault_self");
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                0,
+                20,
+                Collections.emptySet(),
+                true,
+                SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+                ""))
+        .isEqualTo(20);
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                0,
+                0,
+                Collections.emptySet(),
+                true,
+                SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+                ""))
+        .isEqualTo(0);
+
+    SelfControlManager.PendingChange disableChange =
+        new SelfControlManager.PendingChange(
+            SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+            SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+            "",
+            "true",
+            "Disable CoreDPC Accessibility Service & Auto-Recovery",
+            1000L,
+            2000L,
+            false);
+    assertThat(SelfControlManager.getPendingActionCategoryLabel(disableChange))
+        .isEqualTo("Disable CoreDPC Accessibility Service");
+  }
 }

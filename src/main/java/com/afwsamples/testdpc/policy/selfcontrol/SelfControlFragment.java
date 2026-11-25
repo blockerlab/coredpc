@@ -1284,7 +1284,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
               .isServiceConnected();
       boolean serviceActive = serviceConfigured && serviceConnected;
-      if (serviceConfigured && !serviceConnected) {
+      if (serviceConfigured
+          && !serviceConnected
+          && !SelfControlManager.isBankingA11yPauseActive(context)) {
         SelfControlManager.healStuckAccessibilityServices(context, false, "UI-ZombieDetected");
       }
       boolean locked = SelfControlManager.isLockAccessibilityInSettingsEnabled(context);
@@ -1293,6 +1295,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if (serviceActive
           && !locked
           && !bootstrapped
+          && !SelfControlManager.hasLockAccessibilityInSettingsPreference(context)
           && !SelfControlManager.hasPendingChange(
               context, SelfControlManager.ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS)) {
         SelfControlManager.setLockAccessibilityInSettingsDirect(context, true);
@@ -5007,7 +5010,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 return;
               }
               if (!serviceActive
-                  && SelfControlManager.tryAutoReEnableAccessibilityService(activity)) {
+                  && SelfControlManager.tryAutoReEnableAccessibilityService(activity, true)) {
                 Toast.makeText(
                         activity,
                         "Screen Accessibility Guard enabled automatically!",
@@ -5023,11 +5026,33 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               }
             }));
 
+    if (serviceActive || serviceConfigured || bankingPaused) {
+      int disableDelayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE, "");
+      String disableSub =
+          disableDelayMin > 0
+              ? ("Turns OFF CoreDPC's Accessibility Service & auto-recovery after your "
+                  + formatMinutesLabel(disableDelayMin)
+                  + " cooldown delay.")
+              : "Turns OFF CoreDPC's Accessibility Service & auto-recovery immediately.";
+      sc.body.addView(
+          SelfControlDialogUi.createActionCard(
+              activity,
+              "⏹️ Disable CoreDPC Accessibility Service",
+              disableSub,
+              true,
+              () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                handleDisableAccessibilityServiceRequest();
+              }));
+    }
+
     sc.body.addView(
         SelfControlDialogUi.createSwitchCard(
             activity,
             "Lock CoreDPC Accessibility Service in Settings",
-            "Blocks opening CoreDPC's own Accessibility row/toggle page inside Settings while leaving other apps' Installed Apps list usable.",
+            "Blocks turning off CoreDPC in Settings and auto-re-enables CoreDPC if disabled. Turn OFF (after cooldown) to disable auto-recovery.",
             locked,
             (sw, newVal) -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -7371,6 +7396,57 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           getString(
               R.string.self_control_pending_lock_accessibility,
               enable ? "Enable" : "Disable"));
+    }
+  }
+
+  private void handleDisableAccessibilityServiceRequest() {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    int delayMin =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE, "");
+    if (delayMin == 0) {
+      new AlertDialog.Builder(activity)
+          .setTitle("Disable CoreDPC Accessibility Service?")
+          .setMessage(
+              "This turns off CoreDPC's Accessibility Service and stops auto-recovery until you turn it back on. Screen keyword filtering and Settings anti-tamper shields will pause while disabled.")
+          .setPositiveButton(
+              "Disable",
+              (d, w) -> {
+                if (!isHostAlive(activity)) {
+                  return;
+                }
+                boolean ok = SelfControlManager.disableAccessibilityGuardServiceDirect(activity);
+                if (ok) {
+                  Toast.makeText(
+                          activity,
+                          "CoreDPC Accessibility Service disabled",
+                          Toast.LENGTH_SHORT)
+                      .show();
+                } else {
+                  Toast.makeText(
+                          activity,
+                          "Settings lock unlocked — disable CoreDPC in Android Accessibility Settings",
+                          Toast.LENGTH_LONG)
+                      .show();
+                  try {
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                  } catch (Exception e) {
+                    Log.w(TAG, "Failed opening accessibility settings activity", e);
+                  }
+                }
+                refreshAllUi();
+              })
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+    } else {
+      confirmAndQueuePendingChange(
+          SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+          "",
+          "true",
+          "Disable CoreDPC Accessibility Service & Auto-Recovery");
     }
   }
 

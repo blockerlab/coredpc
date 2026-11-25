@@ -422,6 +422,8 @@ public class SelfControlManager {
       "set_lock_accessibility_settings";
   public static final String ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS =
       "set_lock_a11y_installed_apps";
+  public static final String ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE =
+      "disable_accessibility_service";
   public static final String ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS =
       "set_lock_special_access_settings";
   public static final String ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS =
@@ -1194,6 +1196,7 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_PROTECTED_COMPANIONS:
       case ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS:
       case ACTION_TYPE_SET_PROTECTED_GUARD_BOX_ACTION:
+      case ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE:
       case ACTION_TYPE_SET_BASELINE_FLOOR:
       case ACTION_TYPE_SET_BASELINE_POLICIES:
       case ACTION_TYPE_EMERGENCY_RESET:
@@ -3038,7 +3041,7 @@ public class SelfControlManager {
     }
     removePendingChange(context, ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS);
     if (enabled) {
-      tryAutoReEnableAccessibilityService(context);
+      tryAutoReEnableAccessibilityService(context, true);
     }
     reconcileAccessibilityTamperGuard(context);
   }
@@ -3873,7 +3876,7 @@ public class SelfControlManager {
             try {
               sIsHealingAccessibility.set(false);
               getPrefs(appContext).edit().remove(KEY_A11Y_HEAL_PENDING_MS).commit();
-              tryAutoReEnableAccessibilityService(appContext);
+              tryAutoReEnableAccessibilityService(appContext, selfNeedsHeal);
               Log.i(TAG, "Completed Phase 2 of Accessibility Service self-heal (" + reason + ")");
             } catch (Throwable t) {
               sIsHealingAccessibility.set(false);
@@ -3899,8 +3902,64 @@ public class SelfControlManager {
     } else {
       sIsHealingAccessibility.set(false);
       getPrefs(appContext).edit().remove(KEY_A11Y_HEAL_PENDING_MS).commit();
-      tryAutoReEnableAccessibilityService(appContext);
+      tryAutoReEnableAccessibilityService(appContext, selfNeedsHeal);
     }
+  }
+
+  static boolean shouldAutoReEnableSelfAccessibility(
+      boolean lockEnabled, boolean forceEnableSelf) {
+    return forceEnableSelf || lockEnabled;
+  }
+
+  static boolean shouldWriteAccessibilityEnabledFlag(
+      boolean hasMissingServices, boolean hasConfiguredServices, int currentA11yEnabled) {
+    return hasMissingServices || (hasConfiguredServices && currentA11yEnabled != 1);
+  }
+
+  /**
+   * Cooldown-gated clean turn-off for CoreDPC's own Accessibility Service: unlocks Settings
+   * auto-recovery, clears any pending heal/banking pause state, unbinds the service, and removes it
+   * from {@link Settings.Secure#ENABLED_ACCESSIBILITY_SERVICES}.
+   */
+  public static boolean disableAccessibilityGuardServiceDirect(Context context) {
+    if (context == null) {
+      return false;
+    }
+    Context appCtx =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    SharedPreferences prefs = getPrefs(appCtx);
+    boolean wasBankingPaused = isBankingA11yPauseActive(appCtx);
+    applyLockAccessibilityInSettingsPrefs(prefs, false);
+    prefs
+        .edit()
+        .putBoolean("accessibility_tamper_armed", false)
+        .remove(KEY_A11Y_HEAL_PENDING_MS)
+        .remove(KEY_A11Y_UNCONNECTED_SINCE_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG)
+        .remove(KEY_BANKING_A11Y_PAUSE_STARTED_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_UNTIL_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_GRACE_UNTIL_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_SAW_FG)
+        .remove(KEY_BANKING_A11Y_PAUSE_LAST_EVENT_MS)
+        .remove(KEY_BANKING_A11Y_PAUSE_SAVED_SERVICES)
+        .commit();
+    if (wasBankingPaused && Util.SDK_INT >= VERSION_CODES.O) {
+      DeviceAdminService.notifyBankingPauseEnded(appCtx);
+    }
+    removePendingChange(appCtx, ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS);
+    removePendingChange(appCtx, ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE);
+
+    boolean selfDisabled = SelfControlAccessibilityService.disableSelfForBankingPause();
+    ComponentName cn = new ComponentName(appCtx, SelfControlAccessibilityService.class);
+    String existing =
+        Settings.Secure.getString(
+            appCtx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    String remaining =
+        removeComponentFromAccessibilityServicesList(
+            existing, cn.flattenToString(), cn.flattenToShortString());
+    boolean wrote = writeEnabledAccessibilityServicesSetting(appCtx, remaining);
+    reconcileAccessibilityTamperGuard(appCtx);
+    return wrote || selfDisabled || !isAccessibilityGuardServiceEnabled(appCtx);
   }
 
   /**
@@ -3915,6 +3974,11 @@ public class SelfControlManager {
    * @return {@code true} if the Accessibility Service is now enabled.
    */
   public static boolean tryAutoReEnableAccessibilityService(Context context) {
+    return tryAutoReEnableAccessibilityService(context, false);
+  }
+
+  public static boolean tryAutoReEnableAccessibilityService(
+      Context context, boolean forceEnableSelf) {
     if (sIsHealingAccessibility.get() || isBankingA11yPauseActive(context)) {
       return false;
     }
@@ -3942,7 +4006,10 @@ public class SelfControlManager {
     String zombieCompanionPkg = null;
 
     if (coreDpcMissing) {
-      missingServices.add(flatFull);
+      if (shouldAutoReEnableSelfAccessibility(
+          isLockAccessibilityInSettingsEnabled(context), forceEnableSelf)) {
+        missingServices.add(flatFull);
+      }
     } else if (!SelfControlAccessibilityService.isServiceConnected()
         && !isWithinAccessibilityBindingGraceWindow()) {
       // CoreDPC is configured in Settings.Secure, but the binder is dead or unbound (zombie state from process kill)
@@ -4021,7 +4088,8 @@ public class SelfControlManager {
         Settings.Secure.getInt(
             context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0);
 
-    if (!missingServices.isEmpty() || a11yEnabled != 1) {
+    if (shouldWriteAccessibilityEnabledFlag(
+        !missingServices.isEmpty(), !currentList.isEmpty(), a11yEnabled)) {
       if (sIsHealingAccessibility.get()) {
         return false;
       }
@@ -4865,7 +4933,7 @@ public class SelfControlManager {
               mergeAccessibilityServicesLists(current, savedServices), cn.flattenToString());
       writeEnabledAccessibilityServicesSetting(appCtx, restored);
     }
-    tryAutoReEnableAccessibilityService(appCtx);
+    tryAutoReEnableAccessibilityService(appCtx, true);
     scheduleNextExactReconcileAlarm(appCtx);
     if (Util.SDK_INT >= VERSION_CODES.O) {
       DeviceAdminService.notifyBankingPauseEnded(appCtx);
@@ -10814,6 +10882,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE:
+        disableAccessibilityGuardServiceDirect(context);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
         setLockAccessibilityInstalledAppsDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
@@ -11561,7 +11634,7 @@ public class SelfControlManager {
     };
   }
 
-  private static String getPendingActionCategoryLabel(PendingChange change) {
+  static String getPendingActionCategoryLabel(PendingChange change) {
     if (change == null || change.actionType == null) {
       return "Policy Change";
     }
@@ -11612,6 +11685,8 @@ public class SelfControlManager {
         return "Allowed Search Engines";
       case ACTION_TYPE_SET_LOCKED_SPECIAL_PERMISSIONS:
         return "Locked Special App Access Categories";
+      case ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE:
+        return "Disable CoreDPC Accessibility Service";
       case ACTION_TYPE_SET_PACK_SUB_CATEGORIES:
         return "Built-in Pack Sub-Categories";
       case ACTION_TYPE_UNSUSPEND_APP:
@@ -12007,6 +12082,8 @@ public class SelfControlManager {
           return "Resets policies & revokes Device/Profile Owner authority";
         case ACTION_TYPE_TRANSFER_OWNERSHIP:
           return "Opens 30-minute window to transfer Device Owner";
+        case ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE:
+          return "Turns OFF CoreDPC Accessibility Service & Settings auto-recovery";
         default: {
           Boolean curBool = getBooleanCurrentValueForAction(context, change.actionType);
           if (curBool != null) {

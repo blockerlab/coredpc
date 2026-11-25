@@ -63,8 +63,11 @@ public class BootReceiver extends BroadcastReceiver {
                     SelfControlManager.endBankingA11yPause(safeContext, "System reboot");
                   }
                   if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                    boolean shouldBounceSelf =
+                        SelfControlManager.isLockAccessibilityInSettingsEnabled(safeContext)
+                            || SelfControlManager.isAccessibilityGuardServiceEnabled(safeContext);
                     SelfControlManager.healStuckAccessibilityServices(
-                        safeContext, true, "ACTION_MY_PACKAGE_REPLACED");
+                        safeContext, shouldBounceSelf, "ACTION_MY_PACKAGE_REPLACED");
                   } else {
                     SelfControlManager.reconcileAccessibilityTamperGuard(safeContext);
                     if (!SelfControlAccessibilityService.isServiceConnected()
