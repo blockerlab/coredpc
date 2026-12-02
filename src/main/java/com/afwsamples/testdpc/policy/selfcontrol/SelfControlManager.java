@@ -8703,6 +8703,76 @@ public class SelfControlManager {
     return filtered;
   }
 
+  static List<String> buildSharedHostDohBypassBlockPatterns(
+      String lockedPrivateDnsHost, String browserDohMode, String browserDohTemplate) {
+    String cleanLockedHost = lockedPrivateDnsHost != null ? lockedPrivateDnsHost.trim() : "";
+    boolean hasFilteringPrivateDns =
+        !cleanLockedHost.isEmpty()
+            && !DNS_MODE_LOCKED_OFF.equalsIgnoreCase(cleanLockedHost)
+            && !DNS_MODE_LOCKED_AUTOMATIC.equalsIgnoreCase(cleanLockedHost);
+    String cleanDohMode = browserDohMode != null ? browserDohMode.trim() : "";
+    String cleanTemplate = browserDohTemplate != null ? browserDohTemplate.trim() : "";
+    boolean hasBrowserDoh = !cleanDohMode.isEmpty() && !"off".equalsIgnoreCase(cleanDohMode);
+    if (!hasFilteringPrivateDns && !hasBrowserDoh) {
+      return Collections.emptyList();
+    }
+
+    String[] baseRogueHosts = {
+      "dns.google",
+      "cloudflare-dns.com",
+      "dns.quad9.net",
+      "dns.nextdns.io",
+      "dns-unfiltered.adguard-dns.com",
+      "dns.adguard.com"
+    };
+
+    Set<String> blocked = new java.util.LinkedHashSet<>();
+    if (!hasBrowserDoh || cleanTemplate.isEmpty()) {
+      blocked.add("doh.cleanbrowsing.org");
+      blocked.add("freedns.controld.com");
+      for (String rogue : baseRogueHosts) {
+        blocked.add(rogue);
+      }
+      return new ArrayList<>(blocked);
+    }
+
+    String lowerTemplate = cleanTemplate.toLowerCase(Locale.US);
+    String activeHost = "";
+    try {
+      String parseable = cleanTemplate.replace("{?dns}", "");
+      String host = new java.net.URI(parseable).getHost();
+      if (host != null) {
+        activeHost = host.trim().toLowerCase(Locale.US);
+      }
+    } catch (Exception ignored) {
+    }
+
+    if (lowerTemplate.contains("doh.cleanbrowsing.org")) {
+      if (lowerTemplate.contains("/doh/family-filter")) {
+        blocked.add("doh.cleanbrowsing.org/doh/adult-filter*");
+        blocked.add("doh.cleanbrowsing.org/doh/security-filter*");
+      } else if (lowerTemplate.contains("/doh/adult-filter")) {
+        blocked.add("doh.cleanbrowsing.org/doh/security-filter*");
+      }
+    } else {
+      blocked.add("doh.cleanbrowsing.org");
+    }
+
+    if (lowerTemplate.contains("freedns.controld.com/family")) {
+      blocked.add("freedns.controld.com/p0*");
+      blocked.add("freedns.controld.com/p1*");
+      blocked.add("freedns.controld.com/p2*");
+      blocked.add("freedns.controld.com/p3*");
+    }
+
+    for (String rogue : baseRogueHosts) {
+      if (!rogue.equalsIgnoreCase(activeHost)) {
+        blocked.add(rogue);
+      }
+    }
+    return new ArrayList<>(blocked);
+  }
+
   private static List<String> buildEffectiveBlockedUrls(
       Context context, UrlBlocklistQuotaInfo[] quotaOut) {
     List<String> customList =
@@ -8746,6 +8816,11 @@ public class SelfControlManager {
       systemFixed.add("t.me/+*");
       systemFixed.add("telegram.me/joinchat*");
     }
+    systemFixed.addAll(
+        buildSharedHostDohBypassBlockPatterns(
+            getLockedPrivateDnsHost(context),
+            getBrowserDohMode(context),
+            getBrowserDohTemplate(context)));
     boolean adultPackOn = isBuiltinAdultPackEnabled(context);
     int seUrlBudget =
         Math.min(

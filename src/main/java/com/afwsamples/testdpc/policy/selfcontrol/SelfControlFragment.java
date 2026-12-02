@@ -2361,7 +2361,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private static final String[] DNS_PROVIDER_DOH_TEMPLATES = {
     "https://doh.cleanbrowsing.org/doh/family-filter{?dns}",
     "https://doh.cleanbrowsing.org/doh/adult-filter{?dns}",
-    "https://dns.adguard.com/dns-query",
+    "https://family.adguard-dns.com/dns-query",
     "https://family.cloudflare-dns.com/dns-query",
     "https://family.dns.mullvad.net/dns-query",
     "https://freedns.controld.com/family",

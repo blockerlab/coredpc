@@ -3705,4 +3705,28 @@ public class PendingChangeTest {
             SelfControlManager.hasRecentStartupCrashInEvents(bankingPkg, start, recoveredCleanly))
         .isFalse();
   }
+
+  @Test
+  public void sharedHostDohBypassPatternsBlockLooserCleanBrowsingAndRogueEndpoints() {
+    List<String> cbFamilySecure =
+        SelfControlManager.buildSharedHostDohBypassBlockPatterns(
+            "family-filter-dns.cleanbrowsing.org",
+            "secure",
+            "https://doh.cleanbrowsing.org/doh/family-filter{?dns}");
+    assertThat(cbFamilySecure).contains("doh.cleanbrowsing.org/doh/adult-filter*");
+    assertThat(cbFamilySecure).contains("doh.cleanbrowsing.org/doh/security-filter*");
+    assertThat(cbFamilySecure).contains("dns.google");
+    assertThat(cbFamilySecure).contains("dns.nextdns.io");
+    assertThat(cbFamilySecure).doesNotContain("doh.cleanbrowsing.org");
+
+    List<String> dotOnlyBrowserDohOff =
+        SelfControlManager.buildSharedHostDohBypassBlockPatterns(
+            "family-filter-dns.cleanbrowsing.org", "off", "");
+    assertThat(dotOnlyBrowserDohOff).contains("doh.cleanbrowsing.org");
+    assertThat(dotOnlyBrowserDohOff).contains("dns.nextdns.io");
+
+    List<String> unlocked =
+        SelfControlManager.buildSharedHostDohBypassBlockPatterns("", "off", "");
+    assertThat(unlocked).isEmpty();
+  }
 }
