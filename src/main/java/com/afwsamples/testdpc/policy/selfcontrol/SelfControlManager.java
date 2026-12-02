@@ -8711,66 +8711,24 @@ public class SelfControlManager {
             && !DNS_MODE_LOCKED_OFF.equalsIgnoreCase(cleanLockedHost)
             && !DNS_MODE_LOCKED_AUTOMATIC.equalsIgnoreCase(cleanLockedHost);
     String cleanDohMode = browserDohMode != null ? browserDohMode.trim() : "";
-    String cleanTemplate = browserDohTemplate != null ? browserDohTemplate.trim() : "";
     boolean hasBrowserDoh = !cleanDohMode.isEmpty() && !"off".equalsIgnoreCase(cleanDohMode);
     if (!hasFilteringPrivateDns && !hasBrowserDoh) {
       return Collections.emptyList();
     }
 
-    String[] baseRogueHosts = {
-      "dns.google",
-      "cloudflare-dns.com",
-      "dns.quad9.net",
-      "dns.nextdns.io",
-      "dns-unfiltered.adguard-dns.com",
-      "dns.adguard.com"
-    };
-
-    Set<String> blocked = new java.util.LinkedHashSet<>();
-    if (!hasBrowserDoh || cleanTemplate.isEmpty()) {
-      blocked.add("doh.cleanbrowsing.org");
-      blocked.add("freedns.controld.com");
-      for (String rogue : baseRogueHosts) {
-        blocked.add(rogue);
-      }
-      return new ArrayList<>(blocked);
-    }
-
-    String lowerTemplate = cleanTemplate.toLowerCase(Locale.US);
-    String activeHost = "";
-    try {
-      String parseable = cleanTemplate.replace("{?dns}", "");
-      String host = new java.net.URI(parseable).getHost();
-      if (host != null) {
-        activeHost = host.trim().toLowerCase(Locale.US);
-      }
-    } catch (Exception ignored) {
-    }
-
-    if (lowerTemplate.contains("doh.cleanbrowsing.org")) {
-      if (lowerTemplate.contains("/doh/family-filter")) {
-        blocked.add("doh.cleanbrowsing.org/doh/adult-filter*");
-        blocked.add("doh.cleanbrowsing.org/doh/security-filter*");
-      } else if (lowerTemplate.contains("/doh/adult-filter")) {
-        blocked.add("doh.cleanbrowsing.org/doh/security-filter*");
-      }
-    } else {
-      blocked.add("doh.cleanbrowsing.org");
-    }
-
-    if (lowerTemplate.contains("freedns.controld.com/family")) {
-      blocked.add("freedns.controld.com/p0*");
-      blocked.add("freedns.controld.com/p1*");
-      blocked.add("freedns.controld.com/p2*");
-      blocked.add("freedns.controld.com/p3*");
-    }
-
-    for (String rogue : baseRogueHosts) {
-      if (!rogue.equalsIgnoreCase(activeHost)) {
-        blocked.add(rogue);
-      }
-    }
-    return new ArrayList<>(blocked);
+    // Always block the whole shared-host DoH endpoints in browser URLBlocklist even when
+    // forceBrowserDoH / secure mode points at CleanBrowsing/NextDNS/ControlD: Chromium's native
+    // C++ DNS resolver uses DnsOverHttpsTemplates directly below tab/navigation URLBlocklist,
+    // and dashboards live on separate domains (my.cleanbrowsing.org, my.nextdns.io, controld.com).
+    return Arrays.asList(
+        "cloudflare-dns.com",
+        "dns-unfiltered.adguard-dns.com",
+        "dns.adguard.com",
+        "dns.google",
+        "dns.nextdns.io",
+        "dns.quad9.net",
+        "doh.cleanbrowsing.org",
+        "freedns.controld.com");
   }
 
   private static List<String> buildEffectiveBlockedUrls(

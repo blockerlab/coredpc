@@ -3707,17 +3707,25 @@ public class PendingChangeTest {
   }
 
   @Test
-  public void sharedHostDohBypassPatternsBlockLooserCleanBrowsingAndRogueEndpoints() {
+  public void sharedHostDohBypassPatternsBlockWholeSharedHostsAndCustomPathsWhenLocked() {
     List<String> cbFamilySecure =
         SelfControlManager.buildSharedHostDohBypassBlockPatterns(
             "family-filter-dns.cleanbrowsing.org",
             "secure",
             "https://doh.cleanbrowsing.org/doh/family-filter{?dns}");
-    assertThat(cbFamilySecure).contains("doh.cleanbrowsing.org/doh/adult-filter*");
-    assertThat(cbFamilySecure).contains("doh.cleanbrowsing.org/doh/security-filter*");
+    assertThat(cbFamilySecure).contains("doh.cleanbrowsing.org");
+    assertThat(cbFamilySecure).contains("freedns.controld.com");
     assertThat(cbFamilySecure).contains("dns.google");
     assertThat(cbFamilySecure).contains("dns.nextdns.io");
-    assertThat(cbFamilySecure).doesNotContain("doh.cleanbrowsing.org");
+    assertThat(cbFamilySecure).doesNotContain("my.cleanbrowsing.org");
+
+    List<String> customCleanBrowsingSecure =
+        SelfControlManager.buildSharedHostDohBypassBlockPatterns(
+            "",
+            "secure",
+            "https://doh.cleanbrowsing.org/doh/my-custom-profile/{?dns}");
+    assertThat(customCleanBrowsingSecure).contains("doh.cleanbrowsing.org");
+    assertThat(customCleanBrowsingSecure).contains("dns.nextdns.io");
 
     List<String> dotOnlyBrowserDohOff =
         SelfControlManager.buildSharedHostDohBypassBlockPatterns(
