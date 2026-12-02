@@ -153,7 +153,7 @@ def main() -> None:
         f"| `unmanaged_proxy_browsers.txt` | {counts['unmanaged_proxy_browsers.txt']} | Android package IDs of unmanaged/proxy browsers (`SelfControlManager.java` + `known_bypass_catalog.json`) |",
         "",
         "## Raw Import URLs",
-        "- **GitLab (`origin`):** `https://gitlab.com/blockerguy/coredpc/-/raw/main/lists/<filename>`",
+        "- **GitLab (`origin`):** `https://gitlab.com/blockerlab/coredpc/-/raw/main/lists/<filename>`",
         "- **GitHub (if mirrored):** `https://raw.githubusercontent.com/<owner>/<repo>/main/lists/<filename>`",
         "",
     ]

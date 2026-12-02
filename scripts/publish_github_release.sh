@@ -110,7 +110,7 @@ else
   echo "   git push $TARGET_REMOTE $TAG"
   echo ""
   echo "2. Create a Release on GitLab:"
-  echo "   - Open https://gitlab.com/blockerguy/coredpc/-/releases -> 'New release'"
+  echo "   - Open https://gitlab.com/blockerlab/coredpc/-/releases -> 'New release'"
   echo "   - Choose tag: $TAG"
   echo "   - Title: $TITLE"
   echo "   - Drag & drop $OUTPUT_APK and $SHA256_FILE into Release assets"

@@ -26,5 +26,5 @@ python3 scripts/export_lists.py
 | `unmanaged_proxy_browsers.txt` | 1279 | Android package IDs of unmanaged/proxy browsers (`SelfControlManager.java` + `known_bypass_catalog.json`) |
 
 ## Raw Import URLs
-- **GitLab (`origin`):** `https://gitlab.com/blockerguy/coredpc/-/raw/main/lists/<filename>`
+- **GitLab (`origin`):** `https://gitlab.com/blockerlab/coredpc/-/raw/main/lists/<filename>`
 - **GitHub (if mirrored):** `https://raw.githubusercontent.com/<owner>/<repo>/main/lists/<filename>`

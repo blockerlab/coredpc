@@ -1877,18 +1877,24 @@ public class PendingChangeTest {
 
   @Test
   public void gitLabRepoNormalization_resolvesEndpointsAndEnforcesHttps() {
-    assertThat(GitHubUpdateManager.DEFAULT_REPO_SLUG).isEqualTo("blockerguy/coredpc");
-    assertThat(GitHubUpdateManager.normalizeRepoSlug("")).isEqualTo("blockerguy/coredpc");
+    assertThat(GitHubUpdateManager.DEFAULT_REPO_SLUG).isEqualTo("blockerlab/coredpc");
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("")).isEqualTo("blockerlab/coredpc");
+    assertThat(GitHubUpdateManager.normalizeRepoSlug("blockerlab/coredpc.git"))
+        .isEqualTo("blockerlab/coredpc");
     assertThat(GitHubUpdateManager.normalizeRepoSlug("blockerguy/coredpc.git"))
-        .isEqualTo("blockerguy/coredpc");
+        .isEqualTo("blockerlab/coredpc");
 
     GitHubUpdateManager.RepoEndpoint gl =
-        GitHubUpdateManager.resolveRepoEndpoint("http://gitlab.com/blockerguy/coredpc/-/releases");
+        GitHubUpdateManager.resolveRepoEndpoint("http://gitlab.com/blockerlab/coredpc/-/releases");
     assertThat(gl.isGitHub).isFalse();
-    assertThat(gl.slug).isEqualTo("blockerguy/coredpc");
+    assertThat(gl.slug).isEqualTo("blockerlab/coredpc");
     assertThat(gl.apiUrl)
-        .isEqualTo("https://gitlab.com/api/v4/projects/blockerguy%2Fcoredpc/releases?per_page=5");
-    assertThat(gl.webBaseUrl).isEqualTo("https://gitlab.com/blockerguy/coredpc");
+        .isEqualTo("https://gitlab.com/api/v4/projects/blockerlab%2Fcoredpc/releases?per_page=5");
+    assertThat(gl.webBaseUrl).isEqualTo("https://gitlab.com/blockerlab/coredpc");
+
+    GitHubUpdateManager.RepoEndpoint legacyGl =
+        GitHubUpdateManager.resolveRepoEndpoint("http://gitlab.com/blockerguy/coredpc/-/releases");
+    assertThat(legacyGl.slug).isEqualTo("blockerlab/coredpc");
 
     GitHubUpdateManager.RepoEndpoint gh =
         GitHubUpdateManager.resolveRepoEndpoint("https://github.com/example-org/custom-dpc");
@@ -1902,11 +1908,11 @@ public class PendingChangeTest {
     String insecureJson =
         "[{\"tag_name\":\"v9.0.19\",\"name\":\"Release 9.0.19\","
             + "\"assets\":{\"links\":[{\"name\":\"TestDPC-Policy-Release.apk\","
-            + "\"direct_asset_url\":\"http://gitlab.com/blockerguy/coredpc/-/releases/v9.0.19/downloads/TestDPC-Policy-Release.apk\"}]}}]";
+            + "\"direct_asset_url\":\"http://gitlab.com/blockerlab/coredpc/-/releases/v9.0.19/downloads/TestDPC-Policy-Release.apk\"}]}}]";
     boolean threw = false;
     try {
       GitHubUpdateManager.parseReleaseJson(
-          insecureJson, "https://gitlab.com/blockerguy/coredpc", "9.0.18");
+          insecureJson, "https://gitlab.com/blockerlab/coredpc", "9.0.18");
     } catch (java.io.IOException expected) {
       threw = true;
     }
@@ -1918,26 +1924,26 @@ public class PendingChangeTest {
     String gitlabJson =
         "[{\"tag_name\":\"v9.0.18\",\"name\":\"CoreDPC v9.0.18\",\"description\":\"Changelog line\","
             + "\"assets\":{\"links\":[{\"name\":\"TestDPC-Policy-Release.apk\","
-            + "\"direct_asset_url\":\"https://gitlab.com/blockerguy/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk\"}]}}]";
+            + "\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk\"}]}}]";
     GitHubUpdateManager.ReleaseInfo rel =
         GitHubUpdateManager.parseReleaseJson(
-            gitlabJson, "https://gitlab.com/blockerguy/coredpc", "9.0.17");
+            gitlabJson, "https://gitlab.com/blockerlab/coredpc", "9.0.17");
     assertThat(rel.tagName).isEqualTo("v9.0.18");
     assertThat(rel.changelog).isEqualTo("Changelog line");
     assertThat(rel.isNewer).isTrue();
     assertThat(rel.downloadUrl)
         .isEqualTo(
-            "https://gitlab.com/blockerguy/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk");
+            "https://gitlab.com/blockerlab/coredpc/-/releases/v9.0.18/downloads/TestDPC-Policy-Release.apk");
 
     String markdownUploadJson =
         "[{\"tag_name\":\"v9.0.19\",\"name\":\"Release 9.0.19\","
             + "\"description\":\"Download: [APK](/uploads/abc123def/TestDPC-Policy-Release.apk)\"}]";
     GitHubUpdateManager.ReleaseInfo mdRel =
         GitHubUpdateManager.parseReleaseJson(
-            markdownUploadJson, "https://gitlab.com/blockerguy/coredpc", "9.0.18");
+            markdownUploadJson, "https://gitlab.com/blockerlab/coredpc", "9.0.18");
     assertThat(mdRel.isNewer).isTrue();
     assertThat(mdRel.downloadUrl)
-        .isEqualTo("https://gitlab.com/blockerguy/coredpc/uploads/abc123def/TestDPC-Policy-Release.apk");
+        .isEqualTo("https://gitlab.com/blockerlab/coredpc/uploads/abc123def/TestDPC-Policy-Release.apk");
   }
 
   @Test

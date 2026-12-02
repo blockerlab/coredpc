@@ -181,7 +181,7 @@ def main():
         download_url = f"http://{local_ip}:{args.port}/{apk_filename}"
     else:
         # Default placeholder pointing to standard GitLab release permalink pattern
-        download_url = f"https://gitlab.com/blockerguy/coredpc/-/releases/permalink/latest/downloads/{apk_filename}"
+        download_url = f"https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/{apk_filename}"
 
     is_permalink_latest = "/permalink/latest/" in download_url
     apk_exists = os.path.exists(args.apk)

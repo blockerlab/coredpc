@@ -172,7 +172,7 @@ public class GitHubUpdateManager {
     void onError(String error);
   }
 
-  public static final String DEFAULT_REPO_SLUG = "blockerguy/coredpc";
+  public static final String DEFAULT_REPO_SLUG = "blockerlab/coredpc";
 
   static final class RepoEndpoint {
     final String slug;
@@ -204,6 +204,16 @@ public class GitHubUpdateManager {
     cleaned = cleaned.replaceAll("^/+|/+$", "");
     if (cleaned.isEmpty()) {
       return DEFAULT_REPO_SLUG;
+    }
+    // Migrate legacy blockerguy/coredpc slug/URLs cleanly to blockerlab/coredpc.
+    String lowerCleaned = cleaned.toLowerCase(Locale.ROOT);
+    if (lowerCleaned.equals("blockerguy/coredpc")) {
+      return DEFAULT_REPO_SLUG;
+    }
+    int legacyIdx = lowerCleaned.indexOf("gitlab.com/blockerguy/coredpc");
+    if (legacyIdx >= 0) {
+      int endIdx = legacyIdx + "gitlab.com/blockerguy/coredpc".length();
+      cleaned = cleaned.substring(0, legacyIdx) + "gitlab.com/blockerlab/coredpc" + cleaned.substring(endIdx);
     }
     return cleaned;
   }

@@ -2536,7 +2536,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     final EditText input =
         SelfControlDialogUi.createStyledInput(
             activity,
-            "e.g. blockerguy/coredpc",
+            "e.g. blockerlab/coredpc",
             GitHubUpdateManager.getRepoSlug(activity));
     sc.body.addView(input);
 

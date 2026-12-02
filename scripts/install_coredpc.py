@@ -34,7 +34,7 @@ A11Y_SERVICE_COMPONENT = (
     "com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
 )
 PERMISSION_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS"
-GITLAB_REPO = "blockerguy/coredpc"
+GITLAB_REPO = "blockerlab/coredpc"
 
 
 class Colors:

@@ -1450,7 +1450,7 @@
     <string name="self_control_pending_search_engine_mode">Change Search Engine Restriction Mode</string>
     <string name="self_control_pending_allowed_search_engines">Modify Allowed Search Engines List</string>
     <string name="self_control_github_repo_title">GitLab Repository Source</string>
-    <string name="self_control_github_repo_info">Specify the GitLab repository hosting your production APK releases (e.g. blockerguy/coredpc).\n\nCoreDPC checks this repository for new releases and updates itself silently in the background using Device Owner PackageInstaller.</string>
+    <string name="self_control_github_repo_info">Specify the GitLab repository hosting your production APK releases (e.g. blockerlab/coredpc).\n\nCoreDPC checks this repository for new releases and updates itself silently in the background using Device Owner PackageInstaller.</string>
     <string name="self_control_auto_update_title">Automatic Update Checks</string>
     <string name="self_control_auto_update_summary">Silently checks for new releases on GitLab in the background</string>
     <string name="self_control_check_update_title">Check for Updates Now</string>
