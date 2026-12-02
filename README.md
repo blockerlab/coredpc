@@ -1,55 +1,67 @@
-# CoreDPC (Enterprise Self-Control & Accountability DPC)
+# CoreDPC (Enterprise Self-Control & Accountability DPC for Android)
 
-**CoreDPC** is an enterprise-grade Android Device Policy Controller (built upon Android Enterprise and TestDPC APIs) designed for digital wellbeing, content filtering, and self-control.
+**Local-first, zero-telemetry Android Device Owner self-control, DNS/content filter, browser hardener, and tamper-resistant commitment locker.**
 
-By leveraging Android's native **Device Owner (DO)** architecture, CoreDPC enforces protection policies at the OS level, making rules tamper-resistant and protected against standard uninstallation, force-stopping, or settings bypasses.
+**CoreDPC** builds on Android's official **Device Policy Controller (Device Owner)** and Accessibility APIs to enforce protections directly at the OS level—stopping standard uninstalls, force-stops, Private DNS edits, and Settings bypasses with **zero cloud accounts, zero subscriptions, and zero telemetry**.
+
+Part of the open-source **CoreDPC / CoreGuard** ecosystem alongside [CoreGuard for macOS](https://gitlab.com/blockerlab/coreguard-mac) and [CoreGuard for Windows](https://gitlab.com/blockerlab/coreguard-windows), licensed under the **Apache License 2.0**.
 
 ---
 
-## Key Features
+## Key Features (Product Overview)
 
-* **Asymmetric Cooldown Delay Shield**
-  * Tightening protections (adding domain blocks, enforcing SafeSearch, enabling DNS filtering, or increasing the delay) takes effect **immediately**.
-  * Loosening protections or reducing the delay requires waiting out your configured **Cooldown Delay** (e.g. 5m, 15m, 1h, 6h, 12h, 24h, 48h). Once the countdown finishes, you have a 30-minute confirmation window to apply the change before the request expires automatically.
-  * **Minimum Delay for Critical Protections (Two-Tier Delay)**: Keep your everyday delay short (e.g. 0m or 5m) for normal app adjustments while enforcing a longer minimum delay floor on critical filters (Built-in Filter Pack, Unified DNS, SafeSearch, Accessibility Guard).
-  * **Emergency Override Passcode (Optional Backup)**: Rely purely on the Cooldown Delay, or optionally set a SHA-256 hashed backup passcode stored in a time-delayed vault (such as `lockbox.pluckeye.net`) or with a trusted person.
+### 1. Asymmetric Two-Tier Cooldown Delay Shield
+- **Instant Tightening, Delayed Loosening:** Adding domain blocks, turning on SafeSearch, locking DNS filtering, or raising cooldown delays applies **immediately**. Weakening protections, removing blocks, or shortening delays waits out your configured **Cooldown Delay** (`0m`–`48h`) and must be confirmed inside a 30-minute confirmation window once the countdown finishes.
+- **Two-Tier Delay Floors:** Keep a short delay for everyday adjustments while enforcing a higher **Minimum Delay Floor** on critical shields (Built-in Filter Pack, Unified DNS, SafeSearch, Accessibility Guard).
+- **Optional Emergency Override Passcode:** Rely purely on Cooldown Delay timers, or set an optional SHA-256 backup passcode stored safely with an accountability partner or time-delayed vault (such as `lockbox.pluckeye.net`).
 
-* **Unified DNS Filtering (System DoT & Browser DoH)**
-  * Automatically synchronizes **Android System Private DNS** (DNS-over-TLS across all apps) and **Browser Secure DNS** (DNS-over-HTTPS across Chrome, Edge, Brave, Cromite, and WebViews).
-  * Curated presets: CleanBrowsing Family, CleanBrowsing Adult, AdGuard Family, Cloudflare 1.1.1.3 Family, Mullvad Family, Control D Family, or any custom DoT/DoH resolver (such as NextDNS).
-  * **Public Wi-Fi / Captive Portal Sign-In Assist**: Hardware-verified portal check (`ConnectivityManager`) that only activates when a network genuinely requires captive portal sign-in and immediately re-locks your DNS filter as soon as internet access validates.
+### 2. Unified Filtering DNS (System DoT + Browser DoH) & Captive Portal Assist
+- **Synchronized OS & Browser Encrypted DNS:** Automatically pairs **Android System Private DNS** (DNS-over-TLS across every app) with **Browser Secure DNS** (DNS-over-HTTPS across Chrome, Edge, Brave, Cromite, and WebViews).
+- **Curated Providers & Custom Resolvers:** Choose CleanBrowsing Family, CleanBrowsing Adult, AdGuard Family, Cloudflare 1.1.1.3 Family, Mullvad Family, Control D Family, or custom DoT/DoH endpoints (such as NextDNS).
+- **Shared-Host DoH Bypass Protection:** Blocks whole shared-host DoH endpoints (`doh.cleanbrowsing.org`, `dns.nextdns.io`, `freedns.controld.com`, `dns.google`, `cloudflare-dns.com`, `dns.quad9.net`) in browser `URLBlocklist` whenever Private DNS or Browser DoH is enforced so looser or custom profile-ID DoH paths cannot be abused inside browser tabs—without affecting native DNS resolution or provider dashboards.
+- **Hardware-Verified Captive Portal Sign-In Assist:** Detects genuine captive portals via `ConnectivityManager`, grants a temporary sign-in window only when required, and re-locks Private DNS automatically as soon as internet access validates.
 
-* **Content, Keyword & Website Scanner**
-  * **Built-in Keyword & Domain Filter (22,300+ Rules)**: Curated adult domains, performer names, web proxies, AI-NSFW tools, and anonymous social viewers indexed in O(1) memory. Configurable to block built-in domains either as URL visits only or as on-screen keywords across apps.
-  * **Word-Boundary On-Screen Scanner**: Matches on strict word boundaries with safe-dictionary filtering so normal English words and system UI labels are never falsely blocked.
-  * **Unified Custom Blocklists & Whitelist**: Manage custom blocked websites, custom on-screen keywords, whitelisted domains/words, and safe/study app exemptions (Google Docs, Keep, Notion, Anki, etc.).
-  * **Blocked Events Audit Log**: Accessible from the top Action Bar (`Log` button) to inspect recent keyword, website, browser policy (`ERR_BLOCKED_BY_ADMINISTRATOR`), and DNS (`NXDOMAIN`) blocks.
+### 3. Content, Keyword & Website Scanner (22,300+ Built-In Rules)
+- **Built-In Adult, Proxy & AI-NSFW Packs:** Over 22,300+ curated adult domains, performer names, web proxies, AI-NSFW tools, Shorts/Reels filters, Telegram Adult Shield, and anonymous social viewers indexed in O(1) memory, plus auto-syncing remote community lists.
+- **Strict Word-Boundary & Safe-Dictionary Scanner:** Matches keywords on strict word boundaries with safe-dictionary exemptions so ordinary English words and system UI labels are not falsely flagged.
+- **Unified Allowlists & Audit Log:** Manage custom blocked sites/keywords, subpath allowlist exceptions (`reddit.com/r/learnprogramming`), false-positive ignored words, and trusted productivity apps—plus inspect recent keyword, browser policy (`ERR_BLOCKED_BY_ADMINISTRATOR`), and DNS blocks in the top-bar **Blocked Events Audit Log**.
 
-* **Browser & Android System WebView Hardening**
-  * **Multi-Engine SafeSearch**: Enforces SafeSearch in browsers and blocks SafeSearch-Off URL parameters across Google, Bing, DuckDuckGo, Brave Search, Yahoo, Ecosia, and Qwant.
-  * **Search Engine Access Control**: Block 720+ alternative/proxy search engines or restrict search strictly to approved engines.
-  * **YouTube Restricted Mode**: Enforces Moderate or Strict YouTube Restricted Mode across browsers and WebViews.
-  * **Incognito & History Locks**: Disables Incognito/InPrivate tabs and prevents deleting browser history.
-  * **Forced Browser Extensions**: Silently installs and locks extensions (uBlock Origin, Plucky Lite, Blocksi, AdGuard, BlockSite) in Microsoft Edge.
-  * **In-App Mini-Browser (WebView) Protection**: Injects URL blocklists and SafeSearch into embedded in-app WebViews or automatically closes embedded mini-browsers in selected apps.
+### 4. Browser & Android System WebView Hardening
+- **Multi-Engine SafeSearch & Search Engine Access Control:** Locks strict SafeSearch parameters across Google, Bing, DuckDuckGo, Brave Search, Yahoo, Ecosia, and Qwant, and blocks 720+ alternative/proxy search engines or restricts search exclusively to approved engines.
+- **YouTube Restricted Mode, Incognito & History Locks:** Enforces Moderate or Strict YouTube Restricted Mode across browsers and WebViews, disables Incognito/InPrivate tabs, and blocks clearing browsing history.
+- **Forced Browser Extensions (Microsoft Edge):** Silently installs and locks extensions (**uBlock Origin**, **Plucky Lite**, **Blocksi**, **AdGuard**, **BlockSite**) in Edge.
+- **In-App Mini-Browser (WebView) Protection:** Applies URL blocklists and SafeSearch inside embedded in-app WebViews or automatically closes embedded mini-browsers in selected distraction apps.
 
-* **Application Controls & Protected Apps (Guardian Mode)**
-  * **Installation Control**: Choose Unrestricted, Smart Mode (auto-suspend newly installed apps after a setup window), or Block All New Installations.
-  * **Suspend & Hide Apps**: Suspend or hide distracting apps with optional **Temporary Unsuspend Leases** (auto-relock after 5m–180m).
-  * **Protected Apps (Guardian Mode)**: Per-app protection for companion blockers or essential tools (Block Uninstall, Block Force Stop & Clear Storage, Lock Special Permissions & Battery Optimization, and Accessibility Service Watchdog).
+### 5. App Controls, Guardian Mode & Banking Watchdog
+- **Smart Install Control:** Choose Unrestricted, **Smart Quarantine** (auto-suspends newly installed apps after setup), or **Block All New Installations**.
+- **Suspend, Hide & Temporary Unsuspend Leases:** Suspend or hide distracting apps with optional **Temporary Unsuspend Leases** (`5m–180m`) that automatically re-lock when time expires.
+- **Guardian Mode (Protected Companion Apps):** Locks companion safety/recovery apps against uninstallation, Force Stop, Clear Storage, special-permission revocation, and battery-optimization tampering.
+- **Seamless Banking App Pause:** Includes a temporary banking-app watchdog so strict accessibility shields pause cleanly during verified banking sessions and resume automatically on exit.
 
-* **System & Network Anti-Tamper Armor**
-  * Blocks Safe Mode boot, USB debugging / ADB, Settings factory reset, network settings resets, and Wi-Fi hotspot / tethering changes.
-  * Blocks specific Android Settings sub-screens (Private DNS, Developer options, Device admin apps, Proxy, IP settings, Dual apps) while keeping Wi-Fi, Bluetooth, and normal Settings accessible.
-  * **Silent Accessibility Auto-Recovery**: When `WRITE_SECURE_SETTINGS` is granted via the installer or ADB, CoreDPC restores its Accessibility Guard in under 5ms if stopped by an OEM battery saver.
+### 6. System & Settings Anti-Tamper Armor
+- **OS Bypass Locks:** Blocks Safe Mode boot, USB debugging/ADB, factory reset, network settings reset, and hotspot/tethering modifications.
+- **Granular Settings Pane Blocking:** Blocks specific Android Settings sub-screens (Private DNS, Developer options, Device admin apps, Proxy, IP settings, Dual apps) and specific in-app UI elements while keeping Wi-Fi, Bluetooth, and everyday Settings usable.
+- **Silent Accessibility Auto-Recovery (`<5ms`):** When `WRITE_SECURE_SETTINGS` is provisioned via the installer/ADB, CoreDPC immediately restores its Accessibility Guard if stopped by OEM battery savers.
 
-* **Focus Sessions, Scheduled Routines & Daily Quotas**
-  * **Timed App Blocklist**: Suspend selected distraction apps for a timed session while keeping the rest of your phone available.
-  * **Strict Kiosk Pinning**: Pin the screen to an allowlist of essential productivity tools.
-  * **Automated Schedules & Daily Screen-Time Quotas**: Create recurring day-of-week routines (Bedtime, Work, Study) and daily per-app usage limits (minutes per day).
+### 7. Focus Sessions, Kiosk Pinning, Schedules & Daily Quotas
+- **Timed App Blocklist & Strict Kiosk Pinning:** Suspend selected distraction apps or pin the device strictly to essential productivity apps for timed commitment blocks.
+- **Named Recurring Schedules & Daily Usage Quotas:** Configure day-of-week routines (Bedtime, Work, Study) and per-app daily screen-time budgets (minutes per day).
 
-* **Backup, Export/Import & Silent GitLab Updates**
-  * Save device-named configuration files (`.json`) to Google Drive or local storage, import configurations across devices, and check for silent background APK updates from GitLab Releases.
+### 8. Backups & Silent GitLab Updates
+- **Google Drive & Local JSON Backups:** Export/restore full policies cleanly across devices, and check for signed APK updates directly from GitLab Releases.
+
+---
+
+## Privacy & Zero-Telemetry Guarantee
+
+- **100% Local Enforcement:** DNS checks, Accessibility keyword scanning, usage quotas, and Device Owner policies all execute locally on your phone with zero analytics, tracking SDKs, or cloud accounts.
+- Optional network connections occur strictly for user-configured DNS resolvers, remote plain-text blocklists (`gitlab.com/blockerlab/coredpc`), or GitLab Release update checks.
+
+---
+
+## Supported Platforms
+
+- **Android 7.0 – Android 16+** provisioned as **Device Owner** via Automated Installer (`Windows`, `macOS`, `Linux`), **QR Code Setup**, or **ADB**.
 
 ---
 
@@ -76,7 +88,7 @@ Open **App Shield & Content Filtering → ✅ Allowed Websites, Pages & Ignored 
 
 ### Method 1: Automated Installer Script (Windows, macOS & Linux — USB or Wireless Debugging)
 
-The automated installer scripts in [`scripts/`](scripts/) (also attached to each [GitLab Release](https://gitlab.com/blockerguy/coredpc/-/releases)) handle the entire setup automatically:
+The automated installer scripts in [`scripts/`](scripts/) (also attached to each [GitLab Release](https://gitlab.com/blockerlab/coredpc/-/releases)) handle the entire setup automatically:
 * Automatically locates `adb` (or downloads official Google Android Platform-Tools if `adb` is not installed on your computer).
 * Supports both **USB Debugging** (USB cable) and **Wireless Debugging** (Android 11+ 6-digit Wi-Fi pairing code or IP:Port).
 * Automatically downloads the latest `CoreDPC` release APK from GitLab if not already in the folder.
@@ -91,21 +103,21 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
 #### Run the Installer (Choose your Operating System):
 
 * **Windows Users (Recommended - No Python or setup needed)**:
-  1. Download [`install_coredpc.bat`](https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.bat?inline=false) from the repository (or latest release).
+  1. Download [`install_coredpc.bat`](https://gitlab.com/blockerlab/coredpc/-/raw/main/scripts/install_coredpc.bat?inline=false) from the repository (or latest release).
   2. Double-click `install_coredpc.bat` (or right-click and select "Open"). If Windows SmartScreen appears, click **More info** -> **Run anyway**.
   * *Why this is easiest for Windows*: Fresh Windows installations do not come with Python installed. The `.bat` installer uses native Windows PowerShell out-of-the-box to automatically fetch ADB platform-tools, download the APK, connect via USB or Wireless Debugging, and provision permissions without needing to install Python or configure environment variables.
 
 * **macOS and Linux Users (One-Line Terminal Command)**:
   Open Terminal and run:
   ```console
-  curl -sSL https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.sh -o install_coredpc.sh && chmod +x install_coredpc.sh && ./install_coredpc.sh
+  curl -sSL https://gitlab.com/blockerlab/coredpc/-/raw/main/scripts/install_coredpc.sh -o install_coredpc.sh && chmod +x install_coredpc.sh && ./install_coredpc.sh
   ```
   * *Why this is easiest for macOS / Linux*: Modern macOS and Linux distributions have `curl` built-in. This script checks your environment, downloads ADB platform-tools if missing, and completes the setup.
 
 * **Cross-Platform Python Wizard (Any OS with Python 3 installed)**:
   If you already have Python 3 installed on your computer, you can download and run the full interactive wizard directly:
   ```console
-  curl -sSL https://gitlab.com/blockerguy/coredpc/-/raw/main/scripts/install_coredpc.py -o install_coredpc.py && python3 install_coredpc.py
+  curl -sSL https://gitlab.com/blockerlab/coredpc/-/raw/main/scripts/install_coredpc.py -o install_coredpc.py && python3 install_coredpc.py
   ```
   *(Or run `python3 scripts/install_coredpc.py` from a cloned repository.)*
   * Features an interactive menu with automatic IP and port detection, diagnostics, and guided Wireless Debugging pairing.
@@ -129,7 +141,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerguy/coredpc/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
 ```
@@ -140,7 +152,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 
 If you already have `adb` installed and prefer running the commands manually:
 
-1. Download `TestDPC-Policy-Release.apk` from [Releases](https://gitlab.com/blockerguy/coredpc/-/releases).
+1. Download `TestDPC-Policy-Release.apk` from [Releases](https://gitlab.com/blockerlab/coredpc/-/releases).
 2. Connect via USB cable, or pair via Wireless Debugging:
    ```console
    # Optional: For Wireless Debugging (Android 11+)
