@@ -1684,6 +1684,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
   @Override
   public void onAccessibilityEvent(AccessibilityEvent event) {
+    if (SelfControlManager.isMigratedDormantLegacy(this)) {
+      disableSelfForBankingPause();
+      return;
+    }
     if (event == null) {
       return;
     }
@@ -7017,7 +7021,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         || pkg.contains("captiveportallogin")
         || "com.google.android.gms".equals(pkg)
         || "com.android.vending".equals(pkg)
-        || "com.afwsamples.testdpc".equals(pkg)) {
+        || getPackageName().equals(pkg)) {
       return true;
     }
     return false;

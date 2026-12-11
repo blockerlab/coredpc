@@ -17,11 +17,17 @@
 package com.afwsamples.testdpc.policy.selfcontrol;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Fragment;
+import android.app.ProgressDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,10 +42,15 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.afwsamples.testdpc.DeviceAdminReceiver;
 import com.afwsamples.testdpc.PolicyManagementActivity;
 import com.afwsamples.testdpc.R;
+import com.afwsamples.testdpc.common.PackageInstallationUtils;
 import com.afwsamples.testdpc.common.Util;
+import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -58,6 +69,16 @@ public class SelfControlDashboardFragment extends Fragment {
 
   private final Handler mUiHandler = new Handler(Looper.getMainLooper());
   private float mDensity = 1f;
+
+  private LinearLayout mMigrationCard;
+  private TextView mMigrationTitle;
+  private TextView mMigrationDetails;
+  private Button mMigrationBtn;
+
+  private LinearLayout mPostMigrationCard;
+  private TextView mPostMigrationTitle;
+  private TextView mPostMigrationDetails;
+  private Button mPostMigrationBtn;
 
   private LinearLayout mHealthCard;
   private TextView mHealthTitle;
@@ -102,6 +123,32 @@ public class SelfControlDashboardFragment extends Fragment {
     int pad = dp(14);
     root.setPadding(pad, pad, pad, pad);
     scroll.addView(root);
+
+    // 0A. Legacy Bridge Mandatory Migration Card (com.afwsamples.testdpc -> com.blockerlab.coredpc)
+    mMigrationCard = createTintedCardContainer(activity, 0xFFFEF3C7, 0xFFF59E0B);
+    mMigrationTitle = createTitleTv(activity, 15.5f, 0xFF92400E);
+    mMigrationDetails = createBodyTv(activity, 13f, 0xFF78350F);
+    mMigrationDetails.setPadding(0, dp(4), 0, dp(8));
+    mMigrationBtn = createSubtleButton(activity, "🚀 Upgrade & Transfer Ownership →");
+    mMigrationBtn.setOnClickListener(v -> showMigrationWizardDialog());
+    mMigrationCard.addView(mMigrationTitle);
+    mMigrationCard.addView(mMigrationDetails);
+    mMigrationCard.addView(mMigrationBtn);
+    mMigrationCard.setVisibility(View.GONE);
+    root.addView(mMigrationCard, cardParams());
+
+    // 0B. Post-Migration Checklist Card on com.blockerlab.coredpc
+    mPostMigrationCard = createTintedCardContainer(activity, 0xFFECFDF5, 0xFF10B981);
+    mPostMigrationTitle = createTitleTv(activity, 15.5f, 0xFF065F46);
+    mPostMigrationDetails = createBodyTv(activity, 13f, 0xFF047857);
+    mPostMigrationDetails.setPadding(0, dp(4), 0, dp(8));
+    mPostMigrationBtn = createSubtleButton(activity, "✅ Finish Migration & Remove Old App →");
+    mPostMigrationBtn.setOnClickListener(v -> showPostMigrationChecklistDialog());
+    mPostMigrationCard.addView(mPostMigrationTitle);
+    mPostMigrationCard.addView(mPostMigrationDetails);
+    mPostMigrationCard.addView(mPostMigrationBtn);
+    mPostMigrationCard.setVisibility(View.GONE);
+    root.addView(mPostMigrationCard, cardParams());
 
     // 1. Live Shield Health Hero Card
     mHealthCard = createCardContainer(activity);
@@ -377,7 +424,466 @@ public class SelfControlDashboardFragment extends Fragment {
       mAuthorityGuideCard.setVisibility(View.GONE);
     }
 
+    if (mMigrationCard != null) {
+      boolean showLegacyBridgeCard =
+          CoreDpcBuildConfig.isLegacyBridge(activity)
+              && !SelfControlManager.isMigratedToNewPackage(activity)
+              && (authMode == SelfControlManager.AUTHORITY_DEVICE_OWNER
+                  || authMode == SelfControlManager.AUTHORITY_PERSONAL_PO
+                  || authMode == SelfControlManager.AUTHORITY_WORK_PROFILE_PO);
+      if (showLegacyBridgeCard) {
+        mMigrationCard.setVisibility(View.VISIBLE);
+        boolean newInstalled =
+            SelfControlManager.isPackageInstalled(
+                activity, CoreDpcBuildConfig.TARGET_PACKAGE_NAME);
+        mMigrationTitle.setText("📦 CoreDPC Moved to New App ID — Action Needed");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          mMigrationDetails.setText(
+              "CoreDPC now uses com.blockerlab.coredpc so it can live cleanly on IzzyOnDroid / F-Droid without colliding with Google's TestDPC.\n\n"
+                  + (newInstalled
+                      ? "✅ New CoreDPC is already installed! Tap below to transfer Device Owner, policies, schedules & locks automatically — zero factory reset needed."
+                      : "All settings, blocklists, schedules & active locks transfer automatically in 1 tap on Android 9+ — zero factory reset needed."));
+        } else {
+          mMigrationDetails.setText(
+              "CoreDPC moved to com.blockerlab.coredpc. Tap below for Android 8 manual backup & re-provisioning instructions.");
+        }
+      } else {
+        mMigrationCard.setVisibility(View.GONE);
+      }
+    }
+
+    if (mPostMigrationCard != null) {
+      if (SelfControlManager.isPostMigrationChecklistPending(activity)) {
+        mPostMigrationCard.setVisibility(View.VISIBLE);
+        boolean legacyStillInstalled =
+            SelfControlManager.isPackageInstalled(
+                activity, CoreDpcBuildConfig.LEGACY_PACKAGE_NAME);
+        boolean a11yOk = SelfControlManager.isAccessibilityGuardServiceRunning(activity);
+        mPostMigrationTitle.setText("✅ Upgraded to New CoreDPC");
+        mPostMigrationDetails.setText(
+            "All policies, schedules, and locks are active on com.blockerlab.coredpc.\n"
+                + (a11yOk ? "• Accessibility Guard: Running ✅\n" : "• Accessibility Guard: Needs 1-tap toggle ⚠️\n")
+                + (legacyStillInstalled
+                    ? "• Legacy app (com.afwsamples.testdpc) can now be safely uninstalled."
+                    : "• Tap below to verify permissions and dismiss."));
+      } else {
+        mPostMigrationCard.setVisibility(View.GONE);
+      }
+    }
+
     refreshLiveCards();
+  }
+
+  public void openMigrationWizardFromIntent() {
+    Activity activity = getActivity();
+    if (activity != null && !activity.isFinishing() && isAdded()) {
+      showMigrationWizardDialog();
+    }
+  }
+
+  public void openPostMigrationChecklistFromIntent() {
+    Activity activity = getActivity();
+    if (activity != null && !activity.isFinishing() && isAdded()) {
+      showPostMigrationChecklistDialog();
+    }
+  }
+
+  private void showMigrationWizardDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+      new AlertDialog.Builder(activity)
+          .setTitle("Upgrade to com.blockerlab.coredpc (Android 8)")
+          .setMessage(
+              "Android 9+ is required for 1-tap automatic Device Owner transfer.\n\n"
+                  + "On Android 8:\n"
+                  + "1. Open CoreDPC Settings -> Export Backup JSON to save your config.\n"
+                  + "2. Clear Device Owner in Settings.\n"
+                  + "3. Run the updated setup.bat / setup.sh (or ADB setup) to install com.blockerlab.coredpc.\n"
+                  + "4. Import your saved Backup JSON.")
+          .setPositiveButton(android.R.string.ok, null)
+          .show();
+      return;
+    }
+
+    boolean newInstalled =
+        SelfControlManager.isPackageInstalled(activity, CoreDpcBuildConfig.TARGET_PACKAGE_NAME);
+    boolean sameCert =
+        newInstalled
+            && SelfControlManager.isSameDeveloperSignedPackage(
+                activity, CoreDpcBuildConfig.TARGET_PACKAGE_NAME);
+
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    if (newInstalled && sameCert) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "⚡ Transfer Ownership Now (Recommended)",
+              CoreDpcBuildConfig.TARGET_PACKAGE_NAME + " is installed & signature-verified",
+              false,
+              () -> executeVerifiedTransferFromUi(activity)));
+    } else if (newInstalled) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "⚠️ Signature Mismatch on Installed Target",
+              CoreDpcBuildConfig.TARGET_PACKAGE_NAME + " uses a different signing key — reinstall official release first",
+              false,
+              () -> startAutoMigrationDownload(activity, false)));
+    } else {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "🚀 Migrate Automatically (Direct GitLab Build)",
+              "Downloads & installs com.blockerlab.coredpc silently, then transfers ownership & locks",
+              false,
+              () -> startAutoMigrationDownload(activity, false)));
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "📦 Migrate Automatically (F-Droid / IzzyOnDroid Build)",
+              "Same policies & transfer, with in-app self-updater disabled for IzzyOnDroid users",
+              false,
+              () -> startAutoMigrationDownload(activity, true)));
+    }
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🔄 Check if I Already Installed New CoreDPC",
+            "Re-check for com.blockerlab.coredpc (e.g., after installing via IzzyOnDroid / Neo Store)",
+            false,
+            () -> {
+              if (!SelfControlManager.isPackageInstalled(
+                  activity, CoreDpcBuildConfig.TARGET_PACKAGE_NAME)) {
+                Toast.makeText(
+                        activity,
+                        CoreDpcBuildConfig.TARGET_PACKAGE_NAME + " is not installed yet.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              if (!SelfControlManager.isSameDeveloperSignedPackage(
+                  activity, CoreDpcBuildConfig.TARGET_PACKAGE_NAME)) {
+                new AlertDialog.Builder(activity)
+                    .setTitle("Signing Certificate Mismatch")
+                    .setMessage(
+                        "The installed "
+                            + CoreDpcBuildConfig.TARGET_PACKAGE_NAME
+                            + " does not match this APK's release signing key. Install the official release or build before transferring.")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+                return;
+              }
+              executeVerifiedTransferFromUi(activity);
+            }));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "💻 Migrate via PC (setup.bat / setup.sh)",
+            "Plug into your computer and run the updated setup script",
+            false,
+            () ->
+                new AlertDialog.Builder(activity)
+                    .setTitle("Migrate via PC CLI (setup.bat / setup.sh)")
+                    .setMessage(
+                        "1. Connect your phone via USB or Wireless Debugging.\n"
+                            + "2. Run setup.bat (Windows) or ./setup.sh (macOS / Linux) from CoreDPC.\n"
+                            + "3. The script detects legacy com.afwsamples.testdpc automatically, grants WRITE_SECURE_SETTINGS to com.blockerlab.coredpc, triggers this transfer with zero wipe, swaps Accessibility, and cleans up the old app.")
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()));
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "Upgrade to com.blockerlab.coredpc",
+        "Your policies, blocklists, cooldowns, and active locks stay intact across transfer.",
+        null,
+        false,
+        items,
+        "Later");
+  }
+
+  private void startAutoMigrationDownload(Activity activity, boolean preferFdroid) {
+    if (!isAdded() || activity == null || activity.isFinishing()) {
+      return;
+    }
+    final ProgressDialog progress = new ProgressDialog(activity);
+    progress.setTitle("Upgrading CoreDPC");
+    progress.setMessage("Checking GitLab release for com.blockerlab.coredpc…");
+    progress.setProgressStyle(ProgressDialog.STYLE_SPINNER);
+    progress.setCancelable(false);
+    progress.show();
+
+    GitHubUpdateManager.checkForMigrationRelease(
+        activity,
+        preferFdroid,
+        new GitHubUpdateManager.CheckCallback() {
+          @Override
+          public void onSuccess(GitHubUpdateManager.ReleaseInfo release) {
+            if (!isAdded() || activity.isFinishing()) {
+              progress.dismiss();
+              return;
+            }
+            if (release == null || TextUtils.isEmpty(release.downloadUrl)) {
+              progress.dismiss();
+              Toast.makeText(
+                      activity,
+                      "Could not find new CoreDPC APK in latest release.",
+                      Toast.LENGTH_LONG)
+                  .show();
+              return;
+            }
+            progress.setMessage("Downloading " + (release.apkFileName != null ? release.apkFileName : "CoreDPC") + "…");
+            GitHubUpdateManager.downloadUpdateForMigration(
+                activity,
+                release,
+                new GitHubUpdateManager.DownloadCallback() {
+                  @Override
+                  public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                    if (isAdded() && !activity.isFinishing()) {
+                      progress.setMessage(
+                          String.format(
+                              Locale.ROOT,
+                              "Downloading com.blockerlab.coredpc… %d%%",
+                              percent));
+                    }
+                  }
+
+                  @Override
+                  public void onSuccess(File downloadedApk) {
+                    if (!isAdded() || activity.isFinishing()) {
+                      progress.dismiss();
+                      return;
+                    }
+                    progress.setMessage("Verifying signature & installing side-by-side…");
+                    GitHubUpdateManager.installNewPackageForMigration(
+                        activity,
+                        downloadedApk,
+                        new GitHubUpdateManager.InstallCallback() {
+                          @Override
+                          public void onSuccess() {
+                            progress.dismiss();
+                            if (!isAdded() || activity.isFinishing()) {
+                              return;
+                            }
+                            executeVerifiedTransferFromUi(activity);
+                          }
+
+                          @Override
+                          public void onError(String error) {
+                            progress.dismiss();
+                            if (isAdded() && !activity.isFinishing()) {
+                              new AlertDialog.Builder(activity)
+                                  .setTitle("Migration Install Failed")
+                                  .setMessage(error)
+                                  .setPositiveButton(android.R.string.ok, null)
+                                  .show();
+                            }
+                          }
+                        });
+                  }
+
+                  @Override
+                  public void onError(String error) {
+                    progress.dismiss();
+                    if (isAdded() && !activity.isFinishing()) {
+                      new AlertDialog.Builder(activity)
+                          .setTitle("Migration Download Failed")
+                          .setMessage(error)
+                          .setPositiveButton(android.R.string.ok, null)
+                          .show();
+                    }
+                  }
+                });
+          }
+
+          @Override
+          public void onError(String error) {
+            progress.dismiss();
+            if (isAdded() && !activity.isFinishing()) {
+              new AlertDialog.Builder(activity)
+                  .setTitle("Release Lookup Failed")
+                  .setMessage(error)
+                  .setPositiveButton(android.R.string.ok, null)
+                  .show();
+            }
+          }
+        });
+  }
+
+  private void executeVerifiedTransferFromUi(Activity activity) {
+    if (!isAdded() || activity == null || activity.isFinishing()
+        || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+      return;
+    }
+    SelfControlManager.MigrationTransferResult res =
+        SelfControlManager.executeVerifiedMigrationTransfer(activity);
+    if (!res.success) {
+      new AlertDialog.Builder(activity)
+          .setTitle(res.payloadTooLarge ? "Config Too Large for Automatic Bundle" : "Transfer Failed")
+          .setMessage(res.errorMessage)
+          .setPositiveButton(android.R.string.ok, null)
+          .show();
+      return;
+    }
+
+    refreshAllCards();
+    Intent launchNew = new Intent();
+    launchNew.setClassName(
+        CoreDpcBuildConfig.TARGET_PACKAGE_NAME, PolicyManagementActivity.class.getName());
+    launchNew.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    launchNew.putExtra(
+        PolicyManagementActivity.EXTRA_QUICK_ACTION,
+        PolicyManagementActivity.QUICK_ACTION_OPEN_POST_MIGRATION);
+    try {
+      activity.startActivity(launchNew);
+      Toast.makeText(
+              activity,
+              "Ownership transferred to " + CoreDpcBuildConfig.TARGET_PACKAGE_NAME + "!",
+              Toast.LENGTH_LONG)
+          .show();
+      activity.finish();
+    } catch (Exception e) {
+      new AlertDialog.Builder(activity)
+          .setTitle("Transfer Complete")
+          .setMessage(
+              "Device Owner transferred to CoreDPC ("
+                  + CoreDpcBuildConfig.TARGET_PACKAGE_NAME
+                  + "). Please open the new CoreDPC app to finish setup and uninstall this legacy copy.")
+          .setPositiveButton(android.R.string.ok, null)
+          .show();
+    }
+  }
+
+  private void showPostMigrationChecklistDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean isOwner = Util.isDeviceOwner(activity) || Util.isProfileOwner(activity);
+    boolean a11yOk = SelfControlManager.isAccessibilityGuardServiceRunning(activity);
+    boolean usageOk = SelfControlManager.hasUsageStatsPermission(activity);
+    boolean wssOk = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    boolean legacyInstalled =
+        SelfControlManager.isPackageInstalled(activity, CoreDpcBuildConfig.LEGACY_PACKAGE_NAME);
+
+    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (isOwner ? "✅ " : "⚠️ ")
+                + "Device Owner: "
+                + activity.getPackageName(),
+            isOwner
+                ? "Policies, blocklists, schedules & active locks transferred"
+                : "Not currently owner",
+            false,
+            () -> {}));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (a11yOk ? "✅ " : "⚠️ ") + "Accessibility Screen Guard",
+            a11yOk
+                ? "Running cleanly on new CoreDPC"
+                : "Tap to enable CoreDPC in Android Accessibility Settings",
+            false,
+            () -> {
+              try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+              } catch (Exception e) {
+                Toast.makeText(activity, "Open Settings -> Accessibility -> CoreDPC", Toast.LENGTH_LONG)
+                    .show();
+              }
+            }));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (usageOk ? "✅ " : "⚠️ ") + "Usage Access (Quotas & Banking Guard)",
+            usageOk ? "Granted" : "Tap to grant Usage Access to CoreDPC",
+            false,
+            () -> {
+              try {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+              } catch (Exception e) {
+                Toast.makeText(activity, "Open Settings -> Apps -> Usage access", Toast.LENGTH_LONG)
+                    .show();
+              }
+            }));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            (wssOk ? "✅ " : "ℹ️ ") + "PC / ADB Auto-Recovery (WRITE_SECURE_SETTINGS)",
+            wssOk
+                ? "Granted on new package ID"
+                : "Optional — Android doesn't carry ADB grants across package IDs. Tap to copy ADB 1-liner (or plug into PC & run setup.bat / setup.sh).",
+            false,
+            () -> {
+              String pkg = activity.getPackageName();
+              String cmd =
+                  "adb shell \"pm grant "
+                      + pkg
+                      + " android.permission.WRITE_SECURE_SETTINGS && appops set "
+                      + pkg
+                      + " GET_USAGE_STATS allow\"";
+              try {
+                ClipboardManager cm =
+                    (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                  cm.setPrimaryClip(ClipData.newPlainText("CoreDPC ADB Grants", cmd));
+                }
+              } catch (Exception ignored) {
+              }
+              new AlertDialog.Builder(activity)
+                  .setTitle("Re-grant ADB Permissions (Copied!)")
+                  .setMessage(
+                      "Run either option below on your computer (command copied to clipboard):\n\n"
+                          + "Option A (Fastest): Plug phone in and run updated setup.bat / setup.sh.\n\n"
+                          + "Option B (Manual 1-liner):\n"
+                          + cmd)
+                  .setPositiveButton(android.R.string.ok, null)
+                  .show();
+            }));
+    if (legacyInstalled && isOwner) {
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "🗑️ Uninstall Legacy CoreDPC (" + CoreDpcBuildConfig.LEGACY_PACKAGE_NAME + ")",
+              "Remove the old com.afwsamples.testdpc icon cleanly",
+              false,
+              () -> {
+                try {
+                  PackageInstallationUtils.uninstallPackage(
+                      activity, CoreDpcBuildConfig.LEGACY_PACKAGE_NAME);
+                  Toast.makeText(
+                          activity,
+                          "Requested silent uninstall of legacy CoreDPC…",
+                          Toast.LENGTH_SHORT)
+                      .show();
+                  mUiHandler.postDelayed(this::refreshAllCards, 1200L);
+                } catch (Exception e) {
+                  Toast.makeText(
+                          activity,
+                          "Uninstall failed: " + e.getMessage(),
+                          Toast.LENGTH_LONG)
+                      .show();
+                }
+              }));
+    }
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "✓ Dismiss Checklist",
+            legacyInstalled
+                ? "You can also uninstall legacy com.afwsamples.testdpc later"
+                : "Everything is complete",
+            false,
+            () -> {
+              SelfControlManager.dismissPostMigrationChecklist(activity);
+              refreshAllCards();
+            }));
+
+    SelfControlDialogUi.showActionMenuDialog(
+        activity,
+        "Post-Migration Checklist",
+        SelfControlManager.didLegacyHaveWriteSecureSettings(activity) && !wssOk
+            ? "Note: Your old install had WRITE_SECURE_SETTINGS. Run setup.bat / setup.sh or the copied ADB 1-liner to re-grant it on com.blockerlab.coredpc."
+            : "Verify everything is active on com.blockerlab.coredpc:",
+        null,
+        false,
+        items,
+        "Close");
   }
 
   private void refreshLiveCards() {

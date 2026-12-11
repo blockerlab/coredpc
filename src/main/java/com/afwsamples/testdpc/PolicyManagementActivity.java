@@ -22,8 +22,11 @@ import android.app.Fragment;
 import android.app.FragmentManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.Build;
 import android.util.Log;
@@ -44,6 +47,7 @@ import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import com.afwsamples.testdpc.search.PolicySearchFragment;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.Arrays;
 
 /**
  * An entry activity that shows a profile setup fragment if the app is not a profile or device
@@ -59,6 +63,8 @@ public class PolicyManagementActivity extends DumpableActivity
   public static final String QUICK_ACTION_OPEN_FOCUS = "open_focus";
   public static final String QUICK_ACTION_OPEN_PICKER = "open_picker";
   public static final String QUICK_ACTION_OPEN_LOG = "open_log";
+  public static final String QUICK_ACTION_OPEN_MIGRATION = "open_migration";
+  public static final String QUICK_ACTION_OPEN_POST_MIGRATION = "open_post_migration";
 
   private static final String ACTION_SHORTCUT_PICK_ELEMENT =
       "com.afwsamples.testdpc.SHORTCUT_PICK_ELEMENT";
@@ -125,6 +131,49 @@ public class PolicyManagementActivity extends DumpableActivity
       updateTabIndicators();
     }
     getFragmentManager().addOnBackStackChangedListener(this);
+    registerDynamicShortcuts();
+  }
+
+  private void registerDynamicShortcuts() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
+      return;
+    }
+    try {
+      ShortcutManager sm = getSystemService(ShortcutManager.class);
+      if (sm == null) {
+        return;
+      }
+      ShortcutInfo pickShortcut =
+          new ShortcutInfo.Builder(this, "pick_element")
+              .setShortLabel(getString(R.string.self_control_shortcut_pick_short))
+              .setLongLabel(getString(R.string.self_control_shortcut_pick_long))
+              .setIcon(Icon.createWithResource(this, android.R.drawable.ic_menu_crop))
+              .setIntent(
+                  new Intent(ACTION_SHORTCUT_PICK_ELEMENT)
+                      .setClassName(getPackageName(), PolicyManagementActivity.class.getName()))
+              .build();
+      ShortcutInfo focusShortcut =
+          new ShortcutInfo.Builder(this, "quick_focus")
+              .setShortLabel(getString(R.string.self_control_shortcut_focus_short))
+              .setLongLabel(getString(R.string.self_control_shortcut_focus_long))
+              .setIcon(Icon.createWithResource(this, android.R.drawable.ic_lock_idle_lock))
+              .setIntent(
+                  new Intent(ACTION_SHORTCUT_QUICK_FOCUS)
+                      .setClassName(getPackageName(), PolicyManagementActivity.class.getName()))
+              .build();
+      ShortcutInfo logShortcut =
+          new ShortcutInfo.Builder(this, "blocked_log")
+              .setShortLabel(getString(R.string.self_control_shortcut_log_short))
+              .setLongLabel(getString(R.string.self_control_shortcut_log_long))
+              .setIcon(Icon.createWithResource(this, android.R.drawable.ic_menu_recent_history))
+              .setIntent(
+                  new Intent(ACTION_SHORTCUT_BLOCKED_LOG)
+                      .setClassName(getPackageName(), PolicyManagementActivity.class.getName()))
+              .build();
+      sm.setDynamicShortcuts(Arrays.asList(pickShortcut, focusShortcut, logShortcut));
+    } catch (Throwable t) {
+      Log.w(TAG, "Failed registering dynamic app shortcuts", t);
+    }
   }
 
   public void switchToHomeTab() {
@@ -365,6 +414,22 @@ public class PolicyManagementActivity extends DumpableActivity
     } else if (QUICK_ACTION_OPEN_SHIELDS.equals(quickExtra)) {
       intent.removeExtra(EXTRA_QUICK_ACTION);
       switchToPoliciesTab();
+    } else if (QUICK_ACTION_OPEN_MIGRATION.equals(quickExtra)) {
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      switchToHomeTab();
+      getFragmentManager().executePendingTransactions();
+      Fragment f = getFragmentManager().findFragmentById(R.id.container);
+      if (f instanceof SelfControlDashboardFragment) {
+        ((SelfControlDashboardFragment) f).openMigrationWizardFromIntent();
+      }
+    } else if (QUICK_ACTION_OPEN_POST_MIGRATION.equals(quickExtra)) {
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      switchToHomeTab();
+      getFragmentManager().executePendingTransactions();
+      Fragment f = getFragmentManager().findFragmentById(R.id.container);
+      if (f instanceof SelfControlDashboardFragment) {
+        ((SelfControlDashboardFragment) f).openPostMigrationChecklistFromIntent();
+      }
     }
   }
 

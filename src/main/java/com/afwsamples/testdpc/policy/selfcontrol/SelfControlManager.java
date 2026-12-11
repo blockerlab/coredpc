@@ -34,10 +34,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.app.admin.DeviceAdminInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.Signature;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -48,6 +50,7 @@ import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserManager;
@@ -65,6 +68,8 @@ import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.NotificationUtil;
 import com.afwsamples.testdpc.common.Util;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -93,6 +98,8 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -321,6 +328,22 @@ public class SelfControlManager {
   public static final long TRANSFER_OWNERSHIP_WINDOW_MILLIS = TimeUnit.MINUTES.toMillis(30);
   private static final String KEY_EFRP_ACCOUNT_LABELS = "efrp_account_labels_json";
   private static final String KEY_EFRP_RECOVERY_KIT_EXPORTED = "efrp_recovery_kit_exported";
+
+  // Cross-package migration (com.afwsamples.testdpc -> com.blockerlab.coredpc)
+  private static final String KEY_MIGRATED_TO_NEW_PACKAGE = "coredpc_migrated_to_new_package";
+  private static final String KEY_POST_MIGRATION_CHECKLIST_PENDING =
+      "coredpc_post_migration_checklist_pending";
+  private static final String KEY_MIGRATION_HAD_WRITE_SECURE_SETTINGS =
+      "coredpc_migration_had_wss";
+  private static final String KEY_MIGRATION_A11Y_GRACE_UNTIL_MS =
+      "coredpc_migration_a11y_grace_until_ms";
+  private static final String KEY_MIGRATION_NOTIF_SHOWN = "coredpc_legacy_migration_notif_shown";
+  public static final int MIGRATION_NOTICE_NOTIFICATION_ID = 10105;
+  public static final String BUNDLE_KEY_MIGRATION_GZIP_B64 = "coredpc_migration_v1_gzip_b64";
+  public static final String BUNDLE_KEY_MIGRATION_SHA256 = "coredpc_migration_sha256";
+  public static final String BUNDLE_KEY_MIGRATION_HAD_WSS = "coredpc_had_write_secure_settings";
+  public static final int MIGRATION_MAX_COMPRESSED_BYTES = 180_000;
+  public static final long MIGRATION_A11Y_GRACE_MILLIS = TimeUnit.MINUTES.toMillis(10);
 
   // Privacy-first local progress & onboarding state (100% on-device)
   private static final String KEY_ONBOARDING_COMPLETED = "onboarding_completed";
@@ -1476,6 +1499,9 @@ public class SelfControlManager {
       return;
     }
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
+      return;
+    }
+    if (isMigratedDormantLegacy(context)) {
       return;
     }
 
@@ -3988,7 +4014,7 @@ public class SelfControlManager {
 
   public static boolean tryAutoReEnableAccessibilityService(
       Context context, boolean forceEnableSelf) {
-    if (sIsHealingAccessibility.get() || isBankingA11yPauseActive(context)) {
+    if (isMigratedDormantLegacy(context) || sIsHealingAccessibility.get() || isBankingA11yPauseActive(context)) {
       return false;
     }
     ComponentName cn = new ComponentName(context, SelfControlAccessibilityService.class);
@@ -4142,7 +4168,7 @@ public class SelfControlManager {
     if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
       return;
     }
-    if (sIsHealingAccessibility.get()) {
+    if (isMigratedDormantLegacy(context) || sIsHealingAccessibility.get()) {
       return;
     }
     if (!getPrefs(context).getString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, "").isEmpty()) {
@@ -4233,10 +4259,16 @@ public class SelfControlManager {
           .edit()
           .putBoolean(keyArmed, true)
           .remove(KEY_A11Y_UNCONNECTED_SINCE_MS)
+          .remove(KEY_MIGRATION_A11Y_GRACE_UNTIL_MS)
           .putStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, suspendedByTamper)
           .apply();
       unsuspendPackagesIfUnheld(context, previouslyTamperSuspended);
     } else if (prefs.getBoolean(keyArmed, false)) {
+      long migrationGraceUntilMs = prefs.getLong(KEY_MIGRATION_A11Y_GRACE_UNTIL_MS, 0L);
+      if (migrationGraceUntilMs > 0L && now < migrationGraceUntilMs) {
+        // Post-migration checklist grace window: allow user to re-enable Accessibility without locking apps.
+        return;
+      }
       long disconnectDurationMs =
           persistedUnconnected > 0L ? Math.max(0L, now - persistedUnconnected) : 0L;
       boolean prolongedZombieCrash = serviceConfigured && disconnectDurationMs >= 20_000L;
@@ -7296,6 +7328,7 @@ public class SelfControlManager {
         return false;
       }
       if ("com.afwsamples.testdpc".equals(targetPackage)
+          || CoreDpcBuildConfig.TARGET_PACKAGE_NAME.equals(targetPackage)
           || "com.android.incallui".equals(targetPackage)
           || "com.samsung.android.incallui".equals(targetPackage)
           || "com.google.android.dialer".equals(targetPackage)
@@ -10573,6 +10606,12 @@ public class SelfControlManager {
 
   public static boolean isExemptSystemPackage(Context context, String packageName) {
     if (context.getPackageName().equals(packageName)) {
+      return true;
+    }
+    if (isVerifiedMigrationTargetExempt(
+        packageName,
+        CoreDpcBuildConfig.TARGET_PACKAGE_NAME,
+        isSameDeveloperSignedPackage(context, packageName))) {
       return true;
     }
     if ("com.android.settings".equals(packageName) || "com.android.systemui".equals(packageName)) {
@@ -13977,6 +14016,7 @@ public class SelfControlManager {
       return;
     }
     Intent intent = new Intent(context, BootReceiver.class);
+    intent.setPackage(context.getPackageName());
     intent.setAction(ACTION_ALARM_RECONCILE);
     int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
     PendingIntent pi = PendingIntent.getBroadcast(context, 9942, intent, flags);
@@ -14036,5 +14076,709 @@ public class SelfControlManager {
     }
     sb.append(seconds).append("s");
     return sb.toString().trim();
+  }
+
+  // ==================== Cross-Package Migration & Transfer Ownership ====================
+
+  public static boolean isMigratedToNewPackage(Context context) {
+    if (context == null) {
+      return false;
+    }
+    return getPrefs(context).getBoolean(KEY_MIGRATED_TO_NEW_PACKAGE, false);
+  }
+
+  public static boolean isMigratedDormantLegacy(Context context) {
+    if (context == null) {
+      return false;
+    }
+    return isMigratedToNewPackage(context)
+        && CoreDpcBuildConfig.isLegacyBridge(context)
+        && !Util.isDeviceOwner(context)
+        && !Util.isProfileOwner(context);
+  }
+
+  public static boolean isPostMigrationChecklistPending(Context context) {
+    if (context == null || CoreDpcBuildConfig.isLegacyBridge(context)) {
+      return false;
+    }
+    if (getPrefs(context).getBoolean(KEY_POST_MIGRATION_CHECKLIST_PENDING, false)) {
+      return true;
+    }
+    return (Util.isDeviceOwner(context) || Util.isProfileOwner(context))
+        && isPackageInstalled(context, CoreDpcBuildConfig.LEGACY_PACKAGE_NAME);
+  }
+
+  public static void postOneTimeLegacyMigrationNotificationIfNeeded(Context context) {
+    if (context == null
+        || !CoreDpcBuildConfig.isLegacyBridge(context)
+        || isMigratedToNewPackage(context)
+        || (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context))) {
+      return;
+    }
+    Context appCtx =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    SharedPreferences prefs = getPrefs(appCtx);
+    if (prefs.getBoolean(KEY_MIGRATION_NOTIF_SHOWN, false)) {
+      return;
+    }
+    prefs.edit().putBoolean(KEY_MIGRATION_NOTIF_SHOWN, true).apply();
+
+    NotificationManager nm =
+        (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+    if (nm == null) {
+      return;
+    }
+    Intent openIntent = new Intent(appCtx, PolicyManagementActivity.class);
+    openIntent.setPackage(appCtx.getPackageName());
+    openIntent.addFlags(
+        Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    openIntent.putExtra(
+        PolicyManagementActivity.EXTRA_QUICK_ACTION,
+        PolicyManagementActivity.QUICK_ACTION_OPEN_MIGRATION);
+    PendingIntent pi =
+        PendingIntent.getActivity(
+            appCtx,
+            9949,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    ? PendingIntent.FLAG_IMMUTABLE
+                    : 0));
+    String body =
+        "CoreDPC moved to com.blockerlab.coredpc for IzzyOnDroid / F-Droid support. Tap to transfer all policies & locks in 1 step (no reset needed).";
+    Notification notification =
+        NotificationUtil.getNotificationBuilder(appCtx)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("Action Needed: Migrate CoreDPC")
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build();
+    nm.notify(MIGRATION_NOTICE_NOTIFICATION_ID, notification);
+  }
+
+  public static void dismissPostMigrationChecklist(Context context) {
+    if (context != null) {
+      getPrefs(context).edit().putBoolean(KEY_POST_MIGRATION_CHECKLIST_PENDING, false).apply();
+    }
+  }
+
+  public static boolean didLegacyHaveWriteSecureSettings(Context context) {
+    if (context == null) {
+      return false;
+    }
+    return getPrefs(context).getBoolean(KEY_MIGRATION_HAD_WRITE_SECURE_SETTINGS, false);
+  }
+
+  public static boolean isPackageInstalled(Context context, String pkg) {
+    if (context == null || TextUtils.isEmpty(pkg)) {
+      return false;
+    }
+    try {
+      context.getPackageManager().getPackageInfo(pkg, 0);
+      return true;
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  static boolean isVerifiedMigrationTargetExempt(
+      String candidatePkg, String expectedTargetPkg, boolean certMatches) {
+    return certMatches
+        && expectedTargetPkg != null
+        && !expectedTargetPkg.isEmpty()
+        && expectedTargetPkg.equals(candidatePkg);
+  }
+
+  @SuppressWarnings("deprecation")
+  public static boolean isSameDeveloperSignedPackage(Context context, String targetPkg) {
+    if (context == null || TextUtils.isEmpty(targetPkg)) {
+      return false;
+    }
+    try {
+      PackageManager pm = context.getPackageManager();
+      int flags =
+          Util.SDK_INT >= VERSION_CODES.P
+              ? PackageManager.GET_SIGNING_CERTIFICATES
+              : PackageManager.GET_SIGNATURES;
+      PackageInfo selfInfo = pm.getPackageInfo(context.getPackageName(), flags);
+      PackageInfo targetInfo = pm.getPackageInfo(targetPkg, flags);
+      Set<String> selfCerts = extractCertSha256HexSet(selfInfo);
+      Set<String> targetCerts = extractCertSha256HexSet(targetInfo);
+      return !selfCerts.isEmpty() && selfCerts.equals(targetCerts);
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  @SuppressWarnings("deprecation")
+  private static Set<String> extractCertSha256HexSet(PackageInfo info) {
+    Set<String> certs = new HashSet<>();
+    if (info == null) {
+      return certs;
+    }
+    Signature[] sigs = null;
+    if (Util.SDK_INT >= VERSION_CODES.P && info.signingInfo != null) {
+      sigs =
+          info.signingInfo.hasMultipleSigners()
+              ? info.signingInfo.getApkContentsSigners()
+              : info.signingInfo.getSigningCertificateHistory();
+      if ((sigs == null || sigs.length == 0) && !info.signingInfo.hasMultipleSigners()) {
+        sigs = info.signingInfo.getApkContentsSigners();
+      }
+    }
+    if (sigs == null || sigs.length == 0) {
+      sigs = info.signatures;
+    }
+    if (sigs == null) {
+      return certs;
+    }
+    try {
+      MessageDigest md = MessageDigest.getInstance("SHA-256");
+      for (Signature s : sigs) {
+        if (s == null) continue;
+        byte[] digest = md.digest(s.toByteArray());
+        certs.add(bytesToHexLower(digest));
+        md.reset();
+      }
+    } catch (NoSuchAlgorithmException ignored) {
+    }
+    return certs;
+  }
+
+  static String replaceAccessibilityComponentInList(
+      String existing, String oldFull, String oldShort, String newFull) {
+    Set<String> out = new LinkedHashSet<>();
+    if (existing != null && !existing.trim().isEmpty()) {
+      for (String rawPart : existing.split(":")) {
+        String part = rawPart != null ? rawPart.trim() : "";
+        if (part.isEmpty()) {
+          continue;
+        }
+        if ((oldFull != null && oldFull.equals(part))
+            || (oldShort != null && oldShort.equals(part))) {
+          if (newFull != null && !newFull.trim().isEmpty()) {
+            out.add(newFull.trim());
+          }
+        } else {
+          out.add(part);
+        }
+      }
+    }
+    if (newFull != null && !newFull.trim().isEmpty()) {
+      out.add(newFull.trim());
+    }
+    StringBuilder sb = new StringBuilder();
+    for (String item : out) {
+      if (sb.length() > 0) {
+        sb.append(":");
+      }
+      sb.append(item);
+    }
+    return sb.toString();
+  }
+
+  static final class EncodedMigrationPayload {
+    final String gzipBase64;
+    final String sha256Hex;
+    final int compressedBytes;
+    final boolean tooLarge;
+
+    EncodedMigrationPayload(
+        String gzipBase64, String sha256Hex, int compressedBytes, boolean tooLarge) {
+      this.gzipBase64 = gzipBase64;
+      this.sha256Hex = sha256Hex;
+      this.compressedBytes = compressedBytes;
+      this.tooLarge = tooLarge;
+    }
+  }
+
+  static EncodedMigrationPayload encodeMigrationPayload(String rawJson) {
+    if (rawJson == null) {
+      rawJson = "";
+    }
+    try {
+      byte[] utf8 = rawJson.getBytes(StandardCharsets.UTF_8);
+      String sha256 = sha256HexLower(utf8);
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      try (GZIPOutputStream gzip = new GZIPOutputStream(baos)) {
+        gzip.write(utf8);
+      }
+      byte[] compressed = baos.toByteArray();
+      boolean tooLarge = compressed.length > MIGRATION_MAX_COMPRESSED_BYTES;
+      String b64 = encodePureBase64(compressed);
+      return new EncodedMigrationPayload(b64, sha256, compressed.length, tooLarge);
+    } catch (Exception e) {
+      return new EncodedMigrationPayload("", "", 0, true);
+    }
+  }
+
+  static String decodeAndVerifyMigrationPayload(String gzipBase64, String expectedSha256Hex) {
+    if (gzipBase64 == null
+        || gzipBase64.isEmpty()
+        || expectedSha256Hex == null
+        || expectedSha256Hex.trim().length() != 64) {
+      return null;
+    }
+    try {
+      byte[] compressed = decodePureBase64(gzipBase64);
+      if (compressed == null || compressed.length == 0) {
+        return null;
+      }
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = gis.read(buf)) != -1) {
+          total += n;
+          if (total > 2 * 1024 * 1024) {
+            return null;
+          }
+          baos.write(buf, 0, n);
+        }
+      }
+      byte[] utf8 = baos.toByteArray();
+      String actualSha = sha256HexLower(utf8);
+      if (!expectedSha256Hex.trim().toLowerCase(Locale.ROOT).equals(actualSha)) {
+        return null;
+      }
+      return new String(utf8, StandardCharsets.UTF_8);
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  private static String sha256HexLower(byte[] bytes) throws NoSuchAlgorithmException {
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    return bytesToHexLower(md.digest(bytes));
+  }
+
+  private static String bytesToHexLower(byte[] bytes) {
+    StringBuilder sb = new StringBuilder(bytes.length * 2);
+    for (byte b : bytes) {
+      sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+    }
+    return sb.toString();
+  }
+
+  private static final char[] B64_ALPHABET =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+  private static String encodePureBase64(byte[] data) {
+    StringBuilder sb = new StringBuilder(((data.length + 2) / 3) * 4);
+    for (int i = 0; i < data.length; i += 3) {
+      int b0 = data[i] & 0xFF;
+      int b1 = (i + 1 < data.length) ? (data[i + 1] & 0xFF) : 0;
+      int b2 = (i + 2 < data.length) ? (data[i + 2] & 0xFF) : 0;
+      int triplet = (b0 << 16) | (b1 << 8) | b2;
+      sb.append(B64_ALPHABET[(triplet >> 18) & 0x3F]);
+      sb.append(B64_ALPHABET[(triplet >> 12) & 0x3F]);
+      sb.append((i + 1 < data.length) ? B64_ALPHABET[(triplet >> 6) & 0x3F] : '=');
+      sb.append((i + 2 < data.length) ? B64_ALPHABET[triplet & 0x3F] : '=');
+    }
+    return sb.toString();
+  }
+
+  private static byte[] decodePureBase64(String b64) {
+    String clean = b64.replaceAll("\\s+", "");
+    int len = clean.length();
+    if (len == 0 || (len % 4) != 0) {
+      return null;
+    }
+    int[] inv = new int[128];
+    Arrays.fill(inv, -1);
+    for (int i = 0; i < B64_ALPHABET.length; i++) {
+      inv[B64_ALPHABET[i]] = i;
+    }
+    int pad = 0;
+    if (clean.charAt(len - 1) == '=') pad++;
+    if (clean.charAt(len - 2) == '=') pad++;
+    int outLen = (len / 4) * 3 - pad;
+    byte[] out = new byte[outLen];
+    int outIdx = 0;
+    for (int i = 0; i < len; i += 4) {
+      int c0 = clean.charAt(i) < 128 ? inv[clean.charAt(i)] : -1;
+      int c1 = clean.charAt(i + 1) < 128 ? inv[clean.charAt(i + 1)] : -1;
+      int c2 = clean.charAt(i + 2) == '=' ? 0 : (clean.charAt(i + 2) < 128 ? inv[clean.charAt(i + 2)] : -1);
+      int c3 = clean.charAt(i + 3) == '=' ? 0 : (clean.charAt(i + 3) < 128 ? inv[clean.charAt(i + 3)] : -1);
+      if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+        return null;
+      }
+      int triplet = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+      if (outIdx < outLen) out[outIdx++] = (byte) ((triplet >> 16) & 0xFF);
+      if (outIdx < outLen) out[outIdx++] = (byte) ((triplet >> 8) & 0xFF);
+      if (outIdx < outLen) out[outIdx++] = (byte) (triplet & 0xFF);
+    }
+    return out;
+  }
+
+  public static String buildMigrationPayloadJson(Context context) {
+    SharedPreferences prefs = getPrefs(context);
+    JSONObject envelope = new JSONObject();
+    try {
+      envelope.put("migration_version", 1);
+      envelope.put("source_package", context.getPackageName());
+      envelope.put("exported_at_ms", System.currentTimeMillis());
+      envelope.put("config_json", exportConfigToJson(context));
+
+      JSONObject locks = new JSONObject();
+      locks.put(KEY_PENDING_CHANGES_JSON, prefs.getString(KEY_PENDING_CHANGES_JSON, "{}"));
+      locks.put(KEY_ACTIVE_LEASES_JSON, prefs.getString(KEY_ACTIVE_LEASES_JSON, "{}"));
+      locks.put(KEY_PANIC_LOCK_END_MILLIS, prefs.getLong(KEY_PANIC_LOCK_END_MILLIS, 0L));
+      locks.put(
+          KEY_PANIC_CURRENTLY_SUSPENDED,
+          new JSONArray(prefs.getStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet())));
+      locks.put(KEY_KIOSK_END_MILLIS, prefs.getLong(KEY_KIOSK_END_MILLIS, 0L));
+      locks.put(KEY_PARTNER_PASSCODE_HASH, prefs.getString(KEY_PARTNER_PASSCODE_HASH, ""));
+      locks.put(KEY_MONOTONIC_ANCHORS_JSON, prefs.getString(KEY_MONOTONIC_ANCHORS_JSON, "{}"));
+      locks.put(
+          KEY_APPROVED_PACKAGES,
+          new JSONArray(prefs.getStringSet(KEY_APPROVED_PACKAGES, Collections.emptySet())));
+      locks.put(
+          KEY_MANUALLY_SUSPENDED_PACKAGES,
+          new JSONArray(
+              prefs.getStringSet(KEY_MANUALLY_SUSPENDED_PACKAGES, Collections.emptySet())));
+      locks.put(
+          KEY_SCHEDULE_CURRENTLY_SUSPENDED,
+          new JSONArray(
+              prefs.getStringSet(KEY_SCHEDULE_CURRENTLY_SUSPENDED, Collections.emptySet())));
+      locks.put(
+          KEY_QUOTA_SUSPENDED_TODAY,
+          new JSONArray(prefs.getStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet())));
+      locks.put(
+          KEY_UNMANAGED_CURRENTLY_SUSPENDED,
+          new JSONArray(
+              prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_SUSPENDED, Collections.emptySet())));
+      locks.put(
+          KEY_UNMANAGED_CURRENTLY_HIDDEN,
+          new JSONArray(
+              prefs.getStringSet(KEY_UNMANAGED_CURRENTLY_HIDDEN, Collections.emptySet())));
+      locks.put(
+          KEY_EXCLUSIVE_SUSPENDED_BROWSERS,
+          new JSONArray(
+              prefs.getStringSet(KEY_EXCLUSIVE_SUSPENDED_BROWSERS, Collections.emptySet())));
+      locks.put(
+          KEY_EXCLUSIVE_HIDDEN_BROWSERS,
+          new JSONArray(
+              prefs.getStringSet(KEY_EXCLUSIVE_HIDDEN_BROWSERS, Collections.emptySet())));
+      locks.put(KEY_PROTECTION_START_EPOCH_MS, prefs.getLong(KEY_PROTECTION_START_EPOCH_MS, 0L));
+      locks.put(
+          KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
+          prefs.getBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false));
+      locks.put("accessibility_tamper_armed", prefs.getBoolean("accessibility_tamper_armed", false));
+      envelope.put("active_locks", locks);
+    } catch (JSONException e) {
+      Log.e(TAG, "Failed building migration payload JSON", e);
+    }
+    return envelope.toString();
+  }
+
+  public static boolean applyMigrationPayloadJson(
+      Context context, String rawEnvelopeJson, boolean legacyHadWriteSecureSettings) {
+    if (context == null || TextUtils.isEmpty(rawEnvelopeJson)) {
+      return false;
+    }
+    try {
+      JSONObject envelope = new JSONObject(rawEnvelopeJson);
+      String configJson = envelope.optString("config_json", "");
+      if (!TextUtils.isEmpty(configJson)) {
+        applyImportedConfigJsonDirect(context, configJson);
+      }
+
+      JSONObject locks = envelope.optJSONObject("active_locks");
+      SharedPreferences prefs = getPrefs(context);
+      SharedPreferences.Editor editor = prefs.edit();
+      if (locks != null) {
+        if (locks.has(KEY_PENDING_CHANGES_JSON)) {
+          editor.putString(
+              KEY_PENDING_CHANGES_JSON, locks.optString(KEY_PENDING_CHANGES_JSON, "{}"));
+        }
+        if (locks.has(KEY_ACTIVE_LEASES_JSON)) {
+          editor.putString(KEY_ACTIVE_LEASES_JSON, locks.optString(KEY_ACTIVE_LEASES_JSON, "{}"));
+        }
+        if (locks.has(KEY_PANIC_LOCK_END_MILLIS)) {
+          editor.putLong(
+              KEY_PANIC_LOCK_END_MILLIS, locks.optLong(KEY_PANIC_LOCK_END_MILLIS, 0L));
+        }
+        if (locks.has(KEY_PANIC_CURRENTLY_SUSPENDED)) {
+          editor.putStringSet(
+              KEY_PANIC_CURRENTLY_SUSPENDED,
+              jsonArrayToSet(locks.optJSONArray(KEY_PANIC_CURRENTLY_SUSPENDED)));
+        }
+        if (locks.has(KEY_KIOSK_END_MILLIS)) {
+          editor.putLong(KEY_KIOSK_END_MILLIS, locks.optLong(KEY_KIOSK_END_MILLIS, 0L));
+        }
+        if (locks.has(KEY_PARTNER_PASSCODE_HASH)) {
+          editor.putString(
+              KEY_PARTNER_PASSCODE_HASH, locks.optString(KEY_PARTNER_PASSCODE_HASH, ""));
+        }
+        if (locks.has(KEY_MONOTONIC_ANCHORS_JSON)) {
+          editor.putString(
+              KEY_MONOTONIC_ANCHORS_JSON, locks.optString(KEY_MONOTONIC_ANCHORS_JSON, "{}"));
+        }
+        if (locks.has(KEY_APPROVED_PACKAGES)) {
+          Set<String> approved = jsonArrayToSet(locks.optJSONArray(KEY_APPROVED_PACKAGES));
+          approved.add(context.getPackageName());
+          editor.putStringSet(KEY_APPROVED_PACKAGES, approved);
+        }
+        if (locks.has(KEY_MANUALLY_SUSPENDED_PACKAGES)) {
+          editor.putStringSet(
+              KEY_MANUALLY_SUSPENDED_PACKAGES,
+              jsonArrayToSet(locks.optJSONArray(KEY_MANUALLY_SUSPENDED_PACKAGES)));
+        }
+        if (locks.has(KEY_SCHEDULE_CURRENTLY_SUSPENDED)) {
+          editor.putStringSet(
+              KEY_SCHEDULE_CURRENTLY_SUSPENDED,
+              jsonArrayToSet(locks.optJSONArray(KEY_SCHEDULE_CURRENTLY_SUSPENDED)));
+        }
+        if (locks.has(KEY_QUOTA_SUSPENDED_TODAY)) {
+          editor.putStringSet(
+              KEY_QUOTA_SUSPENDED_TODAY,
+              jsonArrayToSet(locks.optJSONArray(KEY_QUOTA_SUSPENDED_TODAY)));
+        }
+        if (locks.has(KEY_UNMANAGED_CURRENTLY_SUSPENDED)) {
+          editor.putStringSet(
+              KEY_UNMANAGED_CURRENTLY_SUSPENDED,
+              jsonArrayToSet(locks.optJSONArray(KEY_UNMANAGED_CURRENTLY_SUSPENDED)));
+        }
+        if (locks.has(KEY_UNMANAGED_CURRENTLY_HIDDEN)) {
+          editor.putStringSet(
+              KEY_UNMANAGED_CURRENTLY_HIDDEN,
+              jsonArrayToSet(locks.optJSONArray(KEY_UNMANAGED_CURRENTLY_HIDDEN)));
+        }
+        if (locks.has(KEY_EXCLUSIVE_SUSPENDED_BROWSERS)) {
+          editor.putStringSet(
+              KEY_EXCLUSIVE_SUSPENDED_BROWSERS,
+              jsonArrayToSet(locks.optJSONArray(KEY_EXCLUSIVE_SUSPENDED_BROWSERS)));
+        }
+        if (locks.has(KEY_EXCLUSIVE_HIDDEN_BROWSERS)) {
+          editor.putStringSet(
+              KEY_EXCLUSIVE_HIDDEN_BROWSERS,
+              jsonArrayToSet(locks.optJSONArray(KEY_EXCLUSIVE_HIDDEN_BROWSERS)));
+        }
+        if (locks.has(KEY_PROTECTION_START_EPOCH_MS)) {
+          editor.putLong(
+              KEY_PROTECTION_START_EPOCH_MS, locks.optLong(KEY_PROTECTION_START_EPOCH_MS, 0L));
+        }
+        if (locks.has(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS)) {
+          editor.putBoolean(
+              KEY_LOCK_ACCESSIBILITY_IN_SETTINGS,
+              locks.optBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false));
+        }
+        if (locks.has("accessibility_tamper_armed")) {
+          editor.putBoolean(
+              "accessibility_tamper_armed", locks.optBoolean("accessibility_tamper_armed", false));
+        }
+      }
+
+      editor.putBoolean(KEY_POST_MIGRATION_CHECKLIST_PENDING, true);
+      editor.putBoolean(KEY_MIGRATION_HAD_WRITE_SECURE_SETTINGS, legacyHadWriteSecureSettings);
+      if (!isAccessibilityGuardServiceRunning(context)) {
+        editor.putLong(
+            KEY_MIGRATION_A11Y_GRACE_UNTIL_MS,
+            System.currentTimeMillis() + MIGRATION_A11Y_GRACE_MILLIS);
+      } else {
+        editor.remove(KEY_MIGRATION_A11Y_GRACE_UNTIL_MS);
+      }
+      editor.commit();
+      return true;
+    } catch (Exception e) {
+      Log.e(TAG, "Failed applying migration payload JSON", e);
+      return false;
+    }
+  }
+
+  @TargetApi(VERSION_CODES.P)
+  public static boolean applyMigrationPayloadBundle(
+      Context context, PersistableBundle bundle) {
+    if (context == null || bundle == null) {
+      return false;
+    }
+    String gzipB64 = bundle.getString(BUNDLE_KEY_MIGRATION_GZIP_B64, "");
+    String sha256 = bundle.getString(BUNDLE_KEY_MIGRATION_SHA256, "");
+    boolean legacyHadWss = bundle.getInt(BUNDLE_KEY_MIGRATION_HAD_WSS, 0) == 1;
+    String rawEnvelope = decodeAndVerifyMigrationPayload(gzipB64, sha256);
+    if (rawEnvelope == null) {
+      Log.e(TAG, "Migration PersistableBundle checksum/decompress verification failed.");
+      return false;
+    }
+    return applyMigrationPayloadJson(context, rawEnvelope, legacyHadWss);
+  }
+
+  public static final class MigrationTransferResult {
+    public final boolean success;
+    public final boolean payloadTooLarge;
+    public final boolean swappedAccessibility;
+    public final String errorMessage;
+
+    MigrationTransferResult(
+        boolean success,
+        boolean payloadTooLarge,
+        boolean swappedAccessibility,
+        String errorMessage) {
+      this.success = success;
+      this.payloadTooLarge = payloadTooLarge;
+      this.swappedAccessibility = swappedAccessibility;
+      this.errorMessage = errorMessage;
+    }
+  }
+
+  @TargetApi(VERSION_CODES.P)
+  public static MigrationTransferResult executeVerifiedMigrationTransfer(Context context) {
+    if (context == null || Util.SDK_INT < VERSION_CODES.P) {
+      return new MigrationTransferResult(
+          false, false, false, "Ownership transfer requires Android 9 (API 28) or newer.");
+    }
+    Context appCtx =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    if (!Util.isDeviceOwner(appCtx) && !Util.isProfileOwner(appCtx)) {
+      return new MigrationTransferResult(
+          false, false, false, "Legacy CoreDPC is not currently Device Owner or Profile Owner.");
+    }
+    String targetPkg = CoreDpcBuildConfig.TARGET_PACKAGE_NAME;
+    if (!isPackageInstalled(appCtx, targetPkg)) {
+      return new MigrationTransferResult(
+          false, false, false, targetPkg + " is not installed yet.");
+    }
+    if (!isSameDeveloperSignedPackage(appCtx, targetPkg)) {
+      return new MigrationTransferResult(
+          false,
+          false,
+          false,
+          "Signing certificate mismatch on " + targetPkg + "; aborting transfer for security.");
+    }
+
+    ComponentName oldAdmin = DeviceAdminReceiver.getComponentName(appCtx);
+    ComponentName newAdmin =
+        new ComponentName(targetPkg, DeviceAdminReceiver.class.getName());
+    PackageManager pm = appCtx.getPackageManager();
+    boolean targetSupportsTransfer = false;
+    try {
+      Intent q = new Intent(android.app.admin.DeviceAdminReceiver.ACTION_DEVICE_ADMIN_ENABLED);
+      q.setComponent(newAdmin);
+      List<ResolveInfo> matches = pm.queryBroadcastReceivers(q, PackageManager.GET_META_DATA);
+      if (matches != null) {
+        for (ResolveInfo ri : matches) {
+          DeviceAdminInfo info = new DeviceAdminInfo(appCtx, ri);
+          if (info.supportsTransferOwnership()) {
+            targetSupportsTransfer = true;
+            break;
+          }
+        }
+      }
+    } catch (Exception e) {
+      Log.w(TAG, "Error verifying target admin transfer support", e);
+    }
+    if (!targetSupportsTransfer) {
+      return new MigrationTransferResult(
+          false, false, false, targetPkg + " receiver does not declare transfer ownership support.");
+    }
+
+    String rawEnvelope = buildMigrationPayloadJson(appCtx);
+    EncodedMigrationPayload encoded = encodeMigrationPayload(rawEnvelope);
+    if (encoded.tooLarge) {
+      return new MigrationTransferResult(
+          false,
+          true,
+          false,
+          "Policy configuration ("
+              + encoded.compressedBytes
+              + " bytes compressed) exceeds Binder transfer limit. Export a backup JSON first.");
+    }
+
+    PersistableBundle bundle = new PersistableBundle();
+    bundle.putString(BUNDLE_KEY_MIGRATION_GZIP_B64, encoded.gzipBase64);
+    bundle.putString(BUNDLE_KEY_MIGRATION_SHA256, encoded.sha256Hex);
+    boolean hadWss = hasWriteSecureSettingsPermission(appCtx);
+    bundle.putInt(BUNDLE_KEY_MIGRATION_HAD_WSS, hadWss ? 1 : 0);
+
+    boolean swappedA11y = false;
+    ComponentName oldA11yCn = new ComponentName(appCtx, SelfControlAccessibilityService.class);
+    String oldFull = oldA11yCn.flattenToString();
+    String oldShort = oldA11yCn.flattenToShortString();
+    String newA11yFull = targetPkg + "/" + SelfControlAccessibilityService.class.getName();
+
+    String existingA11y =
+        Settings.Secure.getString(
+            appCtx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    boolean legacyA11yWasEnabled = isAccessibilityGuardServiceEnabled(appCtx);
+
+    // Disarm legacy guards first so legacy doesn't fight new owner
+    SharedPreferences prefs = getPrefs(appCtx);
+    boolean prevLockA11y = prefs.getBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false);
+    boolean prevTamperArmed = prefs.getBoolean("accessibility_tamper_armed", false);
+    prefs
+        .edit()
+        .putBoolean(KEY_MIGRATED_TO_NEW_PACKAGE, true)
+        .putBoolean("accessibility_tamper_armed", false)
+        .putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, false)
+        .remove(KEY_A11Y_HEAL_PENDING_MS)
+        .remove(KEY_A11Y_UNCONNECTED_SINCE_MS)
+        .commit();
+
+    try {
+      AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+      if (am != null) {
+        Intent cancelIntent = new Intent(appCtx, BootReceiver.class);
+        cancelIntent.setPackage(appCtx.getPackageName());
+        cancelIntent.setAction(ACTION_ALARM_RECONCILE);
+        PendingIntent pi =
+            PendingIntent.getBroadcast(
+                appCtx,
+                9942,
+                cancelIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        am.cancel(pi);
+      }
+    } catch (Exception ignored) {
+    }
+
+    if (hadWss && legacyA11yWasEnabled) {
+      String swappedList =
+          replaceAccessibilityComponentInList(existingA11y, oldFull, oldShort, newA11yFull);
+      swappedA11y = writeEnabledAccessibilityServicesSetting(appCtx, swappedList);
+    } else if (hadWss && existingA11y != null) {
+      String cleaned = removeComponentFromAccessibilityServicesList(existingA11y, oldFull, oldShort);
+      writeEnabledAccessibilityServicesSetting(appCtx, cleaned);
+    }
+    SelfControlAccessibilityService.disableSelfForBankingPause();
+
+    DevicePolicyManager dpm = appCtx.getSystemService(DevicePolicyManager.class);
+    if (dpm == null) {
+      prefs
+          .edit()
+          .putBoolean(KEY_MIGRATED_TO_NEW_PACKAGE, false)
+          .putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, prevLockA11y)
+          .putBoolean("accessibility_tamper_armed", prevTamperArmed)
+          .commit();
+      if (swappedA11y && existingA11y != null) {
+        writeEnabledAccessibilityServicesSetting(appCtx, existingA11y);
+      }
+      return new MigrationTransferResult(false, false, false, "DevicePolicyManager unavailable.");
+    }
+    try {
+      dpm.transferOwnership(oldAdmin, newAdmin, bundle);
+      return new MigrationTransferResult(true, false, swappedA11y, "");
+    } catch (Exception e) {
+      Log.e(TAG, "transferOwnership failed", e);
+      if (Util.isDeviceOwner(appCtx) || Util.isProfileOwner(appCtx)) {
+        prefs
+            .edit()
+            .putBoolean(KEY_MIGRATED_TO_NEW_PACKAGE, false)
+            .putBoolean(KEY_LOCK_ACCESSIBILITY_IN_SETTINGS, prevLockA11y)
+            .putBoolean("accessibility_tamper_armed", prevTamperArmed)
+            .commit();
+        if (swappedA11y && existingA11y != null) {
+          writeEnabledAccessibilityServicesSetting(appCtx, existingA11y);
+        }
+      }
+      return new MigrationTransferResult(
+          false, false, false, "Transfer failed: " + e.getMessage());
+    }
   }
 }

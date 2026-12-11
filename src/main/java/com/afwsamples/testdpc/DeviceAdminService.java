@@ -139,6 +139,10 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
         public void run() {
           try {
             Context appContext = getApplicationContext();
+            if (SelfControlManager.isMigratedDormantLegacy(appContext)) {
+              stopSelf();
+              return;
+            }
             SelfControlManager.reconcileSmartInstallPackages(appContext);
             SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
             SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
@@ -180,6 +184,10 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     registerAppOpsWatchdog();
     registerWifiNetworkCallback();
     SelfControlManager.applyBrowserAndWebViewPolicies(this);
+    if (SelfControlManager.isMigratedDormantLegacy(this)) {
+      stopSelf();
+      return;
+    }
     SelfControlManager.reconcileAccessibilityTamperGuard(this);
     if (SelfControlManager.isBankingA11yPauseActive(this)) {
       startBankingWatchdog();

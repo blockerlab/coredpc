@@ -37,6 +37,8 @@ import android.widget.Toast;
 import androidx.core.app.NotificationCompat;
 import com.afwsamples.testdpc.common.NotificationUtil;
 import com.afwsamples.testdpc.common.Util;
+import com.afwsamples.testdpc.policy.selfcontrol.CoreDpcBuildConfig;
+import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import com.afwsamples.testdpc.provision.PostProvisioningTask;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -658,6 +660,58 @@ public class DeviceAdminReceiver extends android.app.admin.DeviceAdminReceiver {
   @TargetApi(VERSION_CODES.P)
   public void onTransferOwnershipComplete(Context context, PersistableBundle bundle) {
     Log.i(TAG, "onTransferOwnershipComplete");
+    Context appCtx =
+        context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    if (bundle != null && bundle.containsKey(SelfControlManager.BUNDLE_KEY_MIGRATION_GZIP_B64)) {
+      boolean applied = SelfControlManager.applyMigrationPayloadBundle(appCtx, bundle);
+      try {
+        DevicePolicyManager dpm = getManager(appCtx);
+        ComponentName admin = getComponentName(appCtx);
+        dpm.setUninstallBlocked(admin, CoreDpcBuildConfig.LEGACY_PACKAGE_NAME, false);
+      } catch (Exception e) {
+        Log.w(TAG, "Failed unblocking uninstall for legacy CoreDPC package", e);
+      }
+      SelfControlManager.enforceDpcSelfProtection(appCtx);
+      SelfControlManager.reconcileSmartInstallPackages(appCtx);
+      SelfControlManager.applyBrowserAndWebViewPolicies(appCtx);
+      SelfControlManager.reconcileCompanionGuardian(appCtx);
+      SelfControlManager.scheduleNextExactReconcileAlarm(appCtx);
+      SelfControlManager.reconcileAccessibilityTamperGuard(appCtx);
+
+      Intent openIntent = new Intent(appCtx, PolicyManagementActivity.class);
+      openIntent.setPackage(appCtx.getPackageName());
+      openIntent.addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK
+              | Intent.FLAG_ACTIVITY_SINGLE_TOP
+              | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+      openIntent.putExtra(
+          PolicyManagementActivity.EXTRA_QUICK_ACTION,
+          PolicyManagementActivity.QUICK_ACTION_OPEN_POST_MIGRATION);
+      PendingIntent pi =
+          PendingIntent.getActivity(
+              appCtx,
+              9948,
+              openIntent,
+              PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+      String msg =
+          applied
+              ? "All CoreDPC policies, blocklists, and locks transferred cleanly. Tap to finish setup & uninstall the old app."
+              : "Ownership transferred to " + appCtx.getPackageName() + ". Tap to verify setup.";
+      NotificationCompat.Builder nb =
+          NotificationUtil.getNotificationBuilder(appCtx)
+              .setSmallIcon(R.drawable.ic_launcher)
+              .setContentTitle("CoreDPC Migration Complete")
+              .setContentText(msg)
+              .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
+              .setContentIntent(pi)
+              .setAutoCancel(true);
+      NotificationManager nm =
+          (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+      if (nm != null) {
+        nm.notify(NotificationUtil.TRANSFER_OWNERSHIP_COMPLETE_ID, nb.build());
+      }
+      return;
+    }
     NotificationUtil.showNotification(
         context,
         R.string.transfer_ownership_complete_title,

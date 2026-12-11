@@ -28,6 +28,7 @@ import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.comp.BindDeviceAdminServiceHelper;
 import com.afwsamples.testdpc.comp.DeviceOwnerService;
 import com.afwsamples.testdpc.comp.IDeviceOwnerService;
+import com.afwsamples.testdpc.policy.selfcontrol.CoreDpcBuildConfig;
 import com.afwsamples.testdpc.policy.selfcontrol.GitHubUpdateManager;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
@@ -37,6 +38,9 @@ public class BootReceiver extends BroadcastReceiver {
   @Override
   public void onReceive(Context context, Intent intent) {
     if (context == null || intent == null) {
+      return;
+    }
+    if (SelfControlManager.isMigratedDormantLegacy(context)) {
       return;
     }
     final String action = intent.getAction();
@@ -77,7 +81,14 @@ public class BootReceiver extends BroadcastReceiver {
                     }
                   }
                   SelfControlManager.checkAndNotifyZeroDelay(safeContext);
-                  if (isUserUnlockedCompat(safeContext)) {
+                  if (isUserUnlockedCompat(safeContext)
+                      && CoreDpcBuildConfig.isLegacyBridge(safeContext)
+                      && !SelfControlManager.isMigratedToNewPackage(safeContext)) {
+                    SelfControlManager.postOneTimeLegacyMigrationNotificationIfNeeded(safeContext);
+                  }
+                  if (isUserUnlockedCompat(safeContext)
+                      && CoreDpcBuildConfig.isSelfUpdaterEnabled(safeContext)
+                      && !CoreDpcBuildConfig.isLegacyBridge(safeContext)) {
                     GitHubUpdateManager.checkAndAutoUpdateIfDue(safeContext);
                   }
                   if (isBootAction && SelfControlManager.isCaptivePortalAssistActive(safeContext)) {
