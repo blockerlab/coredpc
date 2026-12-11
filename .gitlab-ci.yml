@@ -61,6 +61,8 @@ test_and_build:
         echo "==> Installing Android API 35 platform & build-tools 35.0.0..."
         "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
       fi
+      mkdir -p "$CI_PROJECT_DIR/libs"
+      cp -f "$ANDROID_HOME/platforms/android-35/android.jar" "$CI_PROJECT_DIR/libs/android.jar"
       export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
 
     # 3. Run Python unit tests and shell syntax checks
