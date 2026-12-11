@@ -1,0 +1,162 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+
+stages:
+  - build
+
+test_and_build:
+  stage: build
+  image: eclipse-temurin:21-jdk-jammy
+  cache:
+    key: coredpc-bazel-7.4.1-sdk35-v1
+    paths:
+      - .ci-cache/bazel
+      - .ci-cache/android-sdk
+      - .ci-cache/bazel-repo-cache
+  variables:
+    BAZEL_VERSION: "7.4.1"
+    BAZEL_SHA256: "c97f02133adce63f0c28678ac1f21d65fa8255c80429b588aeeba8a1fac6202b"
+    ANDROID_CMDLINETOOLS_URL: "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+  script:
+    - set -euo pipefail
+    - export DEBIAN_FRONTEND=noninteractive
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends curl unzip git python3 ed ca-certificates
+    - mkdir -p "$CI_PROJECT_DIR/.ci-cache/bazel" "$CI_PROJECT_DIR/.ci-cache/android-sdk" "$CI_PROJECT_DIR/.ci-cache/bazel-repo-cache" "$CI_PROJECT_DIR/dist"
+
+    # 1. Install and SHA-256 verify Bazel 7.4.1
+    - |
+      BAZEL_BIN="$CI_PROJECT_DIR/.ci-cache/bazel/bazel-${BAZEL_VERSION}"
+      if [ ! -x "$BAZEL_BIN" ]; then
+        echo "==> Downloading Bazel ${BAZEL_VERSION}..."
+        curl -fsSL "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64" -o "${BAZEL_BIN}.tmp"
+        echo "${BAZEL_SHA256}  ${BAZEL_BIN}.tmp" | sha256sum -c -
+        chmod +x "${BAZEL_BIN}.tmp"
+        mv "${BAZEL_BIN}.tmp" "$BAZEL_BIN"
+      fi
+      ln -sf "$BAZEL_BIN" /usr/local/bin/bazel
+      bazel --version
+
+    # 2. Install Android SDK platform android-35 and build-tools 35.0.0
+    - |
+      export ANDROID_HOME="$CI_PROJECT_DIR/.ci-cache/android-sdk"
+      SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+      if [ ! -x "$SDKMANAGER" ]; then
+        echo "==> Downloading Android command-line tools..."
+        TMP_ZIP="$(mktemp /tmp/cmdtools-XXXXXX.zip)"
+        curl -fsSL "$ANDROID_CMDLINETOOLS_URL" -o "$TMP_ZIP"
+        TMP_UNZIP="$(mktemp -d /tmp/cmdtools-XXXXXX)"
+        unzip -q "$TMP_ZIP" -d "$TMP_UNZIP"
+        mkdir -p "$ANDROID_HOME/cmdline-tools"
+        rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+        mv "$TMP_UNZIP/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+        rm -rf "$TMP_ZIP" "$TMP_UNZIP"
+      fi
+      yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+      if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+        echo "==> Installing Android API 35 platform & build-tools 35.0.0..."
+        "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
+      fi
+      export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+
+    # 3. Run Python unit tests and shell syntax checks
+    - python3 -m unittest -v scripts/test_install_coredpc.py
+    - bash -n scripts/build_release_apk.sh scripts/publish_github_release.sh scripts/push_to_device.sh scripts/install_coredpc.sh
+
+    # 4. Run Bazel Java tests and build all 3 APK flavors in one warm Bazel session
+    - |
+      BAZEL_STARTUP=(--host_jvm_args=-Xmx1536m)
+      BAZEL_COMMON=(
+        --repository_cache="$CI_PROJECT_DIR/.ci-cache/bazel-repo-cache"
+        --local_ram_resources=3072
+        --local_cpu_resources=2
+        --jobs=2
+      )
+      echo "==> Running Bazel unit tests..."
+      bazel "${BAZEL_STARTUP[@]}" test "${BAZEL_COMMON[@]}" //:PendingChangeTest //:BooleanParserTest //:StringParserTest --test_output=errors
+      echo "==> Building all 3 APK flavors..."
+      bazel "${BAZEL_STARTUP[@]}" build "${BAZEL_COMMON[@]}" //:coredpc_fdroid //:coredpc_direct //:coredpc_legacy_bridge
+
+    # 5. Zipalign unsigned APKs into dist/ and verify manifests & SHA-256 digests
+    - |
+      VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' src/main/AndroidManifest.xml | head -n 1)"
+      if [ -z "$VERSION_NAME" ]; then
+        echo "ERROR: Could not extract android:versionName from src/main/AndroidManifest.xml" >&2
+        exit 1
+      fi
+      FDROID_UNSIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk"
+      DIRECT_UNSIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct-unsigned.apk"
+      BRIDGE_UNSIGNED="$CI_PROJECT_DIR/dist/TestDPC-Policy-Release-unsigned.apk"
+
+      zipalign -f -p 4 bazel-bin/coredpc_fdroid_unsigned.apk "$FDROID_UNSIGNED"
+      zipalign -f -p 4 bazel-bin/coredpc_direct_unsigned.apk "$DIRECT_UNSIGNED"
+      zipalign -f -p 4 bazel-bin/coredpc_legacy_bridge_unsigned.apk "$BRIDGE_UNSIGNED"
+
+      python3 - "$FDROID_UNSIGNED" "$DIRECT_UNSIGNED" "$BRIDGE_UNSIGNED" <<'PYEOF'
+      import re, subprocess, sys
+
+      checks = [
+          (sys.argv[1], "com.blockerlab.coredpc", "fdroid", "false", "false"),
+          (sys.argv[2], "com.blockerlab.coredpc", "direct", "true", "false"),
+          (sys.argv[3], "com.afwsamples.testdpc", "legacy_bridge", "true", "true"),
+      ]
+      for apk, exp_pkg, exp_flavor, exp_upd, exp_bridge in checks:
+          badging = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
+          m = re.search(r"package:\s*name='([^']+)'", badging)
+          assert m and m.group(1) == exp_pkg, f"{apk}: expected pkg {exp_pkg}, got {m.group(1) if m else 'none'}"
+          xml = subprocess.check_output(["aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+          def meta(key):
+              pat = re.search(r'name\(0x[0-9a-fA-F]+\)="' + re.escape(key) + r'".*?\n\s+A:\s+[^\n]*value\([^\)]+\)=([^\n]+)', xml)
+              return pat.group(1).strip() if pat else ""
+          assert f'"{exp_flavor}"' in meta("coredpc.flavor"), f"{apk}: bad coredpc.flavor {meta('coredpc.flavor')}"
+          assert meta("coredpc.self_updater_enabled").startswith(exp_upd), f"{apk}: bad self_updater {meta('coredpc.self_updater_enabled')}"
+          assert meta("coredpc.is_legacy_bridge").startswith(exp_bridge), f"{apk}: bad legacy_bridge {meta('coredpc.is_legacy_bridge')}"
+          print(f"VERIFIED aapt2 manifest: {apk} -> pkg={exp_pkg}, flavor={exp_flavor}, self_updater={exp_upd}, bridge={exp_bridge}")
+      PYEOF
+
+      (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk" "CoreDPC-v${VERSION_NAME}-direct-unsigned.apk" "TestDPC-Policy-Release-unsigned.apk" > SHA256SUMS-unsigned.txt)
+      echo "=== Public CI Build Verification ==="
+      echo "Commit:   ${CI_COMMIT_SHA}"
+      echo "Pipeline: ${CI_PIPELINE_URL}"
+      cat "$CI_PROJECT_DIR/dist/SHA256SUMS-unsigned.txt"
+
+    # 6. Optional signing when protected CI/CD keystore variables are configured
+    - |
+      if [ -n "${COREDPC_KEYSTORE_B64:-}" ] && [ -n "${COREDPC_KS_PASS:-}" ] && [ -n "${COREDPC_KEY_PASS:-}" ]; then
+        echo "==> Signing release APKs using protected CI keystore..."
+        KS_TMP="$(mktemp /tmp/coredpc-ks-XXXXXX.jks)"
+        cleanup_ks() { rm -f "$KS_TMP"; }
+        trap cleanup_ks EXIT
+        printf '%s' "$COREDPC_KEYSTORE_B64" | base64 -d > "$KS_TMP"
+        chmod 600 "$KS_TMP"
+        KS_ALIAS="${KEYSTORE_ALIAS:-testdpc}"
+
+        VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' src/main/AndroidManifest.xml | head -n 1)"
+        FDROID_SIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid.apk"
+        DIRECT_SIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct.apk"
+        BRIDGE_SIGNED="$CI_PROJECT_DIR/dist/TestDPC-Policy-Release.apk"
+
+        cp "$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk" "$FDROID_SIGNED"
+        cp "$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct-unsigned.apk" "$DIRECT_SIGNED"
+        cp "$CI_PROJECT_DIR/dist/TestDPC-Policy-Release-unsigned.apk" "$BRIDGE_SIGNED"
+
+        for apk in "$FDROID_SIGNED" "$DIRECT_SIGNED" "$BRIDGE_SIGNED"; do
+          apksigner sign --ks "$KS_TMP" --ks-key-alias "$KS_ALIAS" --ks-pass env:COREDPC_KS_PASS --key-pass env:COREDPC_KEY_PASS "$apk"
+          apksigner verify --verbose --print-certs "$apk"
+          rm -f "${apk}.idsig"
+        done
+
+        (cd "$CI_PROJECT_DIR/dist" && sha256sum "TestDPC-Policy-Release.apk" > "TestDPC-Policy-Release.apk.sha256")
+        (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk" "CoreDPC-v${VERSION_NAME}-fdroid.apk" "TestDPC-Policy-Release.apk" > "SHA256SUMS.txt")
+        cat "$CI_PROJECT_DIR/dist/SHA256SUMS.txt"
+      else
+        echo "Note: COREDPC_KEYSTORE_B64 / passes not set on this runner; skipping release signing (unsigned verified APKs published in dist/)."
+      fi
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - dist/

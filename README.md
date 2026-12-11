@@ -1,5 +1,9 @@
 # CoreDPC (Enterprise Self-Control & Accountability DPC for Android)
 
+[![Pipeline Status](https://gitlab.com/blockerlab/coredpc/badges/main/pipeline.svg)](https://gitlab.com/blockerlab/coredpc/-/pipelines)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![GitLab Release](https://img.shields.io/badge/Releases-v9.1.0-green.svg)](https://gitlab.com/blockerlab/coredpc/-/releases)
+
 **Local-first, zero-telemetry Android Device Owner self-control, DNS/content filter, browser hardener, and tamper-resistant commitment locker.**
 
 **CoreDPC** builds on Android's official **Device Policy Controller (Device Owner)** and Accessibility APIs to enforce protections directly at the OS level—stopping standard uninstalls, force-stops, Private DNS edits, and Settings bypasses with **zero cloud accounts, zero subscriptions, and zero telemetry**.
@@ -125,6 +129,13 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
   *(Or run `python3 scripts/install_coredpc.py` from a cloned repository.)*
   * Features an interactive menu with automatic IP and port detection, diagnostics, and guided Wireless Debugging pairing.
 
+### Updates via Obtainium (1-Click Import)
+
+Once CoreDPC is provisioned as Device Owner (using Method 1, 2, or 3 below/above), power users can track and install signed updates directly from GitLab Releases with **[Obtainium](https://obtainium.imranr.dev/)**:
+
+- **[➕ Add CoreDPC to Obtainium (1-Click Redirect)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522com.blockerlab.coredpc%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgitlab.com%252Fblockerlab%252Fcoredpc%2522%252C%2522author%2522%253A%2522blockerlab%2522%252C%2522name%2522%253A%2522CoreDPC%2522%252C%2522preferredApkIndex%2522%253A0%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522CoreDPC-.%252A-fdroid%255C%255C%255C%255C.apk%255C%2522%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522autoApkFilterByArch%255C%2522%253Afalse%257D%2522%257D)**
+- Or import [`obtainium.json`](obtainium.json) manually into Obtainium. It automatically filters releases to `CoreDPC-.*-fdroid\.apk` (`com.blockerlab.coredpc`) so Obtainium manages updates cleanly without duplicating the in-app updater. *(Note: Initial Device Owner activation still requires running one of the setup methods once; Obtainium handles ongoing APK updates afterwards.)*
+
 ---
 
 ## Migrating from Legacy CoreDPC (`com.afwsamples.testdpc`)
@@ -205,6 +216,21 @@ export ANDROID_HOME=/path/to/android-sdk
 
 # Run automated test suite
 bazel test //:PendingChangeTest //:BooleanParserTest //:StringParserTest
+```
+
+### Public CI Builds & Release Verification
+
+Every commit to `main` and every `v*` release tag runs an automated test and clean Bazel build in public **[GitLab CI Pipelines](https://gitlab.com/blockerlab/coredpc/-/pipelines)** (`.gitlab-ci.yml`), publishing verified test results, manifest assertions, and build artifacts under `dist/`.
+
+To verify any downloaded release APK against the published checksums and official release signing certificate:
+
+```console
+# 1. Verify file SHA-256 against release manifest
+sha256sum -c SHA256SUMS.txt
+
+# 2. Verify APK signing certificate SHA-256 equals official CoreDPC release key:
+#    d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5
+apksigner verify --verbose --print-certs CoreDPC-v9.1.0-fdroid.apk
 ```
 
 ---

@@ -17,3 +17,5 @@ keystore/
 *.pk8
 *.pem
 .coredpc-signing.env
+.ci-cache/
+dist/
