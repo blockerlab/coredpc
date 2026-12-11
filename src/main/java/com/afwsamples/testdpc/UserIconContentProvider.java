@@ -59,7 +59,9 @@ public final class UserIconContentProvider extends ContentProvider {
 
   private static final MimeTypeMap MIME_MAP = MimeTypeMap.getSingleton();
 
-  static final String AUTHORITY = "com.afwsamples.testdpc.usericoncontentprovider";
+  static String getAuthority(@NonNull Context context) {
+    return context.getPackageName() + ".usericoncontentprovider";
+  }
 
   private final Map<Uri, ContentValues> mFileTracker = new HashMap<>();
 

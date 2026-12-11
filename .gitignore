@@ -7,7 +7,10 @@ bazel-testlogs
 *.lock
 libs/android.jar
 *.apk
+*.apk.sha256
+SHA256SUMS.txt
 *.idsig
+.DS_Store
 keystore/
 *.keystore
 *.jks

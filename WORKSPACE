@@ -69,6 +69,7 @@ maven_install(
         "com.google.truth:truth:1.1.3",
         "com.google.errorprone:error_prone_annotations:2.26.1",
         "junit:junit:4.13.2",
+        "org.json:json:20231013",
         "javax.inject:javax.inject:1",
         "org.hamcrest:java-hamcrest:2.0.0.0",
         "org.robolectric:robolectric:4.9.2",
@@ -90,13 +91,16 @@ maven_install(
 http_archive(
     name = "setupdesign",
     build_file = "@//:setupdesign.BUILD",
+    # Note: android.googlesource.com/+archive/*.tar.gz regenerates gzip header timestamps on
+    # every request, so sha256 cannot be pinned statically against that endpoint.
     url = "https://android.googlesource.com/platform/external/setupdesign/+archive/4634dac90e3c09a78c2fcdfcb16ab9cb16265527.tar.gz",
 )
 
 http_archive(
     name = "setupcompat",
     build_file = "@//:setupcompat.BUILD",
-    # Patch source code to avoid "cannot infer type arguments for Creator<T>" in 2 files
+    # Patch source code to avoid "cannot infer type arguments for Creator<T>" in 2 files.
+    # See note on setupdesign regarding dynamic gzip headers on +archive tarballs.
     patch_cmds = [
         "ed -s main/java/com/google/android/setupcompat/logging/ScreenKey.java <<<$',s/Creator<>/Creator<ScreenKey>/g\nw'",
         "ed -s main/java/com/google/android/setupcompat/logging/SetupMetric.java <<<$',s/Creator<>/Creator<SetupMetric>/g\nw'",

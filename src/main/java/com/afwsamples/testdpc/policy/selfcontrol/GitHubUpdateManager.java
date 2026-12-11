@@ -91,6 +91,53 @@ public class GitHubUpdateManager {
   private static final AtomicBoolean sUpdateInProgress = new AtomicBoolean(false);
   private static final AtomicBoolean sDownloadInProgress = new AtomicBoolean(false);
   private static final Map<String, String> sApkUrlToSha256Url = new ConcurrentHashMap<>();
+  private static final Map<String, Sha256SumsRef> sApkUrlToSha256Sums = new ConcurrentHashMap<>();
+
+  static final String FDROID_MANAGED_UPDATES_ERROR =
+      "In-app updates are disabled in the F-Droid / IzzyOnDroid build. Updates are managed by your F-Droid client.";
+
+  static final class Sha256SumsRef {
+    final String sha256SumsUrl;
+    final String apkFileName;
+
+    Sha256SumsRef(String sha256SumsUrl, String apkFileName) {
+      this.sha256SumsUrl = sha256SumsUrl;
+      this.apkFileName = apkFileName;
+    }
+  }
+
+  static final class ReleaseAsset {
+    final String name;
+    final String url;
+    final long sizeBytes;
+
+    ReleaseAsset(String name, String url, long sizeBytes) {
+      this.name = name != null ? name : "";
+      this.url = url != null ? url : "";
+      this.sizeBytes = sizeBytes;
+    }
+  }
+
+  static final class SelectedAssets {
+    final String apkName;
+    final String apkUrl;
+    final long sizeBytes;
+    final String perFileSha256Url;
+    final String sha256SumsUrl;
+
+    SelectedAssets(
+        String apkName,
+        String apkUrl,
+        long sizeBytes,
+        String perFileSha256Url,
+        String sha256SumsUrl) {
+      this.apkName = apkName != null ? apkName : "";
+      this.apkUrl = apkUrl;
+      this.sizeBytes = sizeBytes;
+      this.perFileSha256Url = perFileSha256Url;
+      this.sha256SumsUrl = sha256SumsUrl;
+    }
+  }
 
   private static final Pattern APK_URL_IN_MARKDOWN =
       Pattern.compile(
@@ -127,6 +174,8 @@ public class GitHubUpdateManager {
     public final long sizeBytes;
     public final boolean isNewer;
     public final String sha256Url;
+    public final String sha256SumsUrl;
+    public final String apkFileName;
 
     public ReleaseInfo(
         String tagName,
@@ -135,7 +184,7 @@ public class GitHubUpdateManager {
         String downloadUrl,
         long sizeBytes,
         boolean isNewer) {
-      this(tagName, title, changelog, downloadUrl, sizeBytes, isNewer, null);
+      this(tagName, title, changelog, downloadUrl, sizeBytes, isNewer, null, null, null);
     }
 
     public ReleaseInfo(
@@ -146,6 +195,19 @@ public class GitHubUpdateManager {
         long sizeBytes,
         boolean isNewer,
         String sha256Url) {
+      this(tagName, title, changelog, downloadUrl, sizeBytes, isNewer, sha256Url, null, null);
+    }
+
+    public ReleaseInfo(
+        String tagName,
+        String title,
+        String changelog,
+        String downloadUrl,
+        long sizeBytes,
+        boolean isNewer,
+        String sha256Url,
+        String sha256SumsUrl,
+        String apkFileName) {
       this.tagName = tagName;
       this.title = title;
       this.changelog = changelog;
@@ -153,6 +215,8 @@ public class GitHubUpdateManager {
       this.sizeBytes = sizeBytes;
       this.isNewer = isNewer;
       this.sha256Url = sha256Url;
+      this.sha256SumsUrl = sha256SumsUrl;
+      this.apkFileName = apkFileName;
     }
   }
 
@@ -314,6 +378,40 @@ public class GitHubUpdateManager {
 
   /** Checks GitLab Releases API (or explicit GitHub URLs) for the latest release. */
   public static void checkForUpdate(Context context, CheckCallback callback) {
+    if (context == null || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)) {
+      postError(callback, FDROID_MANAGED_UPDATES_ERROR);
+      return;
+    }
+    checkForReleaseInternal(
+        context,
+        CoreDpcBuildConfig.getBuildFlavor(context),
+        false,
+        getCurrentVersionName(context),
+        callback);
+  }
+
+  /**
+   * Legacy Bridge-only helper: fetches the latest {@code com.blockerlab.coredpc} release asset
+   * ({@code *-direct.apk} or {@code *-fdroid.apk}) for guided Transfer Ownership migration.
+   */
+  public static void checkForMigrationRelease(
+      Context context, boolean preferFdroidTarget, CheckCallback callback) {
+    if (context == null
+        || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)
+        || !CoreDpcBuildConfig.isLegacyBridge(context)) {
+      postError(callback, "Migration release download is only available on the Legacy Bridge.");
+      return;
+    }
+    checkForReleaseInternal(
+        context, CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE, preferFdroidTarget, "0.0.0", callback);
+  }
+
+  private static void checkForReleaseInternal(
+      Context context,
+      String flavor,
+      boolean preferFdroidForMigration,
+      String baselineVersionForComparison,
+      CheckCallback callback) {
     String slug = getRepoSlug(context);
     if (isEmpty(slug)) {
       callback.onError("GitLab repository source is not configured.");
@@ -322,7 +420,6 @@ public class GitHubUpdateManager {
     final Context appContext = context.getApplicationContext();
     final RepoEndpoint endpoint = resolveRepoEndpoint(slug);
     final String allowedCustomHost = extractHost(endpoint.webBaseUrl);
-    final String currentVer = getCurrentVersionName(appContext);
 
     UPDATE_EXECUTOR.execute(
         () -> {
@@ -363,9 +460,14 @@ public class GitHubUpdateManager {
             }
 
             String jsonStr = readStreamToString(conn.getInputStream());
-            ReleaseInfo info = parseReleaseJson(jsonStr, endpoint.webBaseUrl, currentVer);
+            ReleaseInfo info =
+                parseReleaseJsonForFlavor(
+                    jsonStr,
+                    endpoint.webBaseUrl,
+                    baselineVersionForComparison,
+                    flavor,
+                    preferFdroidForMigration);
 
-            // Record check timestamp
             SelfControlManager.getPrefs(appContext)
                 .edit()
                 .putLong(KEY_LAST_UPDATE_CHECK_TIME, System.currentTimeMillis())
@@ -401,6 +503,17 @@ public class GitHubUpdateManager {
 
   static ReleaseInfo parseReleaseJson(String jsonStr, String webBaseUrl, String currentVer)
       throws JSONException, IOException {
+    return parseReleaseJsonForFlavor(
+        jsonStr, webBaseUrl, currentVer, CoreDpcBuildConfig.FLAVOR_DIRECT, false);
+  }
+
+  static ReleaseInfo parseReleaseJsonForFlavor(
+      String jsonStr,
+      String webBaseUrl,
+      String currentVer,
+      String flavor,
+      boolean preferFdroidForMigration)
+      throws JSONException, IOException {
     String trimmed = jsonStr != null ? jsonStr.trim() : "";
     if (trimmed.isEmpty()) {
       throw new IOException("Empty response from release server.");
@@ -410,12 +523,14 @@ public class GitHubUpdateManager {
       if (arr.length() == 0) {
         throw new IOException("No releases have been published in this repository yet.");
       }
-      // Prefer the newest non-draft, non-prerelease release that carries an APK link.
+      // Prefer the newest non-draft, non-prerelease release that carries a matching APK link.
       ReleaseInfo firstParsed = null;
       for (int i = 0; i < arr.length(); i++) {
         JSONObject item = arr.optJSONObject(i);
         if (item == null) continue;
-        ReleaseInfo parsed = parseSingleReleaseObject(item, webBaseUrl, currentVer, false);
+        ReleaseInfo parsed =
+            parseSingleReleaseObject(
+                item, webBaseUrl, currentVer, flavor, preferFdroidForMigration, false);
         if (parsed != null) {
           if (firstParsed == null) {
             firstParsed = parsed;
@@ -427,15 +542,38 @@ public class GitHubUpdateManager {
       }
       if (firstParsed != null && isEmpty(firstParsed.downloadUrl)) {
         throw new IOException(
-            "Latest release (" + firstParsed.tagName + ") does not contain an attached .apk asset.");
+            "Latest release ("
+                + firstParsed.tagName
+                + ") does not contain a matching .apk asset for flavor '"
+                + flavor
+                + "'.");
       }
       throw new IOException("No valid stable release entries found in repository.");
     }
-    return parseSingleReleaseObject(new JSONObject(trimmed), webBaseUrl, currentVer, true);
+    return parseSingleReleaseObject(
+        new JSONObject(trimmed), webBaseUrl, currentVer, flavor, preferFdroidForMigration, true);
+  }
+
+  private static String inferAssetNameFromUrl(String url) {
+    if (isEmpty(url)) {
+      return "";
+    }
+    String clean = url;
+    int q = clean.indexOf('?');
+    if (q >= 0) clean = clean.substring(0, q);
+    int h = clean.indexOf('#');
+    if (h >= 0) clean = clean.substring(0, h);
+    int slash = clean.lastIndexOf('/');
+    return slash >= 0 ? clean.substring(slash + 1) : clean;
   }
 
   private static ReleaseInfo parseSingleReleaseObject(
-      JSONObject obj, String webBaseUrl, String currentVer, boolean requireApk)
+      JSONObject obj,
+      String webBaseUrl,
+      String currentVer,
+      String flavor,
+      boolean preferFdroidForMigration,
+      boolean requireApk)
       throws IOException {
     if (obj.optBoolean("draft", false)
         || obj.optBoolean("prerelease", false)
@@ -454,9 +592,7 @@ public class GitHubUpdateManager {
     String body =
         obj.has("description") ? obj.optString("description", "") : obj.optString("body", "");
 
-    String apkDownloadUrl = null;
-    String sha256Url = null;
-    long apkSize = 0;
+    java.util.List<ReleaseAsset> collectedAssets = new java.util.ArrayList<>();
 
     // 1. GitLab assets.links[]
     JSONObject assetsObj = obj.optJSONObject("assets");
@@ -466,23 +602,15 @@ public class GitHubUpdateManager {
         for (int i = 0; i < links.length(); i++) {
           JSONObject link = links.optJSONObject(i);
           if (link == null) continue;
-          String name = link.optString("name", "");
+          String name = link.optString("name", "").trim();
           String direct = link.optString("direct_asset_url", "").trim();
           String url = !direct.isEmpty() ? direct : link.optString("url", "").trim();
-          if (isApkLink(name, url)) {
-            String resolved = resolveUrl(url, webBaseUrl);
-            if (!isEmpty(resolved)) {
-              if (isEmpty(apkDownloadUrl)
-                  || isPreferredReleaseApkName(name)
-                  || isPreferredReleaseApkName(resolved)) {
-                apkDownloadUrl = resolved;
-              }
+          String resolved = resolveUrl(url, webBaseUrl);
+          if (!isEmpty(resolved)) {
+            if (isEmpty(name)) {
+              name = inferAssetNameFromUrl(resolved);
             }
-          } else if (isSha256Link(name, url)) {
-            String resolved = resolveUrl(url, webBaseUrl);
-            if (!isEmpty(resolved) && isEmpty(sha256Url)) {
-              sha256Url = resolved;
-            }
+            collectedAssets.add(new ReleaseAsset(name, resolved, 0L));
           }
         }
       }
@@ -494,63 +622,273 @@ public class GitHubUpdateManager {
       for (int i = 0; i < assets.length(); i++) {
         JSONObject asset = assets.optJSONObject(i);
         if (asset == null) continue;
-        String name = asset.optString("name", "");
-        String lowerName = name.toLowerCase(Locale.ROOT);
-        if (lowerName.endsWith(".apk")) {
-          String resolved = resolveUrl(asset.optString("browser_download_url", null), webBaseUrl);
-          if (!isEmpty(resolved)) {
-            if (isEmpty(apkDownloadUrl) || isPreferredReleaseApkName(name)) {
-              apkDownloadUrl = resolved;
-              apkSize = asset.optLong("size", 0);
-            }
+        String name = asset.optString("name", "").trim();
+        String resolved = resolveUrl(asset.optString("browser_download_url", null), webBaseUrl);
+        if (!isEmpty(resolved)) {
+          if (isEmpty(name)) {
+            name = inferAssetNameFromUrl(resolved);
           }
-        } else if (lowerName.endsWith(".sha256")) {
-          String resolved = resolveUrl(asset.optString("browser_download_url", null), webBaseUrl);
-          if (!isEmpty(resolved) && isEmpty(sha256Url)) {
-            sha256Url = resolved;
-          }
+          collectedAssets.add(new ReleaseAsset(name, resolved, asset.optLong("size", 0)));
         }
       }
     }
 
     // 3. Fallback: GitLab Release markdown description /uploads/.../*.apk or direct https APK URL
-    if (isEmpty(apkDownloadUrl) && !isEmpty(body)) {
+    if (collectedAssets.isEmpty() && !isEmpty(body)) {
       Matcher m = APK_URL_IN_MARKDOWN.matcher(body);
       while (m.find()) {
-        String match = m.group(1);
-        String resolved = resolveUrl(match, webBaseUrl);
+        String resolved = resolveUrl(m.group(1), webBaseUrl);
         if (!isEmpty(resolved)) {
-          apkDownloadUrl = resolved;
-          if (isPreferredReleaseApkName(resolved)) {
+          collectedAssets.add(new ReleaseAsset(inferAssetNameFromUrl(resolved), resolved, 0L));
+        }
+      }
+      Matcher shaM = SHA256_URL_IN_MARKDOWN.matcher(body);
+      while (shaM.find()) {
+        String resolved = resolveUrl(shaM.group(1), webBaseUrl);
+        if (!isEmpty(resolved)) {
+          collectedAssets.add(new ReleaseAsset(inferAssetNameFromUrl(resolved), resolved, 0L));
+        }
+      }
+    }
+
+    SelectedAssets selected =
+        selectAssetsForFlavor(collectedAssets, flavor, preferFdroidForMigration);
+
+    if (requireApk && isEmpty(selected.apkUrl)) {
+      throw new IOException(
+          "Latest release ("
+              + tagName
+              + ") does not contain a matching .apk asset for flavor '"
+              + flavor
+              + "'.");
+    }
+
+    if (!isEmpty(selected.apkUrl) && !isEmpty(selected.perFileSha256Url)) {
+      if (sApkUrlToSha256Url.size() > 32) {
+        sApkUrlToSha256Url.clear();
+      }
+      sApkUrlToSha256Url.put(selected.apkUrl, selected.perFileSha256Url);
+    }
+    if (!isEmpty(selected.apkUrl)
+        && !isEmpty(selected.sha256SumsUrl)
+        && !isEmpty(selected.apkName)) {
+      if (sApkUrlToSha256Sums.size() > 32) {
+        sApkUrlToSha256Sums.clear();
+      }
+      sApkUrlToSha256Sums.put(
+          selected.apkUrl, new Sha256SumsRef(selected.sha256SumsUrl, selected.apkName));
+    }
+
+    boolean newer = isVersionNewer(currentVer, tagName);
+    return new ReleaseInfo(
+        tagName,
+        title,
+        body,
+        selected.apkUrl,
+        selected.sizeBytes,
+        newer,
+        selected.perFileSha256Url,
+        selected.sha256SumsUrl,
+        selected.apkName);
+  }
+
+  static SelectedAssets selectAssetsForFlavor(
+      java.util.List<ReleaseAsset> assets, String flavor, boolean preferFdroidForMigration) {
+    if (assets == null || assets.isEmpty()) {
+      return new SelectedAssets("", null, 0L, null, null);
+    }
+    java.util.List<ReleaseAsset> apkAssets = new java.util.ArrayList<>();
+    java.util.List<ReleaseAsset> sha256Assets = new java.util.ArrayList<>();
+    String sha256SumsUrl = null;
+
+    for (ReleaseAsset asset : assets) {
+      if (asset == null || isEmpty(asset.url)) continue;
+      String name = !isEmpty(asset.name) ? asset.name : inferAssetNameFromUrl(asset.url);
+      String lowerName = name.toLowerCase(Locale.ROOT);
+      String lowerUrl = asset.url.toLowerCase(Locale.ROOT);
+      if (isApkLink(name, asset.url)) {
+        apkAssets.add(new ReleaseAsset(name, asset.url, asset.sizeBytes));
+      } else if ("sha256sums.txt".equals(lowerName)
+          || lowerUrl.matches(".*/sha256sums\\.txt(\\?.*|#.*)?$")) {
+        if (isEmpty(sha256SumsUrl)) {
+          sha256SumsUrl = asset.url;
+        }
+      } else if (isSha256Link(name, asset.url)) {
+        sha256Assets.add(new ReleaseAsset(name, asset.url, asset.sizeBytes));
+      }
+    }
+
+    ReleaseAsset chosenApk = null;
+    if (CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE.equals(flavor)) {
+      // Migration picks the new com.blockerlab.coredpc APK (-direct or -fdroid), never legacy TestDPC-Policy-Release.
+      for (ReleaseAsset a : apkAssets) {
+        String low = a.name.toLowerCase(Locale.ROOT);
+        boolean wantsFdroid = preferFdroidForMigration && low.contains("-fdroid.apk");
+        boolean wantsDirect = !preferFdroidForMigration && low.contains("-direct.apk");
+        if (wantsFdroid || wantsDirect) {
+          chosenApk = a;
+          break;
+        }
+      }
+      if (chosenApk == null) {
+        for (ReleaseAsset a : apkAssets) {
+          String low = a.name.toLowerCase(Locale.ROOT);
+          if (low.startsWith("coredpc") && !low.contains("testdpc-policy-release")) {
+            chosenApk = a;
             break;
           }
         }
       }
-    }
-    if (isEmpty(sha256Url) && !isEmpty(body)) {
-      Matcher m = SHA256_URL_IN_MARKDOWN.matcher(body);
-      if (m.find()) {
-        String resolved = resolveUrl(m.group(1), webBaseUrl);
-        if (!isEmpty(resolved)) {
-          sha256Url = resolved;
+    } else if (CoreDpcBuildConfig.FLAVOR_FDROID.equals(flavor)) {
+      for (ReleaseAsset a : apkAssets) {
+        if (a.name.toLowerCase(Locale.ROOT).contains("-fdroid.apk")) {
+          chosenApk = a;
+          break;
+        }
+      }
+    } else {
+      // FLAVOR_DIRECT (default): strictly prefer CoreDPC-*-direct.apk when multi-flavor assets are
+      // present; skip *-fdroid.apk and TestDPC-Policy-Release.apk on multi-flavor releases, while
+      // preserving compatibility with single-APK generic/custom test repos (e.g. TestDPC.apk or
+      // legacy TestDPC-Policy-Release.apk-only releases).
+      for (ReleaseAsset a : apkAssets) {
+        if (a.name.toLowerCase(Locale.ROOT).contains("-direct.apk")) {
+          chosenApk = a;
+          break;
+        }
+      }
+      if (chosenApk == null) {
+        boolean isMultiFlavorRelease = false;
+        for (ReleaseAsset a : apkAssets) {
+          String low = a.name.toLowerCase(Locale.ROOT);
+          if (low.contains("-fdroid.apk") || low.contains("-direct.apk")) {
+            isMultiFlavorRelease = true;
+            break;
+          }
+        }
+        for (ReleaseAsset a : apkAssets) {
+          String low = a.name.toLowerCase(Locale.ROOT);
+          if (low.contains("-fdroid.apk")) {
+            continue;
+          }
+          if (isMultiFlavorRelease && "testdpc-policy-release.apk".equals(low)) {
+            continue;
+          }
+          if (chosenApk == null
+              || isPreferredReleaseApkName(a.name)
+              || isPreferredReleaseApkName(a.url)) {
+            chosenApk = a;
+          }
         }
       }
     }
 
-    if (requireApk && isEmpty(apkDownloadUrl)) {
-      throw new IOException(
-          "Latest release (" + tagName + ") does not contain an attached .apk asset.");
+    if (chosenApk == null) {
+      return new SelectedAssets("", null, 0L, null, sha256SumsUrl);
     }
 
-    if (!isEmpty(apkDownloadUrl) && !isEmpty(sha256Url)) {
-      if (sApkUrlToSha256Url.size() > 32) {
-        sApkUrlToSha256Url.clear();
+    // Pair per-file .sha256 only if its name matches <chosenApk>.sha256 (or no SHA256SUMS.txt exists
+    // and there is an unnamed/single generic .sha256 that doesn't belong to another APK).
+    String matchedPerFileSha256 = null;
+    String expectedShaName = (chosenApk.name + ".sha256").toLowerCase(Locale.ROOT);
+    for (ReleaseAsset sha : sha256Assets) {
+      if (sha.name.toLowerCase(Locale.ROOT).equals(expectedShaName)) {
+        matchedPerFileSha256 = sha.url;
+        break;
       }
-      sApkUrlToSha256Url.put(apkDownloadUrl, sha256Url);
+    }
+    if (matchedPerFileSha256 == null && isEmpty(sha256SumsUrl) && sha256Assets.size() == 1) {
+      String onlyShaName = sha256Assets.get(0).name.toLowerCase(Locale.ROOT);
+      boolean belongsToOtherApk = false;
+      for (ReleaseAsset other : apkAssets) {
+        if (!other.name.equalsIgnoreCase(chosenApk.name)
+            && onlyShaName.equals((other.name + ".sha256").toLowerCase(Locale.ROOT))) {
+          belongsToOtherApk = true;
+          break;
+        }
+      }
+      if (!belongsToOtherApk) {
+        matchedPerFileSha256 = sha256Assets.get(0).url;
+      }
     }
 
-    boolean newer = isVersionNewer(currentVer, tagName);
-    return new ReleaseInfo(tagName, title, body, apkDownloadUrl, apkSize, newer, sha256Url);
+    return new SelectedAssets(
+        chosenApk.name, chosenApk.url, chosenApk.sizeBytes, matchedPerFileSha256, sha256SumsUrl);
+  }
+
+  /**
+   * Simulates legacy v9.0.17–v9.0.20 asset selection logic for regression testing: picks the LAST
+   * matching .apk link in GitLab assets.links[] and FIRST .sha256 link, ignoring SHA256SUMS.txt.
+   */
+  static SelectedAssets simulateLegacyV9020AssetSelection(
+      String gitlabReleaseArrayJson, String webBaseUrl) throws JSONException, IOException {
+    JSONArray arr = new JSONArray(gitlabReleaseArrayJson);
+    JSONObject obj = arr.getJSONObject(0);
+    JSONArray links = obj.getJSONObject("assets").getJSONArray("links");
+    String apkDownloadUrl = null;
+    String apkName = "";
+    String sha256Url = null;
+    for (int i = 0; i < links.length(); i++) {
+      JSONObject link = links.optJSONObject(i);
+      if (link == null) continue;
+      String name = link.optString("name", "");
+      String direct = link.optString("direct_asset_url", "").trim();
+      String url = !direct.isEmpty() ? direct : link.optString("url", "").trim();
+      if (isApkLink(name, url)) {
+        String resolved = resolveUrl(url, webBaseUrl);
+        if (!isEmpty(resolved)
+            && (isEmpty(apkDownloadUrl)
+                || isPreferredReleaseApkName(name)
+                || isPreferredReleaseApkName(resolved))) {
+          apkDownloadUrl = resolved;
+          apkName = name;
+        }
+      } else if (isSha256Link(name, url)) {
+        String resolved = resolveUrl(url, webBaseUrl);
+        if (!isEmpty(resolved) && isEmpty(sha256Url)) {
+          sha256Url = resolved;
+        }
+      }
+    }
+    return new SelectedAssets(apkName, apkDownloadUrl, 0L, sha256Url, null);
+  }
+
+  static Map<String, String> parseSha256SumsMap(String body) {
+    Map<String, String> map = new java.util.HashMap<>();
+    if (isEmpty(body)) {
+      return map;
+    }
+    String[] lines = body.split("\\r?\\n");
+    for (String rawLine : lines) {
+      String line = rawLine.trim();
+      if (line.isEmpty() || line.startsWith("#")) {
+        continue;
+      }
+      int spaceIdx = -1;
+      for (int i = 0; i < line.length(); i++) {
+        if (Character.isWhitespace(line.charAt(i))) {
+          spaceIdx = i;
+          break;
+        }
+      }
+      if (spaceIdx != 64) {
+        continue;
+      }
+      String hex = line.substring(0, 64).toLowerCase(Locale.ROOT);
+      if (!SHA256_HEX_PATTERN.matcher(hex).matches()) {
+        continue;
+      }
+      String rest = line.substring(spaceIdx).trim();
+      if (rest.startsWith("*")) {
+        rest = rest.substring(1).trim();
+      }
+      if (!rest.isEmpty()) {
+        int slash = rest.lastIndexOf('/');
+        String baseName = slash >= 0 ? rest.substring(slash + 1) : rest;
+        map.put(baseName.toLowerCase(Locale.ROOT), hex);
+      }
+    }
+    return map;
   }
 
   private static boolean isApkLink(String name, String url) {
@@ -593,22 +931,66 @@ public class GitHubUpdateManager {
   /** Downloads the APK file to temporary app cache and reports progress. */
   public static void downloadUpdate(
       Context context, String downloadUrl, DownloadCallback callback) {
-    downloadUpdate(context, downloadUrl, sApkUrlToSha256Url.get(downloadUrl), callback);
+    if (context == null || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)) {
+      getMainHandler().post(() -> callback.onError(FDROID_MANAGED_UPDATES_ERROR));
+      return;
+    }
+    Sha256SumsRef sumsRef = sApkUrlToSha256Sums.get(downloadUrl);
+    downloadUpdateInternal(
+        context,
+        downloadUrl,
+        sApkUrlToSha256Url.get(downloadUrl),
+        sumsRef != null ? sumsRef.sha256SumsUrl : null,
+        sumsRef != null ? sumsRef.apkFileName : inferAssetNameFromUrl(downloadUrl),
+        callback);
   }
 
-  /** Downloads the APK file to temporary app cache, verifies optional SHA-256 asset, and reports progress. */
+  /** Downloads the APK file to temporary app cache, verifies SHA-256 asset or SHA256SUMS.txt, and reports progress. */
   public static void downloadUpdate(
       Context context, ReleaseInfo release, DownloadCallback callback) {
+    if (context == null || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)) {
+      getMainHandler().post(() -> callback.onError(FDROID_MANAGED_UPDATES_ERROR));
+      return;
+    }
     if (release == null || isEmpty(release.downloadUrl)) {
       getMainHandler().post(() -> callback.onError("Download URL is missing."));
       return;
     }
     String shaUrl = !isEmpty(release.sha256Url) ? release.sha256Url : sApkUrlToSha256Url.get(release.downloadUrl);
-    downloadUpdate(context, release.downloadUrl, shaUrl, callback);
+    Sha256SumsRef cachedSums = sApkUrlToSha256Sums.get(release.downloadUrl);
+    String sumsUrl =
+        !isEmpty(release.sha256SumsUrl)
+            ? release.sha256SumsUrl
+            : (cachedSums != null ? cachedSums.sha256SumsUrl : null);
+    String apkFileName =
+        !isEmpty(release.apkFileName)
+            ? release.apkFileName
+            : (cachedSums != null
+                ? cachedSums.apkFileName
+                : inferAssetNameFromUrl(release.downloadUrl));
+    downloadUpdateInternal(context, release.downloadUrl, shaUrl, sumsUrl, apkFileName, callback);
   }
 
-  private static void downloadUpdate(
-      Context context, String downloadUrl, String sha256Url, DownloadCallback callback) {
+  /** Legacy Bridge-only: downloads {@code com.blockerlab.coredpc} APK verified against SHA256SUMS.txt. */
+  public static void downloadUpdateForMigration(
+      Context context, ReleaseInfo release, DownloadCallback callback) {
+    if (context == null
+        || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)
+        || !CoreDpcBuildConfig.isLegacyBridge(context)) {
+      getMainHandler()
+          .post(() -> callback.onError("Migration download is only allowed on Legacy Bridge."));
+      return;
+    }
+    downloadUpdate(context, release, callback);
+  }
+
+  private static void downloadUpdateInternal(
+      Context context,
+      String downloadUrl,
+      String sha256Url,
+      String sha256SumsUrl,
+      String apkFileName,
+      DownloadCallback callback) {
     if (!sDownloadInProgress.compareAndSet(false, true)) {
       getMainHandler().post(() -> callback.onError("An update download is already in progress."));
       return;
@@ -643,8 +1025,9 @@ public class GitHubUpdateManager {
             in = conn.getInputStream();
             out = new FileOutputStream(tempApk);
 
+            boolean verifyDigest = !isEmpty(sha256Url) || !isEmpty(sha256SumsUrl);
             MessageDigest sha256Digest =
-                !isEmpty(sha256Url) ? MessageDigest.getInstance("SHA-256") : null;
+                verifyDigest ? MessageDigest.getInstance("SHA-256") : null;
             byte[] buffer = new byte[32768];
             long downloaded = 0;
             int bytesRead;
@@ -671,7 +1054,18 @@ public class GitHubUpdateManager {
             out = null;
 
             if (sha256Digest != null) {
-              String expectedHex = fetchExpectedSha256(sha256Url, allowedCustomHost);
+              String expectedHex = null;
+              if (!isEmpty(sha256Url)) {
+                expectedHex = fetchExpectedSha256(sha256Url, allowedCustomHost);
+              }
+              if (isEmpty(expectedHex) && !isEmpty(sha256SumsUrl)) {
+                expectedHex =
+                    fetchExpectedSha256FromSums(sha256SumsUrl, apkFileName, allowedCustomHost);
+              }
+              if (isEmpty(expectedHex)) {
+                throw new IOException(
+                    "Could not resolve expected SHA-256 digest for " + apkFileName + ".");
+              }
               String actualHex = bytesToHex(sha256Digest.digest());
               if (!expectedHex.equalsIgnoreCase(actualHex)) {
                 throw new IOException(
@@ -702,6 +1096,30 @@ public class GitHubUpdateManager {
         });
   }
 
+  private static String fetchExpectedSha256FromSums(
+      String sha256SumsUrl, String apkFileName, String allowedCustomHost) throws IOException {
+    HttpURLConnection conn = null;
+    try {
+      conn = openConnectionWithRedirects(sha256SumsUrl, null, allowedCustomHost);
+      int code = conn.getResponseCode();
+      if (code != 200) {
+        throw new IOException("HTTP " + code + " fetching SHA256SUMS.txt asset.");
+      }
+      String body = readStreamToString(conn.getInputStream());
+      Map<String, String> sums = parseSha256SumsMap(body);
+      String key = apkFileName != null ? apkFileName.toLowerCase(Locale.ROOT) : "";
+      String digest = sums.get(key);
+      if (isEmpty(digest)) {
+        throw new IOException("SHA256SUMS.txt did not contain an entry for '" + apkFileName + "'.");
+      }
+      return digest;
+    } finally {
+      if (conn != null) {
+        conn.disconnect();
+      }
+    }
+  }
+
   private static String fetchExpectedSha256(String sha256Url, String allowedCustomHost)
       throws IOException {
     HttpURLConnection conn = null;
@@ -730,13 +1148,44 @@ public class GitHubUpdateManager {
    */
   public static void installUpdateSilently(
       Context context, File apkFile, InstallCallback callback) {
+    if (context == null || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)) {
+      getMainHandler().post(() -> callback.onError(FDROID_MANAGED_UPDATES_ERROR));
+      return;
+    }
+    installVerifiedApkInternal(context, apkFile, context.getPackageName(), false, callback);
+  }
+
+  /**
+   * Legacy Bridge-only: silently installs {@code com.blockerlab.coredpc} alongside {@code
+   * com.afwsamples.testdpc} via Device Owner PackageInstaller after verifying exact signing
+   * certificate match with the running Legacy Bridge.
+   */
+  public static void installNewPackageForMigration(
+      Context context, File apkFile, InstallCallback callback) {
+    if (context == null
+        || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)
+        || !CoreDpcBuildConfig.isLegacyBridge(context)) {
+      getMainHandler()
+          .post(() -> callback.onError("Cross-package migration install requires Legacy Bridge."));
+      return;
+    }
+    installVerifiedApkInternal(
+        context, apkFile, CoreDpcBuildConfig.TARGET_PACKAGE_NAME, true, callback);
+  }
+
+  private static void installVerifiedApkInternal(
+      Context context,
+      File apkFile,
+      String expectedTargetPkg,
+      boolean crossPackageMigration,
+      InstallCallback callback) {
     final Context appContext = context.getApplicationContext();
     UPDATE_EXECUTOR.execute(
         () -> {
           FileInputStream in = null;
           BroadcastReceiver installReceiver = null;
           try {
-            verifyDownloadedApk(appContext, apkFile);
+            verifyDownloadedApk(appContext, apkFile, expectedTargetPkg, crossPackageMigration);
 
             final CountDownLatch resultLatch = new CountDownLatch(1);
             final AtomicInteger expectedSessionId = new AtomicInteger(-1);
@@ -775,7 +1224,7 @@ public class GitHubUpdateManager {
 
             in = new FileInputStream(apkFile);
             PackageInstallationUtils.installPackageReturningSessionId(
-                appContext, in, appContext.getPackageName(), expectedSessionId);
+                appContext, in, expectedTargetPkg, expectedSessionId);
 
             boolean completed =
                 resultLatch.await(INSTALL_RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
@@ -821,12 +1270,14 @@ public class GitHubUpdateManager {
         });
   }
 
-  private static void verifyDownloadedApk(Context appContext, File apkFile) throws IOException {
+  private static void verifyDownloadedApk(
+      Context appContext, File apkFile, String expectedPkg, boolean crossPackageMigration)
+      throws IOException {
     if (apkFile == null || !apkFile.isFile() || apkFile.length() == 0) {
       throw new IOException("Downloaded APK file is missing or empty.");
     }
     PackageManager pm = appContext.getPackageManager();
-    String expectedPkg = appContext.getPackageName();
+    String currentSelfPkg = appContext.getPackageName();
     int flags =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
             ? PackageManager.GET_SIGNING_CERTIFICATES
@@ -845,25 +1296,27 @@ public class GitHubUpdateManager {
               + "'.");
     }
 
-    PackageInfo installedInfo;
+    PackageInfo installedSelfInfo;
     try {
-      installedInfo = pm.getPackageInfo(expectedPkg, flags);
+      installedSelfInfo = pm.getPackageInfo(currentSelfPkg, flags);
     } catch (PackageManager.NameNotFoundException e) {
       throw new IOException("Could not query installed package info: " + e.getMessage(), e);
     }
 
-    long downloadedCode = getPackageVersionCode(archiveInfo);
-    long installedCode = getPackageVersionCode(installedInfo);
-    if (downloadedCode < installedCode) {
-      throw new IOException(
-          "Downgrade blocked: APK versionCode ("
-              + downloadedCode
-              + ") is older than installed ("
-              + installedCode
-              + ").");
+    if (!crossPackageMigration) {
+      long downloadedCode = getPackageVersionCode(archiveInfo);
+      long installedCode = getPackageVersionCode(installedSelfInfo);
+      if (downloadedCode < installedCode) {
+        throw new IOException(
+            "Downgrade blocked: APK versionCode ("
+                + downloadedCode
+                + ") is older than installed ("
+                + installedCode
+                + ").");
+      }
     }
 
-    Set<String> installedCerts = extractCertSha256Set(installedInfo);
+    Set<String> installedCerts = extractCertSha256Set(installedSelfInfo);
     Set<String> archiveCerts = extractCertSha256Set(archiveInfo);
     if (installedCerts.isEmpty() || archiveCerts.isEmpty()) {
       throw new IOException("Unable to verify APK signing certificates.");
@@ -928,7 +1381,10 @@ public class GitHubUpdateManager {
    * silently downloads & installs any newer release via Device Owner PackageInstaller.
    */
   public static void checkAndAutoUpdateIfDue(Context context) {
-    if (context == null || !isAutoCheckEnabled(context)) {
+    if (context == null
+        || !CoreDpcBuildConfig.isSelfUpdaterEnabled(context)
+        || CoreDpcBuildConfig.isLegacyBridge(context)
+        || !isAutoCheckEnabled(context)) {
       return;
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {

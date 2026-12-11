@@ -265,7 +265,7 @@ public class EsimControlFragment extends BaseSearchablePolicyPreferenceFragment
         PendingIntent.getBroadcast(
             getActivity(),
             0,
-            new Intent(ACTION_DOWNLOAD_ESIM),
+            new Intent(ACTION_DOWNLOAD_ESIM).setPackage(getActivity().getPackageName()),
             PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_ALLOW_UNSAFE_IMPLICIT_INTENT);
     mEuiccManager.downloadSubscription(downloadableSubscription, switchAfterDownload, pi);
     Log.v(
@@ -288,7 +288,7 @@ public class EsimControlFragment extends BaseSearchablePolicyPreferenceFragment
         PendingIntent.getBroadcast(
             getActivity(),
             0,
-            new Intent(ACTION_DELETE_ESIM),
+            new Intent(ACTION_DELETE_ESIM).setPackage(getActivity().getPackageName()),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     mEuiccManager.deleteSubscription(subId, pi);
 

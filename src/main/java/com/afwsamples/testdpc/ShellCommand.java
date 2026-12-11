@@ -174,10 +174,14 @@ final class ShellCommand {
                 "Set the user icon using the bitmap located at the given file, which must be"
                     + " located in the user's `UserIcons` directory. For user 0, you can use `adb"
                     + " push` to push a local file to that directory"
-                    + " (/storage/emulated/0/Android/data/com.afwsamples.testdpc/files/Pictures/UserIcons),"
+                    + " (/storage/emulated/0/Android/data/"
+                    + mContext.getPackageName()
+                    + "/files/Pictures/UserIcons),"
                     + " but for other users you need to switch to that user and use its content"
                     + " provider (for example, `adb shell content write --user 10 --uri"
-                    + " content://com.afwsamples.testdpc.usericoncontentprovider/icon.png <"
+                    + " content://"
+                    + UserIconContentProvider.getAuthority(mContext)
+                    + "/icon.png <"
                     + " /tmp/icon.png`)."));
     flags.addCommand(
         command(

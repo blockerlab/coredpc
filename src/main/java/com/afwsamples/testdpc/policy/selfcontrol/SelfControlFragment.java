@@ -1033,7 +1033,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(activity);
     final String adbCommand =
-        "adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS";
+        "adb shell pm grant "
+            + activity.getPackageName()
+            + " android.permission.WRITE_SECURE_SETTINGS";
 
     StringBuilder sb = new StringBuilder();
     sb.append("⚡ WRITE_SECURE_SETTINGS AUTHORITY:\n\n");

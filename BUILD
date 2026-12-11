@@ -8,9 +8,13 @@ exports_files([
 
 MANIFEST = "src/main/AndroidManifest.xml"
 
+MANIFEST_LIB = "src/main/AndroidManifestLib.xml"
+
 MANIFEST_DEBUG = "src/main/AndroidManifestDebug.xml"
 
 PACKAGE = "com.afwsamples.testdpc"
+
+TARGET_PACKAGE = "com.blockerlab.coredpc"
 
 android_library(
     name = "androidx_deps",
@@ -63,11 +67,6 @@ android_library(
 )
 
 java_import(
-    name = "json_lib",
-    jars = ["libs/json-20231013.jar"],
-)
-
-java_import(
     name = "android_jar",
     jars = ["libs/android.jar"],
 )
@@ -75,7 +74,7 @@ java_import(
 java_library(
     name = "unit_test_deps",
     exports = [
-        ":json_lib",
+        artifact("org.json:json"),
         ":android_jar",
         artifact("junit:junit"),
         artifact("com.google.truth:truth"),
@@ -84,15 +83,65 @@ java_library(
 )
 
 android_binary(
-    name = "testdpc",
+    name = "coredpc_direct",
     custom_package = PACKAGE,
     dexopts = [
         "--force-jumbo",
     ],
     manifest = MANIFEST,
+    manifest_values = {
+        "applicationId": TARGET_PACKAGE,
+        "coredpcFlavor": "direct",
+        "coredpcSelfUpdaterEnabled": "true",
+        "coredpcIsLegacyBridge": "false",
+        "coredpcAppLabel": "CoreDPC",
+    },
     deps = [
         ":testdpc_lib",
     ],
+)
+
+android_binary(
+    name = "coredpc_fdroid",
+    custom_package = PACKAGE,
+    dexopts = [
+        "--force-jumbo",
+    ],
+    manifest = MANIFEST,
+    manifest_values = {
+        "applicationId": TARGET_PACKAGE,
+        "coredpcFlavor": "fdroid",
+        "coredpcSelfUpdaterEnabled": "false",
+        "coredpcIsLegacyBridge": "false",
+        "coredpcAppLabel": "CoreDPC",
+    },
+    deps = [
+        ":testdpc_lib",
+    ],
+)
+
+android_binary(
+    name = "coredpc_legacy_bridge",
+    custom_package = PACKAGE,
+    dexopts = [
+        "--force-jumbo",
+    ],
+    manifest = MANIFEST,
+    manifest_values = {
+        "applicationId": PACKAGE,
+        "coredpcFlavor": "legacy_bridge",
+        "coredpcSelfUpdaterEnabled": "true",
+        "coredpcIsLegacyBridge": "true",
+        "coredpcAppLabel": "CoreDPC (Legacy)",
+    },
+    deps = [
+        ":testdpc_lib",
+    ],
+)
+
+alias(
+    name = "testdpc",
+    actual = ":coredpc_direct",
 )
 
 android_binary(
@@ -102,6 +151,13 @@ android_binary(
         "--force-jumbo",
     ],
     manifest = MANIFEST,
+    manifest_values = {
+        "applicationId": TARGET_PACKAGE,
+        "coredpcFlavor": "direct",
+        "coredpcSelfUpdaterEnabled": "true",
+        "coredpcIsLegacyBridge": "false",
+        "coredpcAppLabel": "CoreDPC Debug",
+    },
     deps = [
         ":testdpc_lib",
         ":testdpc_lib_debug",
@@ -112,7 +168,7 @@ android_library(
     name = "testdpc_lib",
     srcs = glob(["src/main/java/**/*.java"]),
     custom_package = PACKAGE,
-    manifest = MANIFEST,
+    manifest = MANIFEST_LIB,
     resource_files = glob(["src/main/res/**"]),
     deps = [
         ":aidl",

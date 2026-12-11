@@ -758,22 +758,27 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       }
     }
     if (mGithubRepoPreference != null) {
-      String slug = GitHubUpdateManager.getRepoSlug(context);
-      boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(context);
       String ver =
           "v"
               + GitHubUpdateManager.getCurrentVersionName(context)
               + " ("
               + GitHubUpdateManager.getCurrentVersionCode(context)
               + ")";
-      String repoStr = TextUtils.isEmpty(slug) ? "Repo: Not set" : ("Repo: " + slug);
-      mGithubRepoPreference.setSummary(
-          "Installed: "
-              + ver
-              + " | "
-              + repoStr
-              + " | Auto-Check: "
-              + (autoCheck ? "On" : "Off"));
+      if (!CoreDpcBuildConfig.isSelfUpdaterEnabled(context)) {
+        mGithubRepoPreference.setSummary(
+            "Installed: " + ver + " | Updates managed by F-Droid / IzzyOnDroid");
+      } else {
+        String slug = GitHubUpdateManager.getRepoSlug(context);
+        boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(context);
+        String repoStr = TextUtils.isEmpty(slug) ? "Repo: Not set" : ("Repo: " + slug);
+        mGithubRepoPreference.setSummary(
+            "Installed: "
+                + ver
+                + " | "
+                + repoStr
+                + " | Auto-Check: "
+                + (autoCheck ? "On" : "Off"));
+      }
     }
 
     SelfControlManager.checkAndNotifyZeroDelay(context);
@@ -1571,7 +1576,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     sb.append("   " + (SelfControlManager.isAccessibilityGuardServiceEnabled(activity) ? "✅ Active & Protecting" : "⚠️ Disabled in Android Settings"));
 
     final String adbDoCommand =
-        "dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver";
+        "dpm set-device-owner "
+            + com.afwsamples.testdpc.DeviceAdminReceiver.getComponentName(activity)
+                .flattenToShortString();
 
     if (!isDO) {
       sb.append("\n\n⚠️ Full hardware bypass protection (Safe Boot block, App Suspension, Anti-Tamper Clock Lock, Tamper-proof Uninstall) requires Device Owner.\n\n");
@@ -1668,10 +1675,20 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       return;
     }
     boolean granted = SelfControlManager.hasWriteSecureSettingsPermission(activity);
+    final String selfPkg = activity.getPackageName();
+    final String receiverFlat =
+        com.afwsamples.testdpc.DeviceAdminReceiver.getComponentName(activity)
+            .flattenToShortString();
     final String adbSingleCommand =
-        "adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS";
+        "adb shell pm grant " + selfPkg + " android.permission.WRITE_SECURE_SETTINGS";
     final String adbAllInOneCommand =
-        "adb shell \"dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver && pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS && appops set com.afwsamples.testdpc GET_USAGE_STATS allow\"";
+        "adb shell \"dpm set-device-owner "
+            + receiverFlat
+            + " && pm grant "
+            + selfPkg
+            + " android.permission.WRITE_SECURE_SETTINGS && appops set "
+            + selfPkg
+            + " GET_USAGE_STATS allow\"";
 
     SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
     if (granted) {
@@ -1908,7 +1925,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       }
       Uri uri =
           androidx.core.content.FileProvider.getUriForFile(
-              activity, "com.afwsamples.testdpc.fileprovider", file);
+              activity, activity.getPackageName() + ".fileprovider", file);
 
       Intent sendIntent = new Intent(Intent.ACTION_SEND);
       sendIntent.setType("application/json");
@@ -2450,14 +2467,27 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    String slug = GitHubUpdateManager.getRepoSlug(activity);
-    boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(activity);
     String ver =
         "v"
             + GitHubUpdateManager.getCurrentVersionName(activity)
             + " (Build "
             + GitHubUpdateManager.getCurrentVersionCode(activity)
             + ")";
+    if (!CoreDpcBuildConfig.isSelfUpdaterEnabled(activity)) {
+      new AlertDialog.Builder(activity)
+          .setTitle("App Updates (F-Droid / IzzyOnDroid)")
+          .setMessage(
+              "Installed: "
+                  + ver
+                  + "\nFlavor: F-Droid / IzzyOnDroid\n\n"
+                  + "In-app self-updating is disabled in this build so updates remain managed "
+                  + "exclusively by your F-Droid client (e.g., IzzyOnDroid / Droid-ify / Neo Store).")
+          .setPositiveButton(android.R.string.ok, null)
+          .show();
+      return;
+    }
+    String slug = GitHubUpdateManager.getRepoSlug(activity);
+    boolean autoCheck = GitHubUpdateManager.isAutoCheckEnabled(activity);
 
     List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
     items.add(

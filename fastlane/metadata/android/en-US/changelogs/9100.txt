@@ -1,0 +1,3 @@
+* Switched package ID to com.blockerlab.coredpc for clean IzzyOnDroid / F-Droid support without colliding with upstream TestDPC.
+* Added dedicated F-Droid flavor with in-app self-updater disabled.
+* Added 1-tap Transfer Ownership migration wizard and post-migration checklist for legacy com.afwsamples.testdpc users on Android 9+.

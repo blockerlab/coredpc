@@ -184,7 +184,10 @@ public class ResetPasswordService extends Service {
 
   private void showNotification() {
     PendingIntent intent =
-        PendingIntent.getBroadcast(this, 0, new Intent(ACTION_RESET_PASSWORD),
+        PendingIntent.getBroadcast(
+            this,
+            0,
+            new Intent(ACTION_RESET_PASSWORD).setPackage(getPackageName()),
             PendingIntent.FLAG_IMMUTABLE);
     Notification notification =
         new Notification.Builder(this)

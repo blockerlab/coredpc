@@ -1,0 +1,13 @@
+CoreDPC is a hardened, open-source Android Device Owner self-control, digital wellbeing, and device policy controller built on top of Android's TestDPC architecture.
+
+Features:
+* Cooldown-gated self-control locks with a tamper-resistant Baseline Vault
+* System-level Private DNS (DoT) and Chromium/Edge browser policy enforcement (URL blocklists, SafeSearch, DoH, incognito lock, extension enforcement)
+* Real-time Accessibility Screen Guard with Banking App Auto-Pause for sensitive financial apps
+* App quotas, named schedules, Focus sessions, Panic Lock, and Smart Install Guard
+* Guardian Mode to protect companion apps from uninstall, force-stop, or accessibility tampering
+* Full JSON backup/restore (local & key-value backup)
+* 100% FOSS (Apache 2.0), zero telemetry, zero ads, zero tracking
+
+Setup note:
+Full Device Owner capabilities require Android's Device Owner provisioning (either on a fresh device via QR/setup wizard or via ADB command / the official setup scripts in the repository before adding accounts).
