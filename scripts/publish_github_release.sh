@@ -6,11 +6,15 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
 ALLOW_DIRTY=0
+INCLUDE_BRIDGE=1
 POSITIONAL=()
 for arg in "$@"; do
   case "$arg" in
     --allow-dirty)
       ALLOW_DIRTY=1
+      ;;
+    --no-bridge)
+      INCLUDE_BRIDGE=0
       ;;
     -h|--help)
       POSITIONAL=()
@@ -27,17 +31,17 @@ for arg in "$@"; do
 done
 
 TAG="${POSITIONAL[0]:-}"
-TITLE="${POSITIONAL[1]:-TestDPC Release $TAG}"
-NOTES="${POSITIONAL[2]:-Automated production build of TestDPC with hardened Self-Control policies.}"
+TITLE="${POSITIONAL[1]:-CoreDPC $TAG}"
+NOTES="${POSITIONAL[2]:-CoreDPC $TAG (com.blockerlab.coredpc) with F-Droid/IzzyOnDroid flavor and zero-wait legacy Bridge migration.}"
 
 if [ -z "$TAG" ]; then
   echo "=========================================================="
   echo "CoreDPC GitLab Release Publisher"
   echo "=========================================================="
-  echo "Usage: $0 [--allow-dirty] <tag_name> [release_title] [release_notes]"
+  echo "Usage: $0 [--allow-dirty] [--no-bridge] <tag_name> [release_title] [release_notes]"
   echo ""
   echo "Example:"
-  echo "  $0 v9.0.19 \"Release v9.0.19\" \"UI Element Blocker improvements & GitLab auto-updater\""
+  echo "  $0 v9.1.0 \"CoreDPC v9.1.0\" \"IzzyOnDroid flavor & seamless com.blockerlab.coredpc migration\""
   echo "=========================================================="
   exit 1
 fi
@@ -55,22 +59,41 @@ if [ -z "$MANIFEST_VERSION" ] || [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
   exit 1
 fi
 
-echo "==> 1. Building signed production release APK..."
-"$SCRIPT_DIR/build_release_apk.sh"
+echo "==> 1. Building signed production release APKs..."
+if [ "$INCLUDE_BRIDGE" = "1" ]; then
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor all
+else
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor direct --skip-tests
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor fdroid --skip-tests
+fi
 
-OUTPUT_APK="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
-if [ ! -f "$OUTPUT_APK" ]; then
-  echo "Error: Output APK not found at $OUTPUT_APK"
+DIRECT_APK="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-direct.apk"
+FDROID_APK="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-fdroid.apk"
+BRIDGE_APK="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
+BRIDGE_SHA256="${BRIDGE_APK}.sha256"
+SHA256SUMS_FILE="$PROJECT_ROOT/SHA256SUMS.txt"
+
+for req in "$DIRECT_APK" "$FDROID_APK" "$SHA256SUMS_FILE"; do
+  if [ ! -f "$req" ]; then
+    echo "Error: Required release artifact not found at $req" >&2
+    exit 1
+  fi
+done
+if [ "$INCLUDE_BRIDGE" = "1" ] && { [ ! -f "$BRIDGE_APK" ] || [ ! -f "$BRIDGE_SHA256" ]; }; then
+  echo "Error: Bridge APK or .sha256 missing ($BRIDGE_APK / $BRIDGE_SHA256)" >&2
   exit 1
 fi
 
-SHA256_FILE="${OUTPUT_APK}.sha256"
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$(dirname "$OUTPUT_APK")" && sha256sum "$(basename "$OUTPUT_APK")") > "$SHA256_FILE"
-else
-  (cd "$(dirname "$OUTPUT_APK")" && shasum -a 256 "$(basename "$OUTPUT_APK")") > "$SHA256_FILE"
+# NOTE ON GITLAB ASSET ORDERING:
+# GitLab returns release assets.links[] in id DESC order (FIRST attached = LAST in JSON).
+# Legacy v9.0.17-v9.0.20 clients pick the LAST .apk link and FIRST .sha256 link.
+# Therefore, TestDPC-Policy-Release.apk MUST be attached FIRST, TestDPC-Policy-Release.apk.sha256
+# MUST be the ONLY .sha256 link, and CoreDPC-v*-direct.apk / -fdroid.apk / SHA256SUMS.txt follow.
+ORDERED_ASSETS=()
+if [ "$INCLUDE_BRIDGE" = "1" ]; then
+  ORDERED_ASSETS+=("$BRIDGE_APK" "$BRIDGE_SHA256")
 fi
-echo "==> Generated SHA-256 checksum: $SHA256_FILE"
+ORDERED_ASSETS+=("$DIRECT_APK" "$FDROID_APK" "$SHA256SUMS_FILE")
 
 echo "==> 2. Creating git tag: $TAG"
 if git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -93,27 +116,53 @@ fi
 
 echo "==> 4. Checking for GitLab CLI (glab)..."
 if command -v glab >/dev/null 2>&1 && glab auth status >/dev/null 2>&1; then
-  echo "GitLab CLI detected and authenticated. Creating release on GitLab..."
-  glab release create "$TAG" "$OUTPUT_APK" "$SHA256_FILE" --name "$TITLE" --notes "$NOTES"
-  echo "SUCCESS: Release $TAG published to GitLab with TestDPC-Policy-Release.apk and .sha256 attached!"
+  echo "GitLab CLI detected and authenticated. Creating release on GitLab in deterministic order..."
+  glab release create "$TAG" --name "$TITLE" --notes "$NOTES" "${ORDERED_ASSETS[@]}"
+
+  echo "==> 5. Verifying live GitLab Release assets.links[] JSON ordering..."
+  API_URL="https://gitlab.com/api/v4/projects/blockerlab%2Fcoredpc/releases/$TAG"
+  curl -fsSL "$API_URL" | python3 -c '
+import json, sys
+include_bridge = sys.argv[1] == "1"
+expected_ver = sys.argv[2]
+data = json.load(sys.stdin)
+links = (data.get("assets") or {}).get("links") or []
+names = [(l.get("name") or l.get("url") or "").split("/")[-1].split("?")[0] for l in links]
+apks = [n for n in names if n.lower().endswith(".apk")]
+sha_links = [n for n in names if n.lower().endswith(".sha256")]
+print("Published asset links (API order):", names)
+if f"CoreDPC-v{expected_ver}-direct.apk" not in apks:
+    raise SystemExit("ERROR: missing CoreDPC direct APK in release links!")
+if f"CoreDPC-v{expected_ver}-fdroid.apk" not in apks:
+    raise SystemExit("ERROR: missing CoreDPC fdroid APK in release links!")
+if "SHA256SUMS.txt" not in names:
+    raise SystemExit("ERROR: missing SHA256SUMS.txt in release links!")
+if include_bridge:
+    if not apks or apks[-1] != "TestDPC-Policy-Release.apk":
+        raise SystemExit(f"ERROR: Last .apk MUST be TestDPC-Policy-Release.apk for v9.0.17-v9.0.20 clients, got {apks}")
+    if sha_links != ["TestDPC-Policy-Release.apk.sha256"]:
+        raise SystemExit(f"ERROR: Expected ONLY TestDPC-Policy-Release.apk.sha256 among .sha256 links, got {sha_links}")
+print("VERIFIED: GitLab assets.links[] order matches zero-wait Bridge requirements.")
+' "$INCLUDE_BRIDGE" "$MANIFEST_VERSION"
+
+  echo "SUCCESS: Release $TAG published and verified on GitLab!"
 else
   echo ""
   echo "=========================================================="
-  echo "APK BUILD READY FOR GITLAB RELEASE"
+  echo "APK BUILD READY FOR GITLAB RELEASE (ATTACH IN THIS ORDER!)"
   echo "=========================================================="
-  echo "APK File:    $OUTPUT_APK"
-  echo "SHA256 File: $SHA256_FILE"
   echo "Tag:         $TAG"
   echo ""
-  echo "To publish this release to your GitLab repository:"
-  echo "1. Push your commits and tag:"
-  echo "   git push $TARGET_REMOTE $TAG"
+  echo "CRITICAL — GitLab lists links newest-first (id DESC), so legacy v9.0.17–v9.0.20"
+  echo "clients pick the LAST .apk link and FIRST .sha256 link."
+  echo "Upload/attach files in THIS EXACT ORDER (or run with authenticated glab):"
+  idx=1
+  for f in "${ORDERED_ASSETS[@]}"; do
+    echo "  $idx. $f"
+    idx=$((idx + 1))
+  done
   echo ""
-  echo "2. Create a Release on GitLab:"
-  echo "   - Open https://gitlab.com/blockerlab/coredpc/-/releases -> 'New release'"
-  echo "   - Choose tag: $TAG"
-  echo "   - Title: $TITLE"
-  echo "   - Drag & drop $OUTPUT_APK and $SHA256_FILE into Release assets"
-  echo "   - Click 'Create release'"
+  echo "Then verify JSON order:"
+  echo "  curl -s \"https://gitlab.com/api/v4/projects/blockerlab%2Fcoredpc/releases/$TAG\" | python3 -m json.tool"
   echo "=========================================================="
 fi

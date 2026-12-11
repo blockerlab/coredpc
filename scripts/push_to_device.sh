@@ -8,7 +8,8 @@ cd "$PROJECT_ROOT"
 export PATH="$HOME/android-tools/sdk/platform-tools:$PATH"
 
 DEVICE_ENV="${COREDPC_DEVICE_ENV:-$HOME/.coredpc/device.env}"
-APK_PATH="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
+FLAVOR="direct"
+APK_PATH=""
 BUILD_FIRST=false
 EXPLICIT_APK=false
 
@@ -16,6 +17,17 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --build|-b)
       BUILD_FIRST=true
+      ;;
+    --flavor)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Error: --flavor requires direct, fdroid, or bridge." >&2
+        exit 1
+      fi
+      FLAVOR="$2"
+      shift
+      ;;
+    --flavor=*)
+      FLAVOR="${1#--flavor=}"
       ;;
     --apk)
       if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
@@ -46,13 +58,40 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+MANIFEST_VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$PROJECT_ROOT/src/main/AndroidManifest.xml" | head -n 1)"
+if [ "$EXPLICIT_APK" = false ]; then
+  case "$FLAVOR" in
+    direct)
+      APK_PATH="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-direct.apk"
+      if [ ! -f "$APK_PATH" ]; then
+        NEWEST_DIRECT="$(ls -t "$PROJECT_ROOT"/CoreDPC-v*-direct.apk 2>/dev/null | head -n 1 || true)"
+        [ -n "$NEWEST_DIRECT" ] && APK_PATH="$NEWEST_DIRECT"
+      fi
+      ;;
+    fdroid)
+      APK_PATH="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-fdroid.apk"
+      if [ ! -f "$APK_PATH" ]; then
+        NEWEST_FDROID="$(ls -t "$PROJECT_ROOT"/CoreDPC-v*-fdroid.apk 2>/dev/null | head -n 1 || true)"
+        [ -n "$NEWEST_FDROID" ] && APK_PATH="$NEWEST_FDROID"
+      fi
+      ;;
+    bridge)
+      APK_PATH="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
+      ;;
+    *)
+      echo "Error: Unknown --flavor '$FLAVOR' (expected direct, fdroid, or bridge)." >&2
+      exit 1
+      ;;
+  esac
+fi
+
 if [ "$EXPLICIT_APK" = true ] && [ ! -f "$APK_PATH" ]; then
   echo "Error: Specified APK not found at $APK_PATH" >&2
   exit 1
 fi
 
 if [ "$BUILD_FIRST" = true ] || { [ "$EXPLICIT_APK" = false ] && [ ! -f "$APK_PATH" ]; }; then
-  "$SCRIPT_DIR/build_release_apk.sh"
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor "$FLAVOR"
 fi
 
 if [ ! -f "$APK_PATH" ]; then
@@ -159,4 +198,17 @@ umask 077
 echo "==> Remembering device ${MODEL:-unknown} ($TARGET) in $DEVICE_ENV"
 echo "==> Installing $(basename "$APK_PATH") to $TARGET..."
 adb -s "$TARGET" install -r "$APK_PATH"
-echo "SUCCESS! Installed $(basename "$APK_PATH") on ${MODEL:-$TARGET}."
+
+TARGET_PKG=""
+if command -v aapt2 >/dev/null 2>&1; then
+  TARGET_PKG="$(aapt2 dump badging "$APK_PATH" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1 || true)"
+fi
+if [ -z "$TARGET_PKG" ]; then
+  if [ "$FLAVOR" = "bridge" ] || [[ "$(basename "$APK_PATH")" == TestDPC* ]]; then
+    TARGET_PKG="com.afwsamples.testdpc"
+  else
+    TARGET_PKG="com.blockerlab.coredpc"
+  fi
+fi
+adb -s "$TARGET" shell am start -n "${TARGET_PKG}/com.afwsamples.testdpc.PolicyManagementActivity" >/dev/null 2>&1 || true
+echo "SUCCESS! Installed $(basename "$APK_PATH") ($TARGET_PKG) on ${MODEL:-$TARGET}."

@@ -19,6 +19,7 @@ import sys
 import json
 import time
 import shutil
+import hashlib
 import zipfile
 import argparse
 import platform
@@ -26,13 +27,22 @@ import subprocess
 import urllib.parse
 import urllib.request
 
-PACKAGE_NAME = "com.afwsamples.testdpc"
-RECEIVER_COMPONENT = "com.afwsamples.testdpc/.DeviceAdminReceiver"
-ACTIVITY_COMPONENT = "com.afwsamples.testdpc/.PolicyManagementActivity"
+PACKAGE_NAME = "com.blockerlab.coredpc"
+LEGACY_PACKAGE_NAME = "com.afwsamples.testdpc"
+RECEIVER_COMPONENT = "com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver"
+ACTIVITY_COMPONENT = "com.blockerlab.coredpc/com.afwsamples.testdpc.PolicyManagementActivity"
 A11Y_SERVICE_COMPONENT = (
+    "com.blockerlab.coredpc/"
+    "com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+)
+LEGACY_ACTIVITY_COMPONENT = (
+    "com.afwsamples.testdpc/com.afwsamples.testdpc.PolicyManagementActivity"
+)
+LEGACY_A11Y_FULL = (
     "com.afwsamples.testdpc/"
     "com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
 )
+LEGACY_A11Y_SHORT = "com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService"
 PERMISSION_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS"
 GITLAB_REPO = "blockerlab/coredpc"
 
@@ -407,6 +417,11 @@ def parse_args():
         help="Connect via Wireless Debugging (optionally pass IP:Port, or omit for interactive prompt)",
     )
     parser.add_argument(
+        "--fdroid",
+        action="store_true",
+        help="Install the F-Droid / IzzyOnDroid build flavor (self-updater disabled)",
+    )
+    parser.add_argument(
         "--no-download",
         action="store_true",
         help="Do not download APK from GitLab if not found locally",
@@ -568,17 +583,167 @@ def _owner_packages(dumpsys_out, header_regex):
     return pkgs
 
 
+def parse_management_status_output(dumpsys_out):
+    """Parses dumpsys device_policy output and returns (is_do, is_po, is_legacy_do, other_do)."""
+    do_pkgs = _owner_packages(dumpsys_out or "", r"Device Owner:")
+    po_pkgs = _owner_packages(dumpsys_out or "", r"Profile Owner \(User \d+\):")
+    is_device_owner = PACKAGE_NAME in do_pkgs
+    is_profile_owner = PACKAGE_NAME in po_pkgs
+    is_legacy_do = LEGACY_PACKAGE_NAME in do_pkgs
+    other_do = [p for p in do_pkgs if p not in (PACKAGE_NAME, LEGACY_PACKAGE_NAME)]
+    return is_device_owner, is_profile_owner, is_legacy_do, other_do
+
+
 def check_management_status(adb_cmd, serial):
     """Parses dumpsys device_policy. Only matches the package that is actually listed under the
     owner block (a plain substring check gave false positives when CoreDPC was merely an active admin,
     which caused the installer to skip the user/account checks)."""
     out, _, _ = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "device_policy"])
-    do_pkgs = _owner_packages(out, r"Device Owner:")
-    po_pkgs = _owner_packages(out, r"Profile Owner \(User \d+\):")
-    is_device_owner = PACKAGE_NAME in do_pkgs
-    is_profile_owner = PACKAGE_NAME in po_pkgs
-    other_do = bool(do_pkgs) and not is_device_owner
-    return is_device_owner, is_profile_owner, other_do, out
+    is_device_owner, is_profile_owner, is_legacy_do, other_do = parse_management_status_output(out)
+    return is_device_owner, is_profile_owner, is_legacy_do, other_do, out
+
+
+def swap_accessibility_services_list(
+    cur_a11y, new_service=A11Y_SERVICE_COMPONENT, legacy_pkg=LEGACY_PACKAGE_NAME
+):
+    """Replaces legacy com.afwsamples.testdpc A11Y entries with new_service (preserving order & other services)."""
+    entries = []
+    if cur_a11y:
+        entries = [s.strip() for s in str(cur_a11y).split(":") if s.strip() and s.strip() != "null"]
+    legacy_prefix = f"{legacy_pkg}/" if legacy_pkg else ""
+    new_pkg = new_service.split("/", 1)[0] if "/" in new_service else ""
+    result = []
+    seen = set()
+    replaced = False
+    for entry in entries:
+        is_legacy = bool(legacy_prefix and entry.startswith(legacy_prefix))
+        is_same_target = (entry == new_service) or (
+            new_pkg and entry == f"{new_pkg}/.policy.selfcontrol.SelfControlAccessibilityService"
+        )
+        candidate = new_service if (is_legacy or is_same_target) else entry
+        if is_legacy or is_same_target:
+            replaced = True
+        if candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    if not replaced and new_service not in seen:
+        result.append(new_service)
+    return ":".join(result)
+
+
+def get_installed_version_code(adb_cmd, serial, pkg):
+    """Returns integer versionCode for an installed package, or 0 if not installed."""
+    out, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "package", pkg])
+    if code != 0 or not out:
+        return 0
+    m = re.search(r"versionCode=(\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
+def is_package_installed_adb(adb_cmd, serial, pkg):
+    out, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "path", pkg])
+    return code == 0 and any(l.strip().startswith("package:") for l in out.splitlines())
+
+
+def compute_file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def parse_sha256sums_text(text):
+    """Parses standard sha256sum manifest lines into {basename_lower: sha256_hex}."""
+    digests = {}
+    if not text:
+        return digests
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
+        if m:
+            fname = os.path.basename(m.group(2).strip()).lower()
+            if fname:
+                digests[fname] = m.group(1).lower()
+    return digests
+
+
+def select_release_apk_and_sha256(releases, flavor="direct"):
+    """Selects (apk_url, apk_name, sha256sums_url, per_file_sha256_url, rel_tag) from GitLab releases JSON."""
+    if isinstance(releases, dict):
+        releases = [releases]
+    if not isinstance(releases, list):
+        return None, None, None, None, None
+
+    target_suffix = f"-{flavor}.apk" if flavor in ("direct", "fdroid") else None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("upcoming_release") or rel.get("draft") or rel.get("prerelease"):
+            continue
+        rel_tag = (rel.get("tag_name") or "").strip()
+        links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
+        apks = []
+        sha_files = {}
+        sha256sums_url = None
+        for link in links:
+            cand = (link.get("direct_asset_url") or link.get("url") or "").strip()
+            raw_name = (link.get("name") or "").strip()
+            if not cand.lower().startswith("https://"):
+                continue
+            inferred = os.path.basename(cand.split("?")[0].split("#")[0])
+            name = raw_name or inferred
+            low = name.lower()
+            if low == "sha256sums.txt" or inferred.lower() == "sha256sums.txt":
+                sha256sums_url = sha256sums_url or cand
+            elif low.endswith(".sha256") or inferred.lower().endswith(".sha256"):
+                sha_files[low] = cand
+            elif low.endswith(".apk") or re.search(r"\.apk($|\?)", cand, re.IGNORECASE):
+                apks.append((name, cand))
+
+        chosen = None
+        if flavor == "legacy_bridge":
+            for n, u in apks:
+                if n.lower() == "testdpc-policy-release.apk":
+                    chosen = (n, u)
+                    break
+        elif target_suffix:
+            for n, u in apks:
+                if n.lower().endswith(target_suffix):
+                    chosen = (n, u)
+                    break
+            if not chosen:
+                is_multi_flavor = any(
+                    n.lower().endswith("-direct.apk") or n.lower().endswith("-fdroid.apk")
+                    for n, _ in apks
+                )
+                if not is_multi_flavor:
+                    for n, u in apks:
+                        if n.lower().endswith(".apk"):
+                            chosen = (n, u)
+                            break
+
+        if not chosen and flavor == "direct" and rel.get("description"):
+            m = re.search(
+                r'((?:https://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)',
+                rel["description"],
+                re.IGNORECASE,
+            )
+            if m:
+                found = m.group(1)
+                cand = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
+                if cand.lower().startswith("https://"):
+                    chosen = (os.path.basename(cand.split("?")[0]), cand)
+
+        if chosen:
+            apk_name, apk_url = chosen
+            per_file_sha = sha_files.get((apk_name + ".sha256").lower())
+            return apk_url, apk_name, sha256sums_url, per_file_sha, rel_tag
+
+    return None, None, None, None, None
 
 
 def get_secondary_users(adb_cmd, serial):
@@ -833,8 +998,16 @@ def restore_session(adb_cmd, serial, session):
     return True
 
 
-def locate_or_download_apk(custom_apk=None, no_download=False):
-    """Finds a local APK in working/repo folders, or fetches/verifies the latest release APK from GitLab."""
+def _fetch_text_with_ua(url, timeout=20):
+    if not str(url).lower().startswith("https://"):
+        raise ValueError(f"Only HTTPS URLs are permitted: {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def locate_or_download_apk(custom_apk=None, no_download=False, flavor="direct"):
+    """Finds a local APK for the requested flavor, or fetches & SHA-256-verifies it from GitLab."""
     if custom_apk:
         expanded = os.path.abspath(os.path.expanduser(custom_apk))
         if not os.path.isfile(expanded):
@@ -849,23 +1022,20 @@ def locate_or_download_apk(custom_apk=None, no_download=False):
     project_root = os.path.dirname(script_dir)
     downloads_dir = os.path.join(COREDPC_HOME, "downloads")
 
-    # 1. Check explicit working directory and repo root first (never unsigned bazel-bin/testdpc.apk)
-    local_candidates = [
-        os.path.join(os.getcwd(), "TestDPC-Policy-Release.apk"),
-        os.path.join(script_dir, "TestDPC-Policy-Release.apk"),
-        os.path.join(project_root, "TestDPC-Policy-Release.apk"),
-        os.path.join(os.getcwd(), "CoreDPC-release.apk"),
-        os.path.join(script_dir, "CoreDPC-release.apk"),
-        os.path.join(project_root, "CoreDPC-release.apk"),
-    ]
-    for folder in (os.getcwd(), script_dir, project_root):
-        try:
-            for fname in sorted(os.listdir(folder), reverse=True):
-                low = fname.lower()
-                if (low.startswith("coredpc") or low.startswith("testdpc")) and low.endswith(".apk"):
-                    local_candidates.append(os.path.join(folder, fname))
-        except Exception:
-            pass
+    local_candidates = []
+    if flavor == "legacy_bridge":
+        for folder in (os.getcwd(), script_dir, project_root):
+            local_candidates.append(os.path.join(folder, "TestDPC-Policy-Release.apk"))
+    else:
+        suffix = f"-{flavor}.apk"
+        for folder in (os.getcwd(), script_dir, project_root):
+            try:
+                for fname in sorted(os.listdir(folder), reverse=True):
+                    low = fname.lower()
+                    if low.startswith("coredpc") and low.endswith(suffix):
+                        local_candidates.append(os.path.join(folder, fname))
+            except Exception:
+                pass
 
     seen_paths = set()
     for c in local_candidates:
@@ -876,94 +1046,125 @@ def locate_or_download_apk(custom_apk=None, no_download=False):
         if is_valid_zip_or_apk(norm, min_bytes=500_000, require_manifest=True):
             return norm
 
-    # 2. Check GitLab Releases for the latest version (reusing version-tagged cache in ~/.coredpc/downloads if already current)
     if not no_download:
-        log_info(f"Checking latest release on gitlab.com/{GITLAB_REPO} ...")
+        log_info(f"Checking latest '{flavor}' release on gitlab.com/{GITLAB_REPO} ...")
         apk_url = None
         rel_tag = None
-        apk_name = "TestDPC-Policy-Release.apk"
+        sha256sums_url = None
+        per_file_sha_url = None
+        default_name = (
+            "TestDPC-Policy-Release.apk"
+            if flavor == "legacy_bridge"
+            else f"CoreDPC-v9.1.0-{flavor}.apk"
+        )
+        apk_name = default_name
         try:
             encoded_repo = urllib.parse.quote(GITLAB_REPO, safe="")
             api_url = f"https://gitlab.com/api/v4/projects/{encoded_repo}/releases?per_page=5"
-            req = urllib.request.Request(api_url, headers={"User-Agent": "CoreDPC-Installer/1.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                releases = json.loads(resp.read().decode("utf-8"))
-            if not isinstance(releases, list):
-                releases = [releases] if isinstance(releases, dict) else []
-            for rel in releases:
-                if rel.get("upcoming_release"):
-                    continue
-                tag_candidate = (rel.get("tag_name") or "").strip()
-                links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
-                for link in links:
-                    candidate = (link.get("direct_asset_url") or link.get("url") or "").strip()
-                    name = link.get("name") or ""
-                    if not candidate.lower().startswith("https://"):
-                        continue
-                    if name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", candidate, re.IGNORECASE):
-                        apk_url = candidate
-                        rel_tag = tag_candidate
-                        apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (name if name.lower().endswith(".apk") else apk_name)
-                        break
-                if not apk_url and rel.get("description"):
-                    m = re.search(r'((?:https://[^\s)\]"<>]+|/uploads/[^\s)\]"<>]+)\.apk)', rel["description"], re.IGNORECASE)
-                    if m:
-                        found = m.group(1)
-                        candidate_url = f"https://gitlab.com/{GITLAB_REPO}{found}" if found.startswith("/") else found
-                        if candidate_url.lower().startswith("https://"):
-                            apk_url = candidate_url
-                            rel_tag = tag_candidate
-                            apk_name = f"CoreDPC-{rel_tag}-release.apk" if rel_tag else (os.path.basename(apk_url.split("?")[0]) or apk_name)
-                if apk_url:
-                    break
+            releases = json.loads(_fetch_text_with_ua(api_url, timeout=20))
+            sel_url, sel_name, sums_url, per_sha_url, sel_tag = select_release_apk_and_sha256(
+                releases, flavor=flavor
+            )
+            if sel_url:
+                apk_url = sel_url
+                apk_name = sel_name or apk_name
+                sha256sums_url = sums_url
+                per_file_sha_url = per_sha_url
+                rel_tag = sel_tag
         except Exception as e:
             log_warn(f"Could not query GitLab releases API: {e}")
 
-        if rel_tag:
-            cached_tagged = os.path.join(downloads_dir, f"CoreDPC-{rel_tag}-release.apk")
+        cache_name = (
+            apk_name
+            if rel_tag
+            else (
+                "TestDPC-Policy-Release.apk"
+                if flavor == "legacy_bridge"
+                else f"CoreDPC-{flavor}-latest.apk"
+            )
+        )
+        if rel_tag and apk_name:
+            cached_tagged = os.path.join(downloads_dir, apk_name)
             if is_valid_zip_or_apk(cached_tagged, min_bytes=500_000, require_manifest=True):
-                log_success(f"Using cached latest release APK ({rel_tag}): {cached_tagged}")
+                log_success(f"Using cached release APK ({rel_tag}): {cached_tagged}")
                 return os.path.abspath(cached_tagged)
+
+        expected_sha = None
+        if sha256sums_url and apk_name:
+            try:
+                sums_map = parse_sha256sums_text(_fetch_text_with_ua(sha256sums_url, timeout=15))
+                expected_sha = sums_map.get(os.path.basename(apk_name).lower())
+            except Exception as e:
+                log_warn(f"Could not fetch SHA256SUMS.txt: {e}")
+        if not expected_sha and per_file_sha_url:
+            try:
+                per_map = parse_sha256sums_text(_fetch_text_with_ua(per_file_sha_url, timeout=15))
+                if apk_name and os.path.basename(apk_name).lower() in per_map:
+                    expected_sha = per_map[os.path.basename(apk_name).lower()]
+                elif len(per_map) == 1:
+                    expected_sha = next(iter(per_map.values()))
+            except Exception as e:
+                log_warn(f"Could not fetch .sha256 digest: {e}")
 
         urls_to_try = []
         if apk_url:
-            urls_to_try.append((apk_url, apk_name))
-        urls_to_try.append(
-            (
-                f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
-                apk_name if rel_tag else "TestDPC-Policy-Release.apk",
+            urls_to_try.append((apk_url, apk_name or cache_name))
+        if flavor == "legacy_bridge":
+            urls_to_try.append(
+                (
+                    f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
+                    "TestDPC-Policy-Release.apk",
+                )
             )
-        )
+        else:
+            permalink_name = apk_name if (apk_name and apk_name.endswith(f"-{flavor}.apk")) else f"CoreDPC-v9.1.0-{flavor}.apk"
+            urls_to_try.append(
+                (
+                    f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/{permalink_name}",
+                    permalink_name,
+                )
+            )
 
         for url, raw_name in urls_to_try:
-            safe_name = os.path.basename(raw_name) or "TestDPC-Policy-Release.apk"
+            safe_name = os.path.basename(raw_name) or cache_name
             dest = os.path.join(downloads_dir, safe_name)
             try:
                 log_info(f"Downloading {safe_name} from {url} ...")
                 download_file_with_ua(url, dest, timeout=180, retries=3)
-                if is_valid_zip_or_apk(dest, min_bytes=500_000, require_manifest=True):
-                    latest_alias = os.path.join(downloads_dir, "TestDPC-Policy-Release.apk")
-                    if os.path.abspath(dest) != os.path.abspath(latest_alias):
+                if not is_valid_zip_or_apk(dest, min_bytes=500_000, require_manifest=True):
+                    log_warn(f"Downloaded file from {url} is not a valid APK; discarding.")
+                    try:
+                        os.remove(dest)
+                    except Exception:
+                        pass
+                    continue
+                if expected_sha:
+                    actual_sha = compute_file_sha256(dest)
+                    if actual_sha != expected_sha.lower():
+                        log_error(
+                            f"SHA-256 mismatch for {safe_name}! expected={expected_sha} actual={actual_sha}"
+                        )
                         try:
-                            shutil.copy2(dest, latest_alias)
+                            os.remove(dest)
                         except Exception:
                             pass
-                    log_success(f"Downloaded {safe_name} -> {dest}")
-                    return os.path.abspath(dest)
-                log_warn(f"Downloaded file from {url} is not a valid APK; discarding.")
-                try:
-                    os.remove(dest)
-                except Exception:
-                    pass
+                        continue
+                    log_success(f"Verified SHA-256 for {safe_name}: {actual_sha[:16]}...")
+                log_success(f"Downloaded {safe_name} -> {dest}")
+                return os.path.abspath(dest)
             except Exception as e:
                 log_warn(f"Download attempt failed ({url}): {e}")
 
-    # 3. Offline / fallback to any valid cached APK in ~/.coredpc/downloads
+    # Offline fallback to cached APK matching the requested flavor
     if os.path.isdir(downloads_dir):
         cached_candidates = []
         try:
             for fname in sorted(os.listdir(downloads_dir), reverse=True):
-                if fname.lower().endswith(".apk"):
+                low = fname.lower()
+                if flavor == "legacy_bridge":
+                    if low == "testdpc-policy-release.apk":
+                        cached_candidates.append(os.path.join(downloads_dir, fname))
+                elif low.startswith("coredpc") and low.endswith(f"-{flavor}.apk"):
                     cached_candidates.append(os.path.join(downloads_dir, fname))
         except Exception:
             pass
@@ -977,7 +1178,7 @@ def locate_or_download_apk(custom_apk=None, no_download=False):
     else:
         log_warn(
             "No published release APK could be downloaded automatically. "
-            "Pass --apk /path/to/TestDPC-Policy-Release.apk or build locally with ./scripts/build_release_apk.sh."
+            f"Pass --apk /path/to/CoreDPC-v*-{flavor}.apk or build locally with ./scripts/build_release_apk.sh."
         )
     return None
 
@@ -1287,19 +1488,269 @@ def main():
         else:
             log_success(f"Samsung Knox Warranty Bit: {warranty_bit} (Intact)")
 
+def grant_coredpc_adb_permissions(adb_cmd, serial, sdk_int, is_xiaomi=False, is_vivo=False, is_oppo_group=False):
+    """Grants special ADB permissions and battery optimization whitelist to com.blockerlab.coredpc."""
+    _, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, PERMISSION_WRITE_SECURE])
+    wss_ok = code == 0
+    if wss_ok:
+        log_success("Granted WRITE_SECURE_SETTINGS (enables silent <5ms Accessibility auto-recovery).")
+    else:
+        log_warn(f"Could not grant WRITE_SECURE_SETTINGS: {err}")
+        if is_xiaomi or is_vivo:
+            print("  Tip: Enable 'USB debugging (Security settings)' in Developer Options and re-run.")
+        elif is_oppo_group:
+            print("  Tip: Enable 'Disable permission monitoring' in Developer Options and re-run.")
+
+    _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "GET_USAGE_STATS", "allow"])
+    if code == 0:
+        log_success("Granted Usage Access (GET_USAGE_STATS) for Daily Quotas & Focus Auto-Detect.")
+
+    _, _, rcode = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "ACCESS_RESTRICTED_SETTINGS", "allow"])
+    if rcode == 0:
+        log_success("Allowed Restricted Settings (ACCESS_RESTRICTED_SETTINGS) for Android 13+ guards.")
+    run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "SYSTEM_ALERT_WINDOW", "allow"])
+
+    _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{PACKAGE_NAME}"])
+    if code == 0:
+        log_success("Added CoreDPC to Doze / Battery Optimization whitelist.")
+
+    if sdk_int >= 33:
+        run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, "android.permission.POST_NOTIFICATIONS"])
+    return wss_ok
+
+
+def ensure_accessibility_service_swapped(adb_cmd, serial):
+    """Enables com.blockerlab.coredpc Accessibility Service and removes any stale com.afwsamples.testdpc entry."""
+    cur_a11y, a11y_err, get_code = run_adb(
+        adb_cmd, ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"]
+    )
+    if get_code != 0:
+        log_warn(
+            f"Could not read enabled_accessibility_services ({a11y_err or 'ADB error'}); "
+            "skipping automatic update to avoid overwriting existing services."
+        )
+        return False
+    new_a11y = swap_accessibility_services_list(cur_a11y)
+    a11y_code = 0
+    if new_a11y != (cur_a11y or "").strip():
+        _, _, a11y_code = run_adb(
+            adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y]
+        )
+    if a11y_code == 0:
+        run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
+        log_success("Enabled CoreDPC Accessibility Guard service (and cleaned any legacy entry).")
+        return True
+    log_warn("Could not enable the Accessibility Guard automatically; enable it in Settings -> Accessibility.")
+    return False
+
+
+def offer_legacy_uninstall_if_present(adb_cmd, serial):
+    """If com.afwsamples.testdpc is still installed after migration, offers to uninstall it cleanly."""
+    if not is_package_installed_adb(adb_cmd, serial, LEGACY_PACKAGE_NAME):
+        return
+    print(f"\nLegacy CoreDPC ({LEGACY_PACKAGE_NAME}) is still installed on the device.")
+    if confirm(f"Uninstall legacy {LEGACY_PACKAGE_NAME} cleanly now?", default_yes=True):
+        out, err, code = run_adb(adb_cmd, ["-s", serial, "uninstall", LEGACY_PACKAGE_NAME], timeout=30)
+        if code == 0 and "Success" in (out or "Success"):
+            log_success(f"Uninstalled legacy {LEGACY_PACKAGE_NAME}.")
+        else:
+            log_warn(f"Could not uninstall {LEGACY_PACKAGE_NAME}: {out} {err}")
+
+
+def handle_legacy_device_owner_migration(
+    adb_cmd, serial, sdk_int, flavor, custom_apk, no_download, is_xiaomi, is_oppo_group, is_vivo
+):
+    """Scenario 1: com.afwsamples.testdpc is currently Device Owner -> seamless zero-wipe migration."""
+    log_step(f"Legacy CoreDPC Device Owner Detected ({LEGACY_PACKAGE_NAME})")
+    print("CoreDPC moved permanently to package ID 'com.blockerlab.coredpc' (for IzzyOnDroid / F-Droid support).")
+    if sdk_int < 28:
+        log_warn(f"Device runs Android API {sdk_int} (< 28 / Android 9), which does not support OS transferOwnership.")
+        print("\nTo migrate on Android 7/8:")
+        print("  1. Open legacy CoreDPC -> Export Policy Backup JSON.")
+        print("  2. Remove Device Owner cleanly in Settings/DPC.")
+        print("  3. Re-run this installer to provision 'com.blockerlab.coredpc'.")
+        print("  4. Import your Policy Backup JSON into the new app.")
+        return
+
+    print("Good news: on Android 9+, all policies, blocklists, schedules & active locks transfer seamlessly")
+    print("via Android's official Device Owner transferOwnership API with ZERO factory reset.\n")
+
+    apk_path = locate_or_download_apk(custom_apk=custom_apk, no_download=no_download, flavor=flavor)
+    while not apk_path:
+        if _AUTO_YES:
+            log_error("CoreDPC APK not found and cannot prompt in non-interactive mode.")
+            sys.exit(1)
+        user_apk = safe_input("Enter path to new CoreDPC APK file: ").strip().strip('"').strip("'")
+        expanded = os.path.abspath(os.path.expanduser(user_apk)) if user_apk else ""
+        if expanded and is_valid_zip_or_apk(expanded, min_bytes=500_000, require_manifest=True):
+            apk_path = expanded
+        else:
+            log_error(f"Valid CoreDPC APK not found at: {user_apk or '(empty)'}")
+
+    log_info(f"Installing new {PACKAGE_NAME} APK side-by-side ({os.path.basename(apk_path)}) ...")
+    if not install_apk_with_recovery(adb_cmd, serial, apk_path, sdk_int, False, False, True, is_xiaomi, is_oppo_group):
+        log_error("Failed installing new CoreDPC APK side-by-side.")
+        sys.exit(1)
+
+    grant_coredpc_adb_permissions(adb_cmd, serial, sdk_int, is_xiaomi, is_vivo, is_oppo_group)
+
+    legacy_vc = get_installed_version_code(adb_cmd, serial, LEGACY_PACKAGE_NAME)
+    if legacy_vc < 9100:
+        log_info(f"Upgrading legacy {LEGACY_PACKAGE_NAME} (versionCode={legacy_vc}) to v9.1.0+ Migration Bridge...")
+        bridge_apk = locate_or_download_apk(custom_apk=None, no_download=no_download, flavor="legacy_bridge")
+        if bridge_apk:
+            if not install_apk_with_recovery(adb_cmd, serial, bridge_apk, sdk_int, True, False, False, is_xiaomi, is_oppo_group):
+                log_warn("Could not upgrade legacy app to Bridge APK over ADB; use the in-app updater on the phone.")
+        else:
+            log_warn("Bridge APK not found locally or online; update legacy CoreDPC in-app first if prompted.")
+
+    log_step("Opening 1-Tap Migration Wizard on Phone...")
+    run_adb(
+        adb_cmd,
+        [
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-n",
+            LEGACY_ACTIVITY_COMPONENT,
+            "--es",
+            "coredpc_quick_action",
+            "open_migration",
+        ],
+    )
+    print("\nOn your phone screen, tap 'Migrate Automatically Now' -> confirm 1-tap Transfer Ownership.")
+    log_info("Waiting up to 120s for Device Owner transfer to com.blockerlab.coredpc ...")
+
+    migrated = False
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        cur_do, _, _, _, _ = check_management_status(adb_cmd, serial)
+        if cur_do:
+            migrated = True
+            break
+        time.sleep(2)
+
+    if migrated:
+        log_success(f"Device Owner successfully transferred to {PACKAGE_NAME}!")
+        wss_ok = grant_coredpc_adb_permissions(adb_cmd, serial, sdk_int, is_xiaomi, is_vivo, is_oppo_group)
+        a11y_ok = ensure_accessibility_service_swapped(adb_cmd, serial)
+        run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-n", ACTIVITY_COMPONENT])
+        offer_legacy_uninstall_if_present(adb_cmd, serial)
+        print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
+        print("           COREDPC MIGRATION COMPLETE & VERIFIED                  ")
+        print("=" * 68 + f"{Colors.RESET}")
+        print(f"  - Device Owner:          {PACKAGE_NAME}")
+        print(f"  - Accessibility Guard:   {'Swapped & Enabled' if a11y_ok else 'Pending manual enable'}")
+        print(f"  - WRITE_SECURE_SETTINGS: {'Granted' if wss_ok else 'Pending'}\n")
+    else:
+        log_warn("Timed out waiting for Transfer Ownership completion on the phone.")
+        print("Complete the 1-tap transfer on your phone, then re-run this script to finish permissions & cleanup.")
+
+
+def main():
+    global _AUTO_YES
+    args = parse_args()
+    _AUTO_YES = args.yes
+    flavor = "fdroid" if args.fdroid else "direct"
+
+    print(f"{Colors.BOLD}{Colors.HEADER}")
+    print("=" * 68)
+    print("      CoreDPC Universal Cross-Platform Installer & Provisioner      ")
+    print("=" * 68)
+    print(f"{Colors.RESET}")
+
+    # 1. Locate or Download ADB
+    adb_cmd = find_adb()
+    if not adb_cmd:
+        log_warn("Could not find 'adb' (Android Debug Bridge) in your system PATH.")
+        if confirm("Would you like this installer to download portable ADB automatically?", default_yes=True):
+            adb_cmd = download_portable_adb()
+        if not adb_cmd:
+            log_error("ADB is required to continue. Please install Android Platform-Tools and re-run.")
+            sys.exit(1)
+
+    log_success(f"Using ADB binary: {Colors.BOLD}{adb_cmd}{Colors.RESET}")
+    run_adb(adb_cmd, ["start-server"], timeout=15)
+
+    # 2. Select Device (USB or Wireless Debugging)
+    serial = select_device(
+        adb_cmd,
+        preferred_serial=args.serial or os.environ.get("ANDROID_SERIAL"),
+        wireless_target=args.wireless,
+        explicit_serial=bool(args.serial),
+    )
+
+    # 2b. Restore apps left uninstalled by a previous interrupted run
+    for old in AppBackupSession.load_pending(serial):
+        log_warn(f"A previous run left these apps uninstalled: {', '.join(old.pending())}")
+        if confirm("Restore them now?", default_yes=True):
+            restore_session(adb_cmd, serial, old)
+
+    # 3. Hardware & OEM Diagnostics
+    log_step("Device & OEM Diagnostics")
+    model = get_device_prop(adb_cmd, serial, "ro.product.model")
+    brand = get_device_prop(adb_cmd, serial, "ro.product.brand")
+    manufacturer = get_device_prop(adb_cmd, serial, "ro.product.manufacturer")
+    android_ver = get_device_prop(adb_cmd, serial, "ro.build.version.release")
+    sdk_ver = get_device_prop(adb_cmd, serial, "ro.build.version.sdk")
+    sdk_int = int(sdk_ver) if sdk_ver.isdigit() else 30
+    warranty_bit = get_device_prop(adb_cmd, serial, "ro.boot.warranty_bit")
+
+    print(f"  - Device Model:    {Colors.BOLD}{brand} {model}{Colors.RESET}")
+    print(f"  - Android Version: {Colors.BOLD}Android {android_ver} (API {sdk_ver}){Colors.RESET}")
+
+    vendor_blob = (brand + " " + manufacturer).lower()
+    is_xiaomi = any(k in vendor_blob for k in ("xiaomi", "redmi", "poco"))
+    is_oppo_group = any(k in vendor_blob for k in ("oppo", "oneplus", "realme"))
+    is_vivo = any(k in vendor_blob for k in ("vivo", "iqoo"))
+
+    if is_xiaomi:
+        log_warn("Xiaomi / Redmi / Poco (MIUI / HyperOS) device detected.")
+        print("  Important on Xiaomi devices:")
+        print("  1. In Developer Options, enable 'USB debugging (Security settings)' and 'Install via USB'.")
+        print("  2. Scroll to the bottom of Developer Options and turn OFF 'Turn on system optimization' (MIUI optimization).")
+    elif is_oppo_group:
+        log_warn("Oppo / OnePlus / Realme device detected.")
+        print("  Important: In Developer Options, enable 'Disable permission monitoring' before setup.")
+    elif is_vivo:
+        log_warn("Vivo / iQOO device detected.")
+        print("  Important: In Developer Options, enable 'USB debugging (security settings)' before setup.")
+
+    if warranty_bit:
+        knox_tripped = warranty_bit in ("1", "0x1")
+        if knox_tripped:
+            log_info(f"Samsung Knox Warranty Bit: {warranty_bit} (Tripped — standard Android Device Owner still works normally).")
+        else:
+            log_success(f"Samsung Knox Warranty Bit: {warranty_bit} (Intact)")
+
     # 4. Check Existing Management Status
-    is_do, is_po, other_do, _ = check_management_status(adb_cmd, serial)
+    is_do, is_po, is_legacy_do, other_do, _ = check_management_status(adb_cmd, serial)
+    if is_legacy_do and not is_do:
+        handle_legacy_device_owner_migration(
+            adb_cmd,
+            serial,
+            sdk_int,
+            flavor,
+            args.apk,
+            args.no_download,
+            is_xiaomi,
+            is_oppo_group,
+            is_vivo,
+        )
+        return
     if is_do:
-        log_success("CoreDPC is ALREADY active as DEVICE OWNER on this device.")
+        log_success(f"CoreDPC ({PACKAGE_NAME}) is ALREADY active as DEVICE OWNER on this device.")
     elif is_po:
-        log_success("CoreDPC is currently active as PROFILE OWNER on this device.")
+        log_success(f"CoreDPC ({PACKAGE_NAME}) is currently active as PROFILE OWNER on this device.")
     elif other_do:
-        log_warn("Another application is currently set as Device Owner on this device.")
+        log_warn(f"Another application ({', '.join(other_do)}) is currently set as Device Owner on this device.")
         log_warn("CoreDPC cannot become Device Owner until it is removed; no accounts/apps will be touched.")
 
     # 5. Locate & install the CoreDPC APK BEFORE anything destructive happens
     log_step("Installing CoreDPC APK...")
-    apk_path = locate_or_download_apk(custom_apk=args.apk, no_download=args.no_download)
+    apk_path = locate_or_download_apk(custom_apk=args.apk, no_download=args.no_download, flavor=flavor)
     while not apk_path:
         if _AUTO_YES:
             log_error("CoreDPC APK not found and cannot prompt in non-interactive mode.")
@@ -1335,75 +1786,21 @@ def main():
 
     # 7. Grant Special Permissions & Enable Accessibility Guard
     log_step("Granting System & Anti-Tamper Permissions...")
-
-    # WRITE_SECURE_SETTINGS
-    _, err, code = run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, PERMISSION_WRITE_SECURE])
-    wss_ok = code == 0
-    if wss_ok:
-        log_success("Granted WRITE_SECURE_SETTINGS (enables silent <5ms Accessibility auto-recovery).")
-    else:
-        log_warn(f"Could not grant WRITE_SECURE_SETTINGS: {err}")
-        if is_xiaomi or is_vivo:
-            print("  Tip: Enable 'USB debugging (Security settings)' in Developer Options and re-run.")
-        elif is_oppo_group:
-            print("  Tip: Enable 'Disable permission monitoring' in Developer Options and re-run.")
-
-    # PACKAGE_USAGE_STATS (AppOps)
-    _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "GET_USAGE_STATS", "allow"])
-    if code == 0:
-        log_success("Granted Usage Access (GET_USAGE_STATS) for Daily Quotas & Focus Auto-Detect.")
-
-    # Android 13+ Restricted Settings & Display Over Other Apps (AppOps)
-    _, _, rcode = run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "ACCESS_RESTRICTED_SETTINGS", "allow"])
-    if rcode == 0:
-        log_success("Allowed Restricted Settings (ACCESS_RESTRICTED_SETTINGS) for Android 13+ guards.")
-    run_adb(adb_cmd, ["-s", serial, "shell", "appops", "set", PACKAGE_NAME, "SYSTEM_ALERT_WINDOW", "allow"])
-
-    # Unrestricted Battery / Doze Whitelist
-    _, _, code = run_adb(adb_cmd, ["-s", serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{PACKAGE_NAME}"])
-    if code == 0:
-        log_success("Added CoreDPC to Doze / Battery Optimization whitelist.")
-
-    # Notifications (Android 13+)
-    if sdk_int >= 33:
-        run_adb(adb_cmd, ["-s", serial, "shell", "pm", "grant", PACKAGE_NAME, "android.permission.POST_NOTIFICATIONS"])
-
-    # Auto-enable CoreDPC Accessibility Service (duplicate-safe for both full and short component formats)
-    a11y_short = f"{PACKAGE_NAME}/.policy.selfcontrol.SelfControlAccessibilityService"
-    cur_a11y, a11y_err, get_code = run_adb(
-        adb_cmd, ["-s", serial, "shell", "settings", "get", "secure", "enabled_accessibility_services"]
+    wss_ok = grant_coredpc_adb_permissions(
+        adb_cmd, serial, sdk_int, is_xiaomi=is_xiaomi, is_vivo=is_vivo, is_oppo_group=is_oppo_group
     )
-    if get_code != 0:
-        log_warn(
-            f"Could not read enabled_accessibility_services ({a11y_err or 'ADB error'}); "
-            "skipping automatic update to avoid overwriting existing services."
-        )
-        a11y_ok = False
-    else:
-        existing = [s.strip() for s in cur_a11y.split(":") if s.strip() and s.strip() != "null"]
-        if A11Y_SERVICE_COMPONENT not in existing and a11y_short not in existing:
-            existing.append(A11Y_SERVICE_COMPONENT)
-            new_a11y = ":".join(existing)
-            _, _, a11y_code = run_adb(
-                adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", new_a11y]
-            )
-        else:
-            a11y_code = 0
-        if a11y_code == 0:
-            run_adb(adb_cmd, ["-s", serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
-        a11y_ok = a11y_code == 0
-    if a11y_ok:
-        log_success("Enabled CoreDPC Accessibility Guard service.")
-    elif get_code == 0:
-        log_warn("Could not enable the Accessibility Guard automatically; enable it in Settings -> Accessibility.")
+    a11y_ok = ensure_accessibility_service_swapped(adb_cmd, serial)
 
     # 8. Launch CoreDPC
     log_step("Launching CoreDPC...")
     run_adb(adb_cmd, ["-s", serial, "shell", "am", "start", "-n", ACTIVITY_COMPONENT])
     log_success("CoreDPC is now open on your phone.")
 
+    if is_do:
+        offer_legacy_uninstall_if_present(adb_cmd, serial)
+
     # Final Verification
-    final_is_do, final_is_po, _, _ = check_management_status(adb_cmd, serial)
+    final_is_do, final_is_po, _, _, _ = check_management_status(adb_cmd, serial)
     if final_is_do:
         print(f"\n{Colors.BOLD}{Colors.GREEN}" + "=" * 68)
         print("                 COREDPC SETUP COMPLETE & VERIFIED                  ")

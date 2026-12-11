@@ -21,7 +21,7 @@ try:
 except ImportError:
     qrcode = None
 
-PACKAGE_NAME = "com.afwsamples.testdpc"
+PACKAGE_NAME = "com.blockerlab.coredpc"
 RECEIVER_NAME = "com.afwsamples.testdpc.DeviceAdminReceiver"
 COMPONENT_NAME = f"{PACKAGE_NAME}/{RECEIVER_NAME}"
 DEFAULT_SIGNATURE_CHECKSUM = "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU"
@@ -157,9 +157,27 @@ def serve_single_apk(apk_path, port, output_png):
             print("\nServer stopped.")
 
 
+def find_default_apk(flavor="direct"):
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(script_dir)
+    suffix = f"-{flavor}.apk"
+    for folder in (os.getcwd(), project_root, script_dir):
+        try:
+            matches = sorted(
+                (f for f in os.listdir(folder) if f.startswith("CoreDPC-") and f.endswith(suffix)),
+                reverse=True,
+            )
+            if matches:
+                return os.path.join(folder, matches[0])
+        except OSError:
+            pass
+    return f"CoreDPC-v9.1.0-{flavor}.apk"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate Android Enterprise QR code for CoreDPC provisioning.")
-    parser.add_argument("--apk", default="TestDPC-Policy-Release.apk", help="Path to signed APK")
+    parser.add_argument("--flavor", default="direct", choices=["direct", "fdroid"], help="APK flavor to reference when --apk is omitted")
+    parser.add_argument("--apk", default=None, help="Path to signed APK (defaults to CoreDPC-v*-<flavor>.apk)")
     parser.add_argument("--url", default=None, help="Direct download URL for APK (e.g. GitLab Releases URL)")
     parser.add_argument("--signature-checksum", default=None, help="Override unpadded URL-safe base64 SHA-256 of signing certificate")
     parser.add_argument("--wifi-ssid", default=None, help="Wi-Fi SSID for device auto-connect")
@@ -172,7 +190,8 @@ def main():
 
     args = parser.parse_args()
 
-    apk_filename = os.path.basename(args.apk)
+    apk_path = args.apk or find_default_apk(args.flavor)
+    apk_filename = os.path.basename(apk_path)
 
     if args.url:
         download_url = args.url
@@ -184,13 +203,13 @@ def main():
         download_url = f"https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/{apk_filename}"
 
     is_permalink_latest = "/permalink/latest/" in download_url
-    apk_exists = os.path.exists(args.apk)
+    apk_exists = os.path.exists(apk_path)
 
     if args.serve and not apk_exists:
-        print(f"Error: APK not found at {args.apk}")
+        print(f"Error: APK not found at {apk_path}")
         sys.exit(1)
     if not is_permalink_latest and not apk_exists:
-        print(f"Error: APK not found at {args.apk}")
+        print(f"Error: APK not found at {apk_path}")
         sys.exit(1)
 
     package_checksum = None
@@ -199,11 +218,11 @@ def main():
     if is_permalink_latest:
         # Omit PACKAGE_CHECKSUM for floating /permalink/latest/ URLs so QR remains valid across releases.
         if not signature_checksum and apk_exists:
-            signature_checksum = compute_apk_signature_checksum(args.apk)
+            signature_checksum = compute_apk_signature_checksum(apk_path)
         if not signature_checksum:
             signature_checksum = DEFAULT_SIGNATURE_CHECKSUM
     else:
-        package_checksum = compute_apk_sha256(args.apk)
+        package_checksum = compute_apk_sha256(apk_path)
 
     payload = build_provisioning_dict(
         download_url=download_url,
@@ -224,7 +243,7 @@ def main():
     print("=" * 60)
     print("ANDROID ENTERPRISE DEVICE OWNER PROVISIONING")
     print("=" * 60)
-    print(f"APK Path:     {args.apk if apk_exists else '(not required for permalink)'}")
+    print(f"APK Path:     {apk_path if apk_exists else '(not required for permalink)'}")
     if package_checksum:
         print(f"Package Hash: {package_checksum}")
     if signature_checksum:
@@ -256,7 +275,7 @@ def main():
         print("Note: 'qrcode' Python library not found. Saved JSON payload only.")
 
     if args.serve:
-        serve_single_apk(args.apk, args.port, args.output_png)
+        serve_single_apk(apk_path, args.port, args.output_png)
 
 
 if __name__ == "__main__":

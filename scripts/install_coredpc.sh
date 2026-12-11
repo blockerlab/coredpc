@@ -13,17 +13,20 @@ fi
 
 set -e
 
-PACKAGE_NAME="com.afwsamples.testdpc"
-RECEIVER_COMPONENT="com.afwsamples.testdpc/.DeviceAdminReceiver"
-ACTIVITY_COMPONENT="com.afwsamples.testdpc/.PolicyManagementActivity"
-A11Y_SERVICE="com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+PACKAGE_NAME="com.blockerlab.coredpc"
+LEGACY_PACKAGE_NAME="com.afwsamples.testdpc"
+RECEIVER_COMPONENT="com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver"
+ACTIVITY_COMPONENT="com.blockerlab.coredpc/com.afwsamples.testdpc.PolicyManagementActivity"
+A11Y_SERVICE="com.blockerlab.coredpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+LEGACY_ACTIVITY_COMPONENT="com.afwsamples.testdpc/com.afwsamples.testdpc.PolicyManagementActivity"
 GITLAB_REPO="blockerlab/coredpc"
-A11Y_SHORT="com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService"
 COREDPC_HOME="${HOME:-/tmp}/.coredpc"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
 ALLOW_PO=0
+FLAVOR="direct"
 for arg in "$@"; do
   [ "$arg" = "--profile-owner" ] && ALLOW_PO=1
+  [ "$arg" = "--fdroid" ] && FLAVOR="fdroid"
 done
 
 has_working_python3() {
@@ -272,31 +275,40 @@ echo "[OK] Device connected: $ANDROID_SERIAL"
 # 3. Locate local APK or download latest CoreDPC release from GitLab
 mkdir -p "$COREDPC_HOME/downloads"
 APK_PATH=""
-for candidate in \
-  "./TestDPC-Policy-Release.apk" \
-  "$SCRIPT_DIR/TestDPC-Policy-Release.apk" \
-  "$SCRIPT_DIR/../TestDPC-Policy-Release.apk" \
-  "./CoreDPC-release.apk" \
-  "$SCRIPT_DIR/CoreDPC-release.apk"; do
-  if is_zip_or_apk "$candidate" 500000; then
-    APK_PATH="$candidate"
-    break
-  fi
+for search_dir in "." "$SCRIPT_DIR" "$SCRIPT_DIR/.."; do
+  for candidate in "$search_dir"/CoreDPC-v*-"${FLAVOR}".apk; do
+    [ -e "$candidate" ] || continue
+    if is_zip_or_apk "$candidate" 500000; then
+      APK_PATH="$candidate"
+      break 2
+    fi
+  done
 done
+if [ -z "$APK_PATH" ]; then
+  for candidate in "./CoreDPC-release.apk" "$SCRIPT_DIR/CoreDPC-release.apk"; do
+    if is_zip_or_apk "$candidate" 500000; then
+      APK_PATH="$candidate"
+      break
+    fi
+  done
+fi
 
 if [ -z "$APK_PATH" ] && command -v curl >/dev/null 2>&1; then
-  echo "[INFO] Checking latest CoreDPC release on GitLab ($GITLAB_REPO)..."
+  echo "[INFO] Checking latest '$FLAVOR' CoreDPC release on GitLab ($GITLAB_REPO)..."
   ENCODED_REPO="${GITLAB_REPO//\//%2F}"
   RELEASE_JSON="$(curl -fsSL --retry 2 --connect-timeout 10 --max-time 20 -A "CoreDPC-Installer/1.0" \
     "https://gitlab.com/api/v4/projects/$ENCODED_REPO/releases?per_page=5" 2>/dev/null || true)"
   REL_TAG=""
   APK_URL=""
+  APK_NAME=""
   if [ -n "$RELEASE_JSON" ]; then
     PARSED_REL=""
     if has_working_python3; then
       PARSED_REL="$(printf '%s' "$RELEASE_JSON" | python3 -c '
 import json, re, sys
 repo = sys.argv[1]
+flavor = sys.argv[2]
+suffix = f"-{flavor}.apk"
 try:
     rels = json.load(sys.stdin)
 except Exception:
@@ -310,27 +322,38 @@ for rel in rels:
         continue
     tag = (rel.get("tag_name") or "").strip()
     url = ""
+    chosen_name = ""
     assets = rel.get("assets") or {}
     links = assets.get("links") if isinstance(assets, dict) else []
+    apks = []
     for link in links or []:
         cand = (link.get("direct_asset_url") or link.get("url") or "").strip()
-        name = (link.get("name") or "").strip()
+        name = (link.get("name") or "").strip() or cand.split("/")[-1].split("?")[0]
         if cand.lower().startswith("https://") and (name.lower().endswith(".apk") or re.search(r"\.apk($|\?)", cand, re.I)):
-            url = cand
+            apks.append((name, cand))
+    for name, cand in apks:
+        if name.lower().endswith(suffix):
+            url, chosen_name = cand, name
             break
-    if not url and rel.get("description"):
+    if not url:
+        is_multi = any(n.lower().endswith("-direct.apk") or n.lower().endswith("-fdroid.apk") for n, _ in apks)
+        if not is_multi and apks:
+            chosen_name, url = apks[0]
+    if not url and flavor == "direct" and rel.get("description"):
         m = re.search(r"((?:https://[^\s)\]\x22\x27<>]+|/uploads/[^\s)\]\x22\x27<>]+)\.apk)", rel["description"], re.I)
         if m:
             found = m.group(1)
             url = f"https://gitlab.com/{repo}{found}" if found.startswith("/") else found
+            chosen_name = url.split("/")[-1].split("?")[0]
     if url.lower().startswith("https://"):
         print(tag)
         print(url)
+        print(chosen_name)
         break
-' "$GITLAB_REPO" 2>/dev/null || true)"
+' "$GITLAB_REPO" "$FLAVOR" 2>/dev/null || true)"
     fi
     if [ -z "$PARSED_REL" ]; then
-      PARSED_REL="$(printf '%s' "$RELEASE_JSON" | tr -d '\n\r' | sed 's/"tag_name"/\n"tag_name"/g' | awk -v repo="$GITLAB_REPO" '
+      PARSED_REL="$(printf '%s' "$RELEASE_JSON" | tr -d '\n\r' | sed 's/"tag_name"/\n"tag_name"/g' | awk -v repo="$GITLAB_REPO" -v fl="$FLAVOR" '
         /^"tag_name"[[:space:]]*:/ {
           if ($0 ~ /"upcoming_release"[[:space:]]*:[[:space:]]*true/) next
           line = $0
@@ -343,18 +366,16 @@ for rel in rels:
           }
           url = ""
           tmp = line
+          pat = "-" fl "\\.apk"
           while (match(tmp, /"(direct_asset_url|url)"[[:space:]]*:[[:space:]]*"https:\/\/[^"]*\.apk([^"]*)"/)) {
             m = substr(tmp, RSTART, RLENGTH)
             sub(/^"[^"]+"[[:space:]]*:[[:space:]]*"/, "", m)
             sub(/"$/, "", m)
-            url = m
-            break
-          }
-          if (url == "" && match(line, /https:\/\/[^[:space:])\]"'\''<>]+\.apk/)) {
-            url = substr(line, RSTART, RLENGTH)
-          }
-          if (url == "" && match(line, /\/uploads\/[^[:space:])\]"'\''<>]+\.apk/)) {
-            url = "https://gitlab.com/" repo substr(line, RSTART, RLENGTH)
+            if (m ~ pat || url == "") {
+              url = m
+              if (m ~ pat) break
+            }
+            tmp = substr(tmp, RSTART + RLENGTH)
           }
           if (url ~ /^https:\/\//) {
             print tag
@@ -367,24 +388,30 @@ for rel in rels:
     if [ -n "$PARSED_REL" ]; then
       REL_TAG="$(printf '%s\n' "$PARSED_REL" | sed -n '1p')"
       APK_URL="$(printf '%s\n' "$PARSED_REL" | sed -n '2p')"
+      APK_NAME="$(printf '%s\n' "$PARSED_REL" | sed -n '3p')"
     fi
   fi
   if [ -z "$APK_URL" ] || [[ ! "$APK_URL" =~ ^https:// ]]; then
-    APK_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk"
+    APK_NAME="CoreDPC-v9.1.0-${FLAVOR}.apk"
+    APK_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/$APK_NAME"
   fi
-  if [ -n "$REL_TAG" ] && is_zip_or_apk "$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk" 500000; then
-    APK_PATH="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk"
+  if [ -n "$APK_NAME" ] && is_zip_or_apk "$COREDPC_HOME/downloads/$APK_NAME" 500000; then
+    APK_PATH="$COREDPC_HOME/downloads/$APK_NAME"
+    echo "[OK] Using cached latest release ($REL_TAG): $APK_PATH"
+  elif [ -n "$REL_TAG" ] && is_zip_or_apk "$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-${FLAVOR}.apk" 500000; then
+    APK_PATH="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-${FLAVOR}.apk"
     echo "[OK] Using cached latest release ($REL_TAG): $APK_PATH"
   else
-    if [ -n "$REL_TAG" ]; then
-      CANDIDATE_DL="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-release.apk"
+    if [ -n "$APK_NAME" ]; then
+      CANDIDATE_DL="$COREDPC_HOME/downloads/$(basename "$APK_NAME")"
+    elif [ -n "$REL_TAG" ]; then
+      CANDIDATE_DL="$COREDPC_HOME/downloads/CoreDPC-${REL_TAG}-${FLAVOR}.apk"
     else
-      CANDIDATE_DL="$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"
+      CANDIDATE_DL="$COREDPC_HOME/downloads/CoreDPC-${FLAVOR}-latest.apk"
     fi
     if curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$APK_URL" -o "$CANDIDATE_DL.part" 2>/dev/null \
         && is_zip_or_apk "$CANDIDATE_DL.part" 500000; then
       mv "$CANDIDATE_DL.part" "$CANDIDATE_DL"
-      cp -f "$CANDIDATE_DL" "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk" 2>/dev/null || true
       APK_PATH="$CANDIDATE_DL"
     else
       rm -f "$CANDIDATE_DL.part"
@@ -394,9 +421,8 @@ fi
 
 # Offline fallback to cached downloads
 if [ -z "$APK_PATH" ]; then
-  for candidate in \
-    "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk" \
-    "$COREDPC_HOME/downloads/CoreDPC-release.apk"; do
+  for candidate in "$COREDPC_HOME/downloads"/CoreDPC-*-"${FLAVOR}".apk "$COREDPC_HOME/downloads/CoreDPC-release.apk"; do
+    [ -e "$candidate" ] || continue
     if is_zip_or_apk "$candidate" 500000; then
       APK_PATH="$candidate"
       break
@@ -464,45 +490,89 @@ fi
 
 restore_verifier
 
-echo "==> Setting CoreDPC as Device Owner..."
+DP_OUT="$("$ADB_BIN" shell dumpsys device_policy 2>/dev/null | tr -d '\r' || true)"
 DO_OK=0
 PO_OK=0
-while true; do
-  DO_OUT="$("$ADB_BIN" shell dpm set-device-owner "$RECEIVER_COMPONENT" 2>&1 || true)"
-  echo "$DO_OUT"
-  if printf '%s' "$DO_OUT" | grep -q "Success"; then
-    DO_OK=1
-    break
-  fi
+if printf '%s\n' "$DP_OUT" | grep -q "ComponentInfo{${PACKAGE_NAME}/"; then
+  echo "[OK] $PACKAGE_NAME is already Device Owner on this device."
+  DO_OK=1
+elif printf '%s\n' "$DP_OUT" | grep -q "ComponentInfo{${LEGACY_PACKAGE_NAME}/"; then
   echo ""
-  echo "[WARN] Device Owner setup did not succeed yet."
-  echo "       Ensure accounts in Settings -> Accounts and secondary users (Dual Messenger / Secure Folder / Work Profile) are removed."
-  echo "  [1] Open Accounts settings on phone & Retry"
-  echo "  [2] Retry Device Owner now"
-  echo "  [S] Skip (continue with partial setup)"
-  prompt_read "Select [1/2/S] (default S): " do_choice
-  case "${do_choice:-s}" in
-    1)
-      "$ADB_BIN" shell am start -a android.settings.SYNC_SETTINGS >/dev/null 2>&1 || true
-      prompt_read "Remove accounts on your phone, then press [Enter] to retry..." _
-      ;;
-    2) ;;
-    *)
-      if [ "$ALLOW_PO" = "1" ]; then
-        CUR_USR="$("$ADB_BIN" shell am get-current-user 2>/dev/null | tr -d '\r[:space:]' || true)"
-        if ! [[ "$CUR_USR" =~ ^[0-9]+$ ]]; then
-          CUR_USR="0"
-        fi
-        PO_OUT="$("$ADB_BIN" shell dpm set-profile-owner --user "$CUR_USR" "$RECEIVER_COMPONENT" 2>&1 || true)"
-        echo "$PO_OUT"
-        if printf '%s' "$PO_OUT" | grep -q "Success"; then
-          PO_OK=1
-        fi
+  echo "==> Legacy CoreDPC (${LEGACY_PACKAGE_NAME}) Device Owner detected!"
+  if [ -n "$SDK_INT" ] && [ "$SDK_INT" -ge 28 ] 2>/dev/null; then
+    echo "    Android 9+ supports zero-wipe ownership transfer to ${PACKAGE_NAME}."
+    LEGACY_VC="$("$ADB_BIN" shell dumpsys package "$LEGACY_PACKAGE_NAME" 2>/dev/null | tr -d '\r' | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -n 1 || true)"
+    if [ "${LEGACY_VC:-0}" -lt 9100 ] 2>/dev/null; then
+      BRIDGE_LOCAL=""
+      for b in "./TestDPC-Policy-Release.apk" "$SCRIPT_DIR/TestDPC-Policy-Release.apk" "$SCRIPT_DIR/../TestDPC-Policy-Release.apk" "$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"; do
+        if is_zip_or_apk "$b" 500000; then BRIDGE_LOCAL="$b"; break; fi
+      done
+      if [ -z "$BRIDGE_LOCAL" ] && command -v curl >/dev/null 2>&1; then
+        BRIDGE_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk"
+        BRIDGE_DL="$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"
+        curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$BRIDGE_URL" -o "$BRIDGE_DL.part" 2>/dev/null && mv "$BRIDGE_DL.part" "$BRIDGE_DL" || rm -f "$BRIDGE_DL.part"
+        is_zip_or_apk "$BRIDGE_DL" 500000 && BRIDGE_LOCAL="$BRIDGE_DL"
       fi
+      if [ -n "$BRIDGE_LOCAL" ]; then
+        echo "==> Upgrading legacy ${LEGACY_PACKAGE_NAME} to v9.1.0+ Migration Bridge..."
+        "$ADB_BIN" install -r -d "$BRIDGE_LOCAL" || true
+      fi
+    fi
+    "$ADB_BIN" shell pm grant "$PACKAGE_NAME" android.permission.WRITE_SECURE_SETTINGS || true
+    "$ADB_BIN" shell appops set "$PACKAGE_NAME" GET_USAGE_STATS allow || true
+    "$ADB_BIN" shell am start -n "$LEGACY_ACTIVITY_COMPONENT" --es coredpc_quick_action open_migration >/dev/null 2>&1 || true
+    echo "==> Tap 'Migrate Automatically Now' on your phone to complete 1-tap Transfer Ownership."
+    for _poll in $(seq 1 40); do
+      sleep 3
+      CUR_DP="$("$ADB_BIN" shell dumpsys device_policy 2>/dev/null | tr -d '\r' || true)"
+      if printf '%s\n' "$CUR_DP" | grep -q "ComponentInfo{${PACKAGE_NAME}/"; then
+        DO_OK=1
+        break
+      fi
+    done
+  else
+    echo "[WARN] Android API < 28 does not support OS transferOwnership."
+    echo "       Export Backup JSON in legacy CoreDPC, clear Device Owner, then re-run this script."
+  fi
+else
+  echo "==> Setting CoreDPC as Device Owner..."
+  while true; do
+    DO_OUT="$("$ADB_BIN" shell dpm set-device-owner "$RECEIVER_COMPONENT" 2>&1 || true)"
+    echo "$DO_OUT"
+    if printf '%s' "$DO_OUT" | grep -q "Success"; then
+      DO_OK=1
       break
-      ;;
-  esac
-done
+    fi
+    echo ""
+    echo "[WARN] Device Owner setup did not succeed yet."
+    echo "       Ensure accounts in Settings -> Accounts and secondary users (Dual Messenger / Secure Folder / Work Profile) are removed."
+    echo "  [1] Open Accounts settings on phone & Retry"
+    echo "  [2] Retry Device Owner now"
+    echo "  [S] Skip (continue with partial setup)"
+    prompt_read "Select [1/2/S] (default S): " do_choice
+    case "${do_choice:-s}" in
+      1)
+        "$ADB_BIN" shell am start -a android.settings.SYNC_SETTINGS >/dev/null 2>&1 || true
+        prompt_read "Remove accounts on your phone, then press [Enter] to retry..." _
+        ;;
+      2) ;;
+      *)
+        if [ "$ALLOW_PO" = "1" ]; then
+          CUR_USR="$("$ADB_BIN" shell am get-current-user 2>/dev/null | tr -d '\r[:space:]' || true)"
+          if ! [[ "$CUR_USR" =~ ^[0-9]+$ ]]; then
+            CUR_USR="0"
+          fi
+          PO_OUT="$("$ADB_BIN" shell dpm set-profile-owner --user "$CUR_USR" "$RECEIVER_COMPONENT" 2>&1 || true)"
+          echo "$PO_OUT"
+          if printf '%s' "$PO_OUT" | grep -q "Success"; then
+            PO_OK=1
+          fi
+        fi
+        break
+        ;;
+    esac
+  done
+fi
 
 echo "==> Granting system & anti-tamper permissions..."
 "$ADB_BIN" shell pm grant "$PACKAGE_NAME" android.permission.WRITE_SECURE_SETTINGS || true
@@ -514,12 +584,22 @@ echo "==> Granting system & anti-tamper permissions..."
 
 if A11Y_RAW="$("$ADB_BIN" shell settings get secure enabled_accessibility_services 2>/dev/null)"; then
   CUR_A11Y="$(printf '%s' "$A11Y_RAW" | tr -d '\r')"
-  if [ -z "$CUR_A11Y" ] || [ "$CUR_A11Y" = "null" ]; then
-    NEW_A11Y="$A11Y_SERVICE"
-  elif [[ ":$CUR_A11Y:" != *":$A11Y_SERVICE:"* ]] && [[ ":$CUR_A11Y:" != *":$A11Y_SHORT:"* ]]; then
-    NEW_A11Y="$CUR_A11Y:$A11Y_SERVICE"
+  # Strip any stale legacy com.afwsamples.testdpc entries and append com.blockerlab.coredpc component
+  CLEAN_A11Y=""
+  IFS=':' read -ra _a11y_parts <<< "$CUR_A11Y"
+  _has_new=0
+  for _part in "${_a11y_parts[@]}"; do
+    [ -z "$_part" ] || [ "$_part" = "null" ] && continue
+    case "$_part" in
+      "${LEGACY_PACKAGE_NAME}/"*) continue ;;
+      "$A11Y_SERVICE") _has_new=1 ;;
+    esac
+    CLEAN_A11Y="${CLEAN_A11Y:+${CLEAN_A11Y}:}${_part}"
+  done
+  if [ "$_has_new" = "0" ]; then
+    NEW_A11Y="${CLEAN_A11Y:+${CLEAN_A11Y}:}${A11Y_SERVICE}"
   else
-    NEW_A11Y="$CUR_A11Y"
+    NEW_A11Y="$CLEAN_A11Y"
   fi
   "$ADB_BIN" shell settings put secure enabled_accessibility_services "$NEW_A11Y" || true
   "$ADB_BIN" shell settings put secure accessibility_enabled 1 || true
@@ -529,6 +609,13 @@ fi
 
 echo "==> Launching CoreDPC..."
 "$ADB_BIN" shell am start -n "$ACTIVITY_COMPONENT" >/dev/null 2>&1 || true
+
+if [ "$DO_OK" = "1" ] && "$ADB_BIN" shell pm path "$LEGACY_PACKAGE_NAME" >/dev/null 2>&1; then
+  prompt_read "Uninstall legacy $LEGACY_PACKAGE_NAME cleanly now? [Y/n]: " rm_old
+  if [ -z "$rm_old" ] || [[ "$rm_old" =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; then
+    "$ADB_BIN" uninstall "$LEGACY_PACKAGE_NAME" || true
+  fi
+fi
 
 echo ""
 echo "===================================================================="

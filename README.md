@@ -47,8 +47,11 @@ Part of the open-source **CoreDPC / CoreGuard** ecosystem alongside [CoreGuard f
 - **Timed App Blocklist & Strict Kiosk Pinning:** Suspend selected distraction apps or pin the device strictly to essential productivity apps for timed commitment blocks.
 - **Named Recurring Schedules & Daily Usage Quotas:** Configure day-of-week routines (Bedtime, Work, Study) and per-app daily screen-time budgets (minutes per day).
 
-### 8. Backups & Silent GitLab Updates
-- **Google Drive & Local JSON Backups:** Export/restore full policies cleanly across devices, and check for signed APK updates directly from GitLab Releases.
+### 8. Backups, Release Channels & IzzyOnDroid / F-Droid Support
+- **Google Drive & Local JSON Backups:** Export/restore full policies cleanly across devices.
+- **Two Release Flavors (`com.blockerlab.coredpc`):**
+  - **Direct (`CoreDPC-v*-direct.apk`):** Includes verified SHA-256 in-app GitLab Releases updates and full support via Obtainium / `install_coredpc.py` / `.bat` / `.sh`.
+  - **IzzyOnDroid / F-Droid (`CoreDPC-v*-fdroid.apk`):** Identical self-control features under Apache 2.0 FOSS, with the in-app self-updater completely disabled/hidden so updates are managed strictly by your F-Droid client (IzzyOnDroid repo, Fastlane metadata under [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/)).
 
 ---
 
@@ -124,6 +127,16 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
 
 ---
 
+## Migrating from Legacy CoreDPC (`com.afwsamples.testdpc`)
+
+Starting with **`v9.1.0`**, CoreDPC's permanent Android package ID is **`com.blockerlab.coredpc`** so it can coexist cleanly with upstream Google TestDPC on **IzzyOnDroid / F-Droid**.
+
+- **Automatic Zero-Wipe In-App Migration (Android 9+):** Legacy `v9.0.17–v9.0.20` (`com.afwsamples.testdpc`) installations automatically receive the signed **`TestDPC-Policy-Release.apk` v9.1.0 Migration Bridge** first. Open CoreDPC, tap **Migrate Automatically Now**, and confirm **1-Tap Transfer Ownership** — **no factory reset required** and all policies, blocklists, schedules, cooldowns, Panic Lock, Baseline Vault, and Accessibility guards transfer cleanly to `com.blockerlab.coredpc`.
+- **Using the Setup Scripts (`install_coredpc.bat` / `.sh` / `.py`):** Running the updated installer against an existing legacy Device Owner device automatically detects `com.afwsamples.testdpc`, installs `com.blockerlab.coredpc`, grants `WRITE_SECURE_SETTINGS` + Usage Access to the new package, launches the 1-Tap Migration Wizard, swaps Accessibility Services atomically, and offers to uninstall the old app cleanly.
+- **Android 7 / 8 (`API < 28`):** Android added OS-level `transferOwnership` in Android 9. On Android 7–8, export a Policy Backup JSON, clear Device Owner, provision `com.blockerlab.coredpc`, and import your backup JSON.
+
+---
+
 ### Method 2: QR Code Provisioning (Fresh or Factory-Reset Device)
 
 On a brand-new or factory-reset device running Android 7.0+:
@@ -139,9 +152,9 @@ On a brand-new or factory-reset device running Android 7.0+:
 #### Provisioning JSON Payload
 ```json
 {
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.afwsamples.testdpc/com.afwsamples.testdpc.DeviceAdminReceiver",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-v9.1.0-direct.apk",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
 ```
@@ -152,7 +165,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 
 If you already have `adb` installed and prefer running the commands manually:
 
-1. Download `TestDPC-Policy-Release.apk` from [Releases](https://gitlab.com/blockerlab/coredpc/-/releases).
+1. Download `CoreDPC-v<version>-direct.apk` (or `-fdroid.apk` / install from IzzyOnDroid) from [Releases](https://gitlab.com/blockerlab/coredpc/-/releases).
 2. Connect via USB cable, or pair via Wireless Debugging:
    ```console
    # Optional: For Wireless Debugging (Android 11+)
@@ -161,18 +174,18 @@ If you already have `adb` installed and prefer running the commands manually:
    ```
 3. Install the APK, activate Device Owner, and grant permissions:
    ```console
-   adb install -r -d -g TestDPC-Policy-Release.apk
-   adb shell dpm set-device-owner com.afwsamples.testdpc/.DeviceAdminReceiver
-   adb shell pm grant com.afwsamples.testdpc android.permission.WRITE_SECURE_SETTINGS
-   adb shell appops set com.afwsamples.testdpc GET_USAGE_STATS allow
-   adb shell appops set com.afwsamples.testdpc ACCESS_RESTRICTED_SETTINGS allow
-   adb shell appops set com.afwsamples.testdpc SYSTEM_ALERT_WINDOW allow
-   adb shell dumpsys deviceidle whitelist +com.afwsamples.testdpc
+   adb install -r -d -g CoreDPC-v9.1.0-direct.apk
+   adb shell dpm set-device-owner com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver
+   adb shell pm grant com.blockerlab.coredpc android.permission.WRITE_SECURE_SETTINGS
+   adb shell appops set com.blockerlab.coredpc GET_USAGE_STATS allow
+   adb shell appops set com.blockerlab.coredpc ACCESS_RESTRICTED_SETTINGS allow
+   adb shell appops set com.blockerlab.coredpc SYSTEM_ALERT_WINDOW allow
+   adb shell dumpsys deviceidle whitelist +com.blockerlab.coredpc
    # Android 13+ only:
-   adb shell pm grant com.afwsamples.testdpc android.permission.POST_NOTIFICATIONS
+   adb shell pm grant com.blockerlab.coredpc android.permission.POST_NOTIFICATIONS
    # Enable Accessibility Guard without clobbering existing enabled services:
    CUR_A11Y=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
-   SVC="com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+   SVC="com.blockerlab.coredpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
    if [ -z "$CUR_A11Y" ] || [ "$CUR_A11Y" = "null" ]; then NEW_A11Y="$SVC"; else NEW_A11Y="$CUR_A11Y:$SVC"; fi
    adb shell settings put secure enabled_accessibility_services "$NEW_A11Y"
    adb shell settings put secure accessibility_enabled 1
@@ -187,11 +200,11 @@ CoreDPC is built using [Bazel](https://bazel.build/):
 ```console
 export ANDROID_HOME=/path/to/android-sdk
 
-# Build signed production release APK (outputs TestDPC-Policy-Release.apk)
-./scripts/build_release_apk.sh
+# Build all 3 signed release APKs (direct, fdroid, and legacy bridge) + SHA256SUMS.txt
+./scripts/build_release_apk.sh --flavor all
 
 # Run automated test suite
-bazel test //:PendingChangeTest
+bazel test //:PendingChangeTest //:BooleanParserTest //:StringParserTest
 ```
 
 ---

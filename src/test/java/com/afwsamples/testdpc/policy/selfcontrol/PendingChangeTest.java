@@ -3743,4 +3743,230 @@ public class PendingChangeTest {
         SelfControlManager.buildSharedHostDohBypassBlockPatterns("", "off", "");
     assertThat(unlocked).isEmpty();
   }
+
+  @Test
+  public void buildConfig_testOverridesVerifyFlavorAndUpdaterGating() {
+    try {
+      CoreDpcBuildConfig.setTestOverrides(Boolean.FALSE, Boolean.FALSE, CoreDpcBuildConfig.FLAVOR_FDROID);
+      assertThat(CoreDpcBuildConfig.getBuildFlavor(null)).isEqualTo(CoreDpcBuildConfig.FLAVOR_FDROID);
+      assertThat(CoreDpcBuildConfig.isSelfUpdaterEnabled(null)).isFalse();
+      assertThat(CoreDpcBuildConfig.isLegacyBridge(null)).isFalse();
+
+      CoreDpcBuildConfig.setTestOverrides(Boolean.TRUE, Boolean.FALSE, CoreDpcBuildConfig.FLAVOR_DIRECT);
+      assertThat(CoreDpcBuildConfig.getBuildFlavor(null)).isEqualTo(CoreDpcBuildConfig.FLAVOR_DIRECT);
+      assertThat(CoreDpcBuildConfig.isSelfUpdaterEnabled(null)).isTrue();
+      assertThat(CoreDpcBuildConfig.isLegacyBridge(null)).isFalse();
+
+      CoreDpcBuildConfig.setTestOverrides(Boolean.TRUE, Boolean.TRUE, CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE);
+      assertThat(CoreDpcBuildConfig.getBuildFlavor(null))
+          .isEqualTo(CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE);
+      assertThat(CoreDpcBuildConfig.isSelfUpdaterEnabled(null)).isTrue();
+      assertThat(CoreDpcBuildConfig.isLegacyBridge(null)).isTrue();
+    } finally {
+      CoreDpcBuildConfig.clearTestOverrides();
+    }
+  }
+
+  @Test
+  public void parseSha256SumsMap_parsesStandardAndBinaryLinesCaseInsensitively() {
+    String shaDirect = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    String shaFdroid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    String shaBridge = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    String body =
+        "# Release digests\n"
+            + shaDirect + "  CoreDPC-v9.1.0-direct.apk\n"
+            + shaFdroid + " *./dist/CoreDPC-v9.1.0-fdroid.apk\n"
+            + "\n"
+            + shaBridge + "  TestDPC-Policy-Release.apk\n"
+            + "not-a-valid-hash  ignored.apk\n";
+    java.util.Map<String, String> map = GitHubUpdateManager.parseSha256SumsMap(body);
+    assertThat(map.get("coredpc-v9.1.0-direct.apk")).isEqualTo(shaDirect);
+    assertThat(map.get("coredpc-v9.1.0-fdroid.apk")).isEqualTo(shaFdroid);
+    assertThat(map.get("testdpc-policy-release.apk")).isEqualTo(shaBridge.toLowerCase(java.util.Locale.ROOT));
+    assertThat(map).hasSize(3);
+  }
+
+  @Test
+  public void multiFlavorReleaseSelection_andLegacyV9020ZeroWaitCompatibility() throws Exception {
+    // GitLab returns assets.links[] in id DESC order (last uploaded link appears FIRST in JSON).
+    // publish_github_release.sh attaches TestDPC-Policy-Release.apk FIRST so it sits LAST among .apk links.
+    String simulatedV910Json =
+        "[{"
+            + "\"tag_name\":\"v9.1.0\","
+            + "\"name\":\"CoreDPC v9.1.0\","
+            + "\"description\":\"Zero-wait bridge release\","
+            + "\"assets\":{\"links\":["
+            + "{\"name\":\"SHA256SUMS.txt\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/SHA256SUMS.txt\"},"
+            + "{\"name\":\"CoreDPC-v9.1.0-fdroid.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/CoreDPC-v9.1.0-fdroid.apk\"},"
+            + "{\"name\":\"CoreDPC-v9.1.0-direct.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/CoreDPC-v9.1.0-direct.apk\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk.sha256\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk.sha256\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk\"}"
+            + "]}"
+            + "}]";
+
+    // 1. Legacy v9.0.17–v9.0.20 updater sees ONLY TestDPC-Policy-Release.apk + TestDPC-Policy-Release.apk.sha256
+    GitHubUpdateManager.SelectedAssets legacyPicked =
+        GitHubUpdateManager.simulateLegacyV9020AssetSelection(
+            simulatedV910Json, "https://gitlab.com/blockerlab/coredpc");
+    assertThat(legacyPicked.apkName).isEqualTo("TestDPC-Policy-Release.apk");
+    assertThat(legacyPicked.apkUrl).endsWith("/TestDPC-Policy-Release.apk");
+    assertThat(legacyPicked.perFileSha256Url).endsWith("/TestDPC-Policy-Release.apk.sha256");
+
+    // 2. New v9.1.0+ direct client picks CoreDPC-v9.1.0-direct.apk + SHA256SUMS.txt (and never Bridge's .sha256)
+    GitHubUpdateManager.ReleaseInfo directInfo =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            simulatedV910Json,
+            "https://gitlab.com/blockerlab/coredpc",
+            "9.0.20",
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(directInfo.apkFileName).isEqualTo("CoreDPC-v9.1.0-direct.apk");
+    assertThat(directInfo.downloadUrl).endsWith("/CoreDPC-v9.1.0-direct.apk");
+    assertThat(directInfo.sha256SumsUrl).endsWith("/SHA256SUMS.txt");
+    assertThat(directInfo.sha256Url).isNull();
+
+    // 3. Legacy Bridge targeting -direct vs -fdroid during 1-tap migration
+    GitHubUpdateManager.ReleaseInfo bridgeToDirect =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            simulatedV910Json,
+            "https://gitlab.com/blockerlab/coredpc",
+            "0.0.0",
+            CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE,
+            false);
+    assertThat(bridgeToDirect.apkFileName).isEqualTo("CoreDPC-v9.1.0-direct.apk");
+
+    GitHubUpdateManager.ReleaseInfo bridgeToFdroid =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            simulatedV910Json,
+            "https://gitlab.com/blockerlab/coredpc",
+            "0.0.0",
+            CoreDpcBuildConfig.FLAVOR_LEGACY_BRIDGE,
+            true);
+    assertThat(bridgeToFdroid.apkFileName).isEqualTo("CoreDPC-v9.1.0-fdroid.apk");
+
+    // 4. Multi-flavor release WITHOUT -direct.apk must NOT silently fall back to -fdroid or TestDPC-Policy-Release.apk
+    String fdroidOnlyMultiFlavorJson =
+        "[{\"tag_name\":\"v9.1.1\",\"assets\":{\"links\":["
+            + "{\"name\":\"CoreDPC-v9.1.1-fdroid.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/CoreDPC-v9.1.1-fdroid.apk\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/TestDPC-Policy-Release.apk\"}"
+            + "]}}]";
+    boolean threwNoDirect = false;
+    try {
+      GitHubUpdateManager.parseReleaseJsonForFlavor(
+          fdroidOnlyMultiFlavorJson,
+          "https://gitlab.com/blockerlab/coredpc",
+          "9.1.0",
+          CoreDpcBuildConfig.FLAVOR_DIRECT,
+          false);
+    } catch (java.io.IOException expected) {
+      threwNoDirect = expected.getMessage() != null && expected.getMessage().contains("direct");
+    }
+    assertThat(threwNoDirect).isTrue();
+    GitHubUpdateManager.SelectedAssets directNone =
+        GitHubUpdateManager.selectAssetsForFlavor(
+            java.util.Arrays.asList(
+                new GitHubUpdateManager.ReleaseAsset(
+                    "CoreDPC-v9.1.1-fdroid.apk",
+                    "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/CoreDPC-v9.1.1-fdroid.apk",
+                    0L),
+                new GitHubUpdateManager.ReleaseAsset(
+                    "TestDPC-Policy-Release.apk",
+                    "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/TestDPC-Policy-Release.apk",
+                    0L)),
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(directNone.apkUrl).isNull();
+
+    // 5. Legacy single-APK repo (TestDPC-Policy-Release.apk only) still works for backward compatibility
+    String singleLegacyJson =
+        "[{\"tag_name\":\"v9.0.19\",\"assets\":{\"links\":["
+            + "{\"name\":\"TestDPC-Policy-Release.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.0.19/downloads/TestDPC-Policy-Release.apk\"}"
+            + "]}}]";
+    GitHubUpdateManager.ReleaseInfo singleLegacy =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            singleLegacyJson,
+            "https://gitlab.com/blockerlab/coredpc",
+            "9.0.18",
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(singleLegacy.apkFileName).isEqualTo("TestDPC-Policy-Release.apk");
+  }
+
+  @Test
+  public void migrationPayloadRoundTrip_verifiesChecksumPreservesLocksAndEnforcesSizeGuard() {
+    String sampleEnvelope =
+        "{\"migration_version\":1,\"config_json\":\"{\\\"baseline_vault\\\":true}\","
+            + "\"active_locks\":{\"pending_changes_json\":\"{\\\"foo\\\":123}\","
+            + "\"panic_lock_end_millis\":9999999999999,\"accessibility_tamper_armed\":true}}";
+    SelfControlManager.EncodedMigrationPayload encoded =
+        SelfControlManager.encodeMigrationPayload(sampleEnvelope);
+    assertThat(encoded.tooLarge).isFalse();
+    assertThat(encoded.gzipBase64).isNotEmpty();
+    assertThat(encoded.sha256Hex).hasLength(64);
+
+    String decoded =
+        SelfControlManager.decodeAndVerifyMigrationPayload(encoded.gzipBase64, encoded.sha256Hex);
+    assertThat(decoded).isEqualTo(sampleEnvelope);
+
+    // Wrong SHA-256 or corrupted base64 must fail verification cleanly
+    String badSha = "0".equals(encoded.sha256Hex.substring(0, 1))
+        ? "1" + encoded.sha256Hex.substring(1)
+        : "0" + encoded.sha256Hex.substring(1);
+    assertThat(SelfControlManager.decodeAndVerifyMigrationPayload(encoded.gzipBase64, badSha))
+        .isNull();
+    assertThat(
+            SelfControlManager.decodeAndVerifyMigrationPayload(
+                encoded.gzipBase64.substring(0, 8), encoded.sha256Hex))
+        .isNull();
+
+    // Size guard (>180 KB compressed) using deterministic incompressible PRNG bytes
+    java.util.Random rng = new java.util.Random(42L);
+    byte[] rawBytes = new byte[280_000];
+    rng.nextBytes(rawBytes);
+    StringBuilder incompressible = new StringBuilder(rawBytes.length);
+    for (byte b : rawBytes) {
+      incompressible.append((char) ('!' + (b & 0x3F)));
+    }
+    SelfControlManager.EncodedMigrationPayload definitelyTooLarge =
+        SelfControlManager.encodeMigrationPayload(incompressible.toString());
+    assertThat(definitelyTooLarge.tooLarge).isTrue();
+    assertThat(definitelyTooLarge.compressedBytes)
+        .isGreaterThan(SelfControlManager.MIGRATION_MAX_COMPRESSED_BYTES);
+  }
+
+  @Test
+  public void migrationTargetExemptionAndAccessibilitySwap_requireExactCertAndPreserveServices() {
+    assertThat(
+            SelfControlManager.isVerifiedMigrationTargetExempt(
+                CoreDpcBuildConfig.TARGET_PACKAGE_NAME,
+                CoreDpcBuildConfig.TARGET_PACKAGE_NAME,
+                true))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isVerifiedMigrationTargetExempt(
+                CoreDpcBuildConfig.TARGET_PACKAGE_NAME,
+                CoreDpcBuildConfig.TARGET_PACKAGE_NAME,
+                false))
+        .isFalse();
+    assertThat(
+            SelfControlManager.isVerifiedMigrationTargetExempt(
+                "com.evil.spoof", CoreDpcBuildConfig.TARGET_PACKAGE_NAME, true))
+        .isFalse();
+
+    String alarmy = "com.urbandroid.sleep/.SleepAccessibilityService";
+    String oldFull =
+        "com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService";
+    String oldShort = "com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService";
+    String newFull =
+        "com.blockerlab.coredpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService";
+
+    assertThat(
+            SelfControlManager.replaceAccessibilityComponentInList(
+                alarmy + ":" + oldFull, oldFull, oldShort, newFull))
+        .isEqualTo(alarmy + ":" + newFull);
+    assertThat(
+            SelfControlManager.replaceAccessibilityComponentInList(
+                oldShort + ":" + alarmy + ":" + newFull, oldFull, oldShort, newFull))
+        .isEqualTo(newFull + ":" + alarmy);
+  }
 }

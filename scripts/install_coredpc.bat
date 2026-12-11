@@ -2,10 +2,12 @@
 setlocal DisableDelayedExpansion
 title CoreDPC Installer and Provisioner (Windows)
 
-set "PACKAGE_NAME=com.afwsamples.testdpc"
-set "RECEIVER_COMPONENT=com.afwsamples.testdpc/.DeviceAdminReceiver"
-set "ACTIVITY_COMPONENT=com.afwsamples.testdpc/.PolicyManagementActivity"
-set "A11Y_SERVICE=com.afwsamples.testdpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+set "PACKAGE_NAME=com.blockerlab.coredpc"
+set "LEGACY_PACKAGE_NAME=com.afwsamples.testdpc"
+set "RECEIVER_COMPONENT=com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver"
+set "ACTIVITY_COMPONENT=com.blockerlab.coredpc/com.afwsamples.testdpc.PolicyManagementActivity"
+set "A11Y_SERVICE=com.blockerlab.coredpc/com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService"
+set "LEGACY_ACTIVITY_COMPONENT=com.afwsamples.testdpc/com.afwsamples.testdpc.PolicyManagementActivity"
 set "GITLAB_REPO=blockerlab/coredpc"
 set "SCRIPT_DIR=%~dp0"
 set "COREDPC_HOME=%USERPROFILE%\.coredpc"
@@ -247,18 +249,19 @@ set "ANDROID_SERIAL=%SELECTED_SERIAL%"
 :device_ready
 echo [OK] Device connected: %ANDROID_SERIAL%
 
-:: 2. Locate local APK or download latest CoreDPC release from GitLab
+:: 2. Locate local APK or download latest CoreDPC direct release from GitLab
 if not exist "%COREDPC_HOME%\downloads" mkdir "%COREDPC_HOME%\downloads" >nul 2>&1
 set "APK_PATH="
-call :try_candidate "%SCRIPT_DIR%TestDPC-Policy-Release.apk"
-if not defined APK_PATH call :try_candidate "%SCRIPT_DIR%..\TestDPC-Policy-Release.apk"
+for %%F in ("%SCRIPT_DIR%CoreDPC-v*-direct.apk" "%SCRIPT_DIR%..\CoreDPC-v*-direct.apk") do (
+    if not defined APK_PATH call :try_candidate "%%~fF"
+)
 if not defined APK_PATH call :try_candidate "%SCRIPT_DIR%CoreDPC-release.apk"
 
 if defined APK_PATH goto :apk_ready
 
 echo [INFO] Checking latest CoreDPC release APK on GitLab...
-set "DL_APK=%COREDPC_HOME%\downloads\TestDPC-Policy-Release.apk"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Add-Type -AssemblyName System.IO.Compression.FileSystem; $repo=$env:GITLAB_REPO; $enc=[uri]::EscapeDataString($repo); $url=$null; $tag=$null; try { $rels=Invoke-RestMethod -Uri ('https://gitlab.com/api/v4/projects/'+$enc+'/releases?per_page=5') -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -UseBasicParsing -TimeoutSec 20; foreach($r in $rels){ if($r.upcoming_release){continue}; foreach($l in $r.assets.links){ $u=if($l.direct_asset_url){$l.direct_asset_url}else{$l.url}; if($u -and $u -match '^https://' -and $u -match '\.apk($|\?)'){ $url=$u; $tag=$r.tag_name; break } } if(-not $url -and $r.description -match '((?:https://[^\s\)\""''<>]+|/uploads/[^\s\)\""''<>]+)\.apk)'){ $m=$matches[1]; $cand=if($m.StartsWith('/')){'https://gitlab.com/'+$repo+$m}else{$m}; if($cand -match '^https://'){ $url=$cand; $tag=$r.tag_name } }; if($url){break} } } catch {}; $dlDir=Split-Path $env:DL_APK -Parent; if($tag){ $tagged=Join-Path $dlDir ('CoreDPC-'+$tag+'-release.apk'); if(Test-Path $tagged){ try { $z=[IO.Compression.ZipFile]::OpenRead($tagged); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Copy-Item $tagged $env:DL_APK -Force; exit 0 } } catch {} } }; $urls=@(); if($url -and $url -match '^https://'){$urls+=$url}; $urls+=('https://gitlab.com/'+$repo+'/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk'); foreach($tryUrl in $urls){ if($tryUrl -notmatch '^https://'){continue}; try { $part=$env:DL_APK+'.part'; Invoke-WebRequest -Uri $tryUrl -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -OutFile $part -UseBasicParsing -TimeoutSec 180; $fi=Get-Item $part; if($fi.Length -ge 500000){ $z=[IO.Compression.ZipFile]::OpenRead($part); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Move-Item $part $env:DL_APK -Force; if($tag){ Copy-Item $env:DL_APK (Join-Path $dlDir ('CoreDPC-'+$tag+'-release.apk')) -Force }; break } }; Remove-Item $part -Force -ErrorAction SilentlyContinue } catch { Remove-Item ($env:DL_APK+'.part') -Force -ErrorAction SilentlyContinue } }"
+set "DL_APK=%COREDPC_HOME%\downloads\CoreDPC-direct-latest.apk"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Add-Type -AssemblyName System.IO.Compression.FileSystem; $repo=$env:GITLAB_REPO; $enc=[uri]::EscapeDataString($repo); $url=$null; $tag=$null; $apkName=$null; try { $rels=Invoke-RestMethod -Uri ('https://gitlab.com/api/v4/projects/'+$enc+'/releases?per_page=5') -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -UseBasicParsing -TimeoutSec 20; foreach($r in $rels){ if($r.upcoming_release){continue}; $apks=@(); foreach($l in $r.assets.links){ $u=if($l.direct_asset_url){$l.direct_asset_url}else{$l.url}; $n=if($l.name){$l.name}elseif($u){($u.Split('?')[0].Split('/')[-1])}else{''}; if($u -and $u -match '^https://' -and ($n -match '\.apk$' -or $u -match '\.apk($|\?)')){ $apks += ,@($n,$u) } }; foreach($pair in $apks){ if($pair[0].ToLower().EndsWith('-direct.apk')){ $apkName=$pair[0]; $url=$pair[1]; $tag=$r.tag_name; break } }; if(-not $url){ $multi=($apks | Where-Object { $_[0].ToLower().EndsWith('-direct.apk') -or $_[0].ToLower().EndsWith('-fdroid.apk') }).Count -gt 0; if(-not $multi -and $apks.Count -gt 0){ $apkName=$apks[0][0]; $url=$apks[0][1]; $tag=$r.tag_name } }; if($url){break} } } catch {}; $dlDir=Split-Path $env:DL_APK -Parent; if($apkName){ $cached=Join-Path $dlDir $apkName; if(Test-Path $cached){ try { $z=[IO.Compression.ZipFile]::OpenRead($cached); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Copy-Item $cached $env:DL_APK -Force; exit 0 } } catch {} } }; $urls=@(); if($url -and $url -match '^https://'){$urls+=$url}; $urls+=('https://gitlab.com/'+$repo+'/-/releases/permalink/latest/downloads/CoreDPC-v9.1.0-direct.apk'); foreach($tryUrl in $urls){ if($tryUrl -notmatch '^https://'){continue}; try { $part=$env:DL_APK+'.part'; Invoke-WebRequest -Uri $tryUrl -Headers @{'User-Agent'='CoreDPC-Installer/1.0'} -OutFile $part -UseBasicParsing -TimeoutSec 180; $fi=Get-Item $part; if($fi.Length -ge 500000){ $z=[IO.Compression.ZipFile]::OpenRead($part); $ok=($z.Entries | Where-Object { $_.FullName -eq 'AndroidManifest.xml' }) -ne $null; $z.Dispose(); if($ok){ Move-Item $part $env:DL_APK -Force; if($apkName){ Copy-Item $env:DL_APK (Join-Path $dlDir $apkName) -Force }; break } }; Remove-Item $part -Force -ErrorAction SilentlyContinue } catch { Remove-Item ($env:DL_APK+'.part') -Force -ErrorAction SilentlyContinue } }"
 if exist "%DL_APK%" call :try_candidate "%DL_APK%"
 if not defined APK_PATH if exist "%COREDPC_HOME%\downloads\CoreDPC-release.apk" call :try_candidate "%COREDPC_HOME%\downloads\CoreDPC-release.apk"
 
@@ -326,9 +329,37 @@ if not "%INSTALL_RC%"=="0" (
     goto :done_exit
 )
 
-echo ==^> Setting CoreDPC as Device Owner...
+echo ==^> Checking existing Device Owner status...
 set "DO_OK=0"
 set "PO_OK=0"
+set "LEGACY_DO=0"
+"%ADB_BIN%" shell dumpsys device_policy 2>nul | findstr /C:"ComponentInfo{%PACKAGE_NAME%/" >nul && set "DO_OK=1"
+if "%DO_OK%"=="1" (
+    echo [OK] %PACKAGE_NAME% is already Device Owner on this device.
+    goto :after_do
+)
+"%ADB_BIN%" shell dumpsys device_policy 2>nul | findstr /C:"ComponentInfo{%LEGACY_PACKAGE_NAME%/" >nul && set "LEGACY_DO=1"
+if not "%LEGACY_DO%"=="1" goto :fresh_do_setup
+
+echo.
+echo [INFO] Legacy CoreDPC ^(%LEGACY_PACKAGE_NAME%^) is currently Device Owner.
+if %SDK_NUM% LSS 28 (
+    echo [WARN] Android API %SDK_NUM% does not support OS transferOwnership.
+    echo        Export Backup JSON in legacy CoreDPC, clear Device Owner, then re-run this installer.
+    goto :after_do
+)
+echo [INFO] Granting permissions to %PACKAGE_NAME% and opening 1-Tap Migration Wizard...
+"%ADB_BIN%" shell pm grant %PACKAGE_NAME% android.permission.WRITE_SECURE_SETTINGS >nul 2>nul
+"%ADB_BIN%" shell appops set %PACKAGE_NAME% GET_USAGE_STATS allow >nul 2>nul
+"%ADB_BIN%" shell am start -n %LEGACY_ACTIVITY_COMPONENT% --es coredpc_quick_action open_migration >nul 2>nul
+echo        On your phone, tap 'Migrate Automatically Now' ^(update legacy app if prompted^)
+echo        and confirm 1-tap Transfer Ownership, then return here.
+set /p _="Press [Enter] after Transfer Ownership finishes on the phone..."
+"%ADB_BIN%" shell dumpsys device_policy 2>nul | findstr /C:"ComponentInfo{%PACKAGE_NAME%/" >nul && set "DO_OK=1"
+goto :after_do
+
+:fresh_do_setup
+echo ==^> Setting CoreDPC as Device Owner...
 
 :do_loop
 set "DO_SUCCESS=0"
@@ -387,13 +418,9 @@ if not "%A11Y_CAPTURED%"=="1" (
     echo [WARN] Could not read enabled_accessibility_services; skipping automatic update to avoid overwriting existing services.
     goto :after_a11y
 )
-set "NEW_A11Y=%CUR_A11Y%"
-if "%CUR_A11Y%"=="" (
-    set "NEW_A11Y=%A11Y_SERVICE%"
-) else if "%CUR_A11Y%"=="null" (
-    set "NEW_A11Y=%A11Y_SERVICE%"
-) else (
-    if "%CUR_A11Y%"=="%CUR_A11Y:SelfControlAccessibilityService=%" set "NEW_A11Y=%CUR_A11Y%:%A11Y_SERVICE%"
+set "NEW_A11Y=%A11Y_SERVICE%"
+if not "%CUR_A11Y%"=="" if not "%CUR_A11Y%"=="null" (
+    for /f "delims=" %%S in ('powershell -NoProfile -Command "$parts=($env:CUR_A11Y -split ':') | Where-Object { $_ -and $_ -ne 'null' -and -not $_.StartsWith($env:LEGACY_PACKAGE_NAME + '/') }; if($parts -notcontains $env:A11Y_SERVICE){ $parts += $env:A11Y_SERVICE }; ($parts | Select-Object -Unique) -join ':'"') do set "NEW_A11Y=%%S"
 )
 "%ADB_BIN%" shell settings put secure enabled_accessibility_services "%NEW_A11Y%"
 "%ADB_BIN%" shell settings put secure accessibility_enabled 1
@@ -401,6 +428,12 @@ if "%CUR_A11Y%"=="" (
 :after_a11y
 echo ==^> Launching CoreDPC...
 "%ADB_BIN%" shell am start -n %ACTIVITY_COMPONENT% >nul 2>nul
+
+if "%DO_OK%"=="1" (
+    "%ADB_BIN%" shell pm path %LEGACY_PACKAGE_NAME% >nul 2>nul && (
+        "%ADB_BIN%" uninstall %LEGACY_PACKAGE_NAME% >nul 2>nul && echo [OK] Uninstalled legacy %LEGACY_PACKAGE_NAME%.
+    )
+)
 
 echo.
 echo ====================================================================

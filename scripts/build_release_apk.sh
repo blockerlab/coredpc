@@ -6,6 +6,45 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 cd "$PROJECT_ROOT"
 
+FLAVOR="all"
+SKIP_TESTS=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --flavor)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Error: --flavor requires one of: direct, fdroid, bridge, all" >&2
+        exit 1
+      fi
+      FLAVOR="$2"
+      shift
+      ;;
+    --flavor=*)
+      FLAVOR="${1#--flavor=}"
+      ;;
+    --skip-tests)
+      SKIP_TESTS=1
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--flavor direct|fdroid|bridge|all] [--skip-tests]"
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown argument '$1'" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+case "$FLAVOR" in
+  direct|fdroid|bridge|all) ;;
+  *)
+    echo "Error: Invalid --flavor '$FLAVOR'. Expected: direct, fdroid, bridge, all." >&2
+    exit 1
+    ;;
+esac
+
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-tools/sdk}"
 BUILD_TOOLS_DIR=""
 if [ -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
@@ -26,24 +65,33 @@ for tool in bazel zipalign apksigner; do
   fi
 done
 
-echo "==> Running automated test suite..."
-bazel test //:PendingChangeTest --test_output=errors
+MANIFEST_FILE="$PROJECT_ROOT/src/main/AndroidManifest.xml"
+VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$MANIFEST_FILE" | head -n 1)"
+if [ -z "$VERSION_NAME" ]; then
+  echo "Error: Could not extract android:versionName from $MANIFEST_FILE" >&2
+  exit 1
+fi
 
-echo "==> Building TestDPC APK..."
-bazel build //:testdpc
-
-UNSIGNED_APK="$PROJECT_ROOT/bazel-bin/testdpc_unsigned.apk"
-OUTPUT_APK="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
 SIGNING_ENV="${COREDPC_SIGNING_ENV:-$HOME/.coredpc/signing.env}"
 if [ -f "$SIGNING_ENV" ]; then
+  # Preserve caller-provided env overrides if already exported
+  _CALLER_KEYSTORE="${COREDPC_KEYSTORE:-}"
+  _CALLER_KS_PASS="${COREDPC_KS_PASS:-}"
+  _CALLER_KEY_PASS="${COREDPC_KEY_PASS:-}"
+  _CALLER_ALIAS="${KEYSTORE_ALIAS:-}"
   # shellcheck disable=SC1090
   source "$SIGNING_ENV"
+  [ -n "$_CALLER_KEYSTORE" ] && COREDPC_KEYSTORE="$_CALLER_KEYSTORE"
+  [ -n "$_CALLER_KS_PASS" ] && COREDPC_KS_PASS="$_CALLER_KS_PASS"
+  [ -n "$_CALLER_KEY_PASS" ] && COREDPC_KEY_PASS="$_CALLER_KEY_PASS"
+  [ -n "$_CALLER_ALIAS" ] && KEYSTORE_ALIAS="$_CALLER_ALIAS"
 fi
 
 KEYSTORE="${COREDPC_KEYSTORE:-$PROJECT_ROOT/keystore/release.keystore}"
 if [ ! -f "$KEYSTORE" ] && [ -f "$HOME/.coredpc/release.keystore" ]; then
   KEYSTORE="$HOME/.coredpc/release.keystore"
 fi
+KEYSTORE_ALIAS="${KEYSTORE_ALIAS:-testdpc}"
 
 if [ ! -f "$KEYSTORE" ]; then
   echo "Error: Signing keystore not found at $KEYSTORE"
@@ -53,25 +101,92 @@ if [ ! -f "$KEYSTORE" ]; then
   exit 1
 fi
 
-echo "==> Aligning APK with zipalign..."
-rm -f "$OUTPUT_APK"
-zipalign -p 4 "$UNSIGNED_APK" "$OUTPUT_APK"
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$(dirname "$target")" && sha256sum "$(basename "$target")")
+  else
+    (cd "$(dirname "$target")" && shasum -a 256 "$(basename "$target")")
+  fi
+}
 
-echo "==> Signing APK with release key..."
-SIGN_ARGS=(--ks "$KEYSTORE")
-if [ -n "${COREDPC_KS_PASS:-}" ]; then
-  SIGN_ARGS+=(--ks-pass env:COREDPC_KS_PASS)
+if [ "$SKIP_TESTS" != "1" ]; then
+  echo "==> Running automated test suite..."
+  bazel test //:PendingChangeTest //:BooleanParserTest //:StringParserTest --test_output=errors
 fi
-if [ -n "${COREDPC_KEY_PASS:-}" ]; then
-  SIGN_ARGS+=(--key-pass env:COREDPC_KEY_PASS)
-fi
-apksigner sign "${SIGN_ARGS[@]}" "$OUTPUT_APK"
 
-echo "==> Verifying signature..."
-apksigner verify --verbose "$OUTPUT_APK"
+build_and_sign_flavor() {
+  local bazel_target="$1"
+  local unsigned_rel="$2"
+  local output_apk="$3"
+
+  echo "==> Building $bazel_target ..."
+  bazel build "$bazel_target"
+
+  local unsigned_apk="$PROJECT_ROOT/$unsigned_rel"
+  if [ ! -f "$unsigned_apk" ]; then
+    echo "Error: Built unsigned APK not found at $unsigned_apk" >&2
+    exit 1
+  fi
+
+  echo "==> Aligning $(basename "$output_apk") with zipalign..."
+  rm -f "$output_apk" "${output_apk}.idsig"
+  zipalign -f -p 4 "$unsigned_apk" "$output_apk"
+
+  echo "==> Signing $(basename "$output_apk") with release key (alias=$KEYSTORE_ALIAS)..."
+  local sign_args=(--ks "$KEYSTORE" --ks-key-alias "$KEYSTORE_ALIAS")
+  if [ -n "${COREDPC_KS_PASS:-}" ]; then
+    sign_args+=(--ks-pass env:COREDPC_KS_PASS)
+  fi
+  if [ -n "${COREDPC_KEY_PASS:-}" ]; then
+    sign_args+=(--key-pass env:COREDPC_KEY_PASS)
+  fi
+  apksigner sign "${sign_args[@]}" "$output_apk"
+
+  echo "==> Verifying signature for $(basename "$output_apk")..."
+  apksigner verify --verbose "$output_apk"
+  rm -f "${output_apk}.idsig"
+}
+
+DIRECT_APK="$PROJECT_ROOT/CoreDPC-v${VERSION_NAME}-direct.apk"
+FDROID_APK="$PROJECT_ROOT/CoreDPC-v${VERSION_NAME}-fdroid.apk"
+BRIDGE_APK="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
+BUILT_APKS=()
+
+if [ "$FLAVOR" = "fdroid" ] || [ "$FLAVOR" = "all" ]; then
+  build_and_sign_flavor "//:coredpc_fdroid" "bazel-bin/coredpc_fdroid_unsigned.apk" "$FDROID_APK"
+  BUILT_APKS+=("$FDROID_APK")
+fi
+
+if [ "$FLAVOR" = "direct" ] || [ "$FLAVOR" = "all" ]; then
+  build_and_sign_flavor "//:coredpc_direct" "bazel-bin/coredpc_direct_unsigned.apk" "$DIRECT_APK"
+  BUILT_APKS+=("$DIRECT_APK")
+fi
+
+if [ "$FLAVOR" = "bridge" ] || [ "$FLAVOR" = "all" ]; then
+  build_and_sign_flavor "//:coredpc_legacy_bridge" "bazel-bin/coredpc_legacy_bridge_unsigned.apk" "$BRIDGE_APK"
+  BUILT_APKS+=("$BRIDGE_APK")
+  sha256_file "$BRIDGE_APK" > "${BRIDGE_APK}.sha256"
+  echo "==> Wrote legacy Bridge digest: ${BRIDGE_APK}.sha256"
+fi
+
+SHA256SUMS_FILE="$PROJECT_ROOT/SHA256SUMS.txt"
+: > "$SHA256SUMS_FILE"
+for candidate in "$DIRECT_APK" "$FDROID_APK" "$BRIDGE_APK"; do
+  if [ -f "$candidate" ]; then
+    sha256_file "$candidate" >> "$SHA256SUMS_FILE"
+  fi
+done
+echo "==> Wrote unified checksum manifest: $SHA256SUMS_FILE"
 
 echo ""
 echo "=========================================================="
-echo "SUCCESS! Production-signed release APK created at:"
-echo "$OUTPUT_APK"
+echo "SUCCESS! Production-signed release artifact(s) ready:"
+for apk in "${BUILT_APKS[@]}"; do
+  echo "  - $apk"
+done
+echo "  - $SHA256SUMS_FILE"
+if [ -f "${BRIDGE_APK}.sha256" ]; then
+  echo "  - ${BRIDGE_APK}.sha256"
+fi
 echo "=========================================================="
