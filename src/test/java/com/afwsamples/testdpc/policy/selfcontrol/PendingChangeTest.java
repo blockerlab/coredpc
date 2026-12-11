@@ -3890,6 +3890,53 @@ public class PendingChangeTest {
             CoreDpcBuildConfig.FLAVOR_DIRECT,
             false);
     assertThat(singleLegacy.apkFileName).isEqualTo("TestDPC-Policy-Release.apk");
+
+    // 6. Cleaned 2-APK GitLab Release JSON (no -fdroid.apk; direct under Packages, bridge under Other last)
+    String cleanedTwoApkV910Json =
+        "[{"
+            + "\"tag_name\":\"v9.1.0\","
+            + "\"name\":\"CoreDPC v9.1.0\","
+            + "\"assets\":{\"links\":["
+            + "{\"name\":\"SHA256SUMS.txt\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/SHA256SUMS.txt\"},"
+            + "{\"name\":\"CoreDPC-v9.1.0-direct.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/CoreDPC-v9.1.0-direct.apk\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk.sha256\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk.sha256\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk\"}"
+            + "]}}]";
+    GitHubUpdateManager.SelectedAssets legacyPickedClean =
+        GitHubUpdateManager.simulateLegacyV9020AssetSelection(
+            cleanedTwoApkV910Json, "https://gitlab.com/blockerlab/coredpc");
+    assertThat(legacyPickedClean.apkName).isEqualTo("TestDPC-Policy-Release.apk");
+    assertThat(legacyPickedClean.perFileSha256Url).endsWith("/TestDPC-Policy-Release.apk.sha256");
+    GitHubUpdateManager.ReleaseInfo directPickedClean =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            cleanedTwoApkV910Json,
+            "https://gitlab.com/blockerlab/coredpc",
+            "9.0.20",
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(directPickedClean.apkFileName).isEqualTo("CoreDPC-v9.1.0-direct.apk");
+    assertThat(directPickedClean.sha256SumsUrl).endsWith("/SHA256SUMS.txt");
+
+    // 7. Forward compatibility: plain CoreDPC-v9.1.1.apk paired with TestDPC-Policy-Release.apk skips Bridge
+    String plainCoreDpcPlusBridgeJson =
+        "[{"
+            + "\"tag_name\":\"v9.1.1\","
+            + "\"name\":\"CoreDPC v9.1.1\","
+            + "\"assets\":{\"links\":["
+            + "{\"name\":\"SHA256SUMS.txt\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/SHA256SUMS.txt\"},"
+            + "{\"name\":\"CoreDPC-v9.1.1.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/CoreDPC-v9.1.1.apk\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk.sha256\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/TestDPC-Policy-Release.apk.sha256\"},"
+            + "{\"name\":\"TestDPC-Policy-Release.apk\",\"direct_asset_url\":\"https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/TestDPC-Policy-Release.apk\"}"
+            + "]}}]";
+    GitHubUpdateManager.ReleaseInfo plainPicked =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            plainCoreDpcPlusBridgeJson,
+            "https://gitlab.com/blockerlab/coredpc",
+            "9.1.0",
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(plainPicked.apkFileName).isEqualTo("CoreDPC-v9.1.1.apk");
+    assertThat(plainPicked.downloadUrl).endsWith("/CoreDPC-v9.1.1.apk");
   }
 
   @Test

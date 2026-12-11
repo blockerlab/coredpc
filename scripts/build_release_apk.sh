@@ -6,14 +6,14 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 cd "$PROJECT_ROOT"
 
-FLAVOR="all"
+FLAVOR="release"
 SKIP_TESTS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --flavor)
       if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
-        echo "Error: --flavor requires one of: direct, fdroid, bridge, all" >&2
+        echo "Error: --flavor requires one of: release, direct, fdroid, bridge, all" >&2
         exit 1
       fi
       FLAVOR="$2"
@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
       SKIP_TESTS=1
       ;;
     -h|--help)
-      echo "Usage: $0 [--flavor direct|fdroid|bridge|all] [--skip-tests]"
+      echo "Usage: $0 [--flavor release|direct|fdroid|bridge|all] [--skip-tests]"
       exit 0
       ;;
     *)
@@ -38,9 +38,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$FLAVOR" in
-  direct|fdroid|bridge|all) ;;
+  release|direct|fdroid|bridge|all) ;;
   *)
-    echo "Error: Invalid --flavor '$FLAVOR'. Expected: direct, fdroid, bridge, all." >&2
+    echo "Error: Invalid --flavor '$FLAVOR'. Expected: release, direct, fdroid, bridge, all." >&2
     exit 1
     ;;
 esac
@@ -158,12 +158,12 @@ if [ "$FLAVOR" = "fdroid" ] || [ "$FLAVOR" = "all" ]; then
   BUILT_APKS+=("$FDROID_APK")
 fi
 
-if [ "$FLAVOR" = "direct" ] || [ "$FLAVOR" = "all" ]; then
+if [ "$FLAVOR" = "direct" ] || [ "$FLAVOR" = "release" ] || [ "$FLAVOR" = "all" ]; then
   build_and_sign_flavor "//:coredpc_direct" "bazel-bin/coredpc_direct_unsigned.apk" "$DIRECT_APK"
   BUILT_APKS+=("$DIRECT_APK")
 fi
 
-if [ "$FLAVOR" = "bridge" ] || [ "$FLAVOR" = "all" ]; then
+if [ "$FLAVOR" = "bridge" ] || [ "$FLAVOR" = "release" ] || [ "$FLAVOR" = "all" ]; then
   build_and_sign_flavor "//:coredpc_legacy_bridge" "bazel-bin/coredpc_legacy_bridge_unsigned.apk" "$BRIDGE_APK"
   BUILT_APKS+=("$BRIDGE_APK")
   sha256_file "$BRIDGE_APK" > "${BRIDGE_APK}.sha256"
@@ -172,10 +172,8 @@ fi
 
 SHA256SUMS_FILE="$PROJECT_ROOT/SHA256SUMS.txt"
 : > "$SHA256SUMS_FILE"
-for candidate in "$DIRECT_APK" "$FDROID_APK" "$BRIDGE_APK"; do
-  if [ -f "$candidate" ]; then
-    sha256_file "$candidate" >> "$SHA256SUMS_FILE"
-  fi
+for candidate in "${BUILT_APKS[@]}"; do
+  sha256_file "$candidate" >> "$SHA256SUMS_FILE"
 done
 echo "==> Wrote unified checksum manifest: $SHA256SUMS_FILE"
 

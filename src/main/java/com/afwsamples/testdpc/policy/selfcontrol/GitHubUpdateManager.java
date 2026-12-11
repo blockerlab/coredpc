@@ -747,10 +747,10 @@ public class GitHubUpdateManager {
         }
       }
     } else {
-      // FLAVOR_DIRECT (default): strictly prefer CoreDPC-*-direct.apk when multi-flavor assets are
-      // present; skip *-fdroid.apk and TestDPC-Policy-Release.apk on multi-flavor releases, while
-      // preserving compatibility with single-APK generic/custom test repos (e.g. TestDPC.apk or
-      // legacy TestDPC-Policy-Release.apk-only releases).
+      // FLAVOR_DIRECT (default): strictly prefer CoreDPC-*-direct.apk, or plain CoreDPC-*.apk when
+      // paired with legacy TestDPC-Policy-Release.apk; skip *-fdroid.apk and skip
+      // TestDPC-Policy-Release.apk whenever any CoreDPC APK exists, while preserving compatibility
+      // with single-APK generic/custom test repos (e.g. TestDPC.apk or TestDPC-Policy-Release.apk).
       for (ReleaseAsset a : apkAssets) {
         if (a.name.toLowerCase(Locale.ROOT).contains("-direct.apk")) {
           chosenApk = a;
@@ -758,11 +758,13 @@ public class GitHubUpdateManager {
         }
       }
       if (chosenApk == null) {
-        boolean isMultiFlavorRelease = false;
+        boolean hasCoreDpcOrMultiFlavorApk = false;
         for (ReleaseAsset a : apkAssets) {
           String low = a.name.toLowerCase(Locale.ROOT);
-          if (low.contains("-fdroid.apk") || low.contains("-direct.apk")) {
-            isMultiFlavorRelease = true;
+          if (low.contains("-fdroid.apk")
+              || low.contains("-direct.apk")
+              || (low.startsWith("coredpc") && low.endsWith(".apk"))) {
+            hasCoreDpcOrMultiFlavorApk = true;
             break;
           }
         }
@@ -771,7 +773,7 @@ public class GitHubUpdateManager {
           if (low.contains("-fdroid.apk")) {
             continue;
           }
-          if (isMultiFlavorRelease && "testdpc-policy-release.apk".equals(low)) {
+          if (hasCoreDpcOrMultiFlavorApk && "testdpc-policy-release.apk".equals(low)) {
             continue;
           }
           if (chosenApk == null

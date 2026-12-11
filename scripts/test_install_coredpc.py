@@ -132,6 +132,64 @@ Current Device Policy Manager state:
         self.assertEqual(sums["coredpc-v9.1.0-direct.apk"], "a" * 64)
         self.assertEqual(sums["coredpc-v9.1.0-fdroid.apk"], "b" * 64)
 
+        # Cleaned 2-APK GitLab release (no -fdroid.apk; bridge under other last)
+        cleaned_releases = [
+            {
+                "tag_name": "v9.1.0",
+                "upcoming_release": False,
+                "assets": {
+                    "links": [
+                        {
+                            "name": "SHA256SUMS.txt",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/SHA256SUMS.txt",
+                        },
+                        {
+                            "name": "CoreDPC-v9.1.0-direct.apk",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/CoreDPC-v9.1.0-direct.apk",
+                        },
+                        {
+                            "name": "TestDPC-Policy-Release.apk.sha256",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk.sha256",
+                        },
+                        {
+                            "name": "TestDPC-Policy-Release.apk",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.0/downloads/TestDPC-Policy-Release.apk",
+                        },
+                    ]
+                },
+            }
+        ]
+        cleaned_direct = ic.select_release_apk_and_sha256(cleaned_releases, flavor="direct")
+        self.assertEqual(cleaned_direct[1], "CoreDPC-v9.1.0-direct.apk")
+        cleaned_bridge = ic.select_release_apk_and_sha256(cleaned_releases, flavor="legacy_bridge")
+        self.assertEqual(cleaned_bridge[1], "TestDPC-Policy-Release.apk")
+
+        # Forward compatibility: plain CoreDPC-v9.1.1.apk alongside bridge picks CoreDPC-v9.1.1.apk
+        plain_releases = [
+            {
+                "tag_name": "v9.1.1",
+                "upcoming_release": False,
+                "assets": {
+                    "links": [
+                        {
+                            "name": "SHA256SUMS.txt",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/SHA256SUMS.txt",
+                        },
+                        {
+                            "name": "CoreDPC-v9.1.1.apk",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/CoreDPC-v9.1.1.apk",
+                        },
+                        {
+                            "name": "TestDPC-Policy-Release.apk",
+                            "direct_asset_url": "https://gitlab.com/blockerlab/coredpc/-/releases/v9.1.1/downloads/TestDPC-Policy-Release.apk",
+                        },
+                    ]
+                },
+            }
+        ]
+        plain_direct = ic.select_release_apk_and_sha256(plain_releases, flavor="direct")
+        self.assertEqual(plain_direct[1], "CoreDPC-v9.1.1.apk")
+
 
 if __name__ == "__main__":
     unittest.main()

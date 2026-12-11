@@ -61,19 +61,17 @@ fi
 
 echo "==> 1. Building signed production release APKs..."
 if [ "$INCLUDE_BRIDGE" = "1" ]; then
-  "$SCRIPT_DIR/build_release_apk.sh" --flavor all
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor release
 else
-  "$SCRIPT_DIR/build_release_apk.sh" --flavor direct --skip-tests
-  "$SCRIPT_DIR/build_release_apk.sh" --flavor fdroid --skip-tests
+  "$SCRIPT_DIR/build_release_apk.sh" --flavor direct
 fi
 
 DIRECT_APK="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-direct.apk"
-FDROID_APK="$PROJECT_ROOT/CoreDPC-v${MANIFEST_VERSION}-fdroid.apk"
 BRIDGE_APK="$PROJECT_ROOT/TestDPC-Policy-Release.apk"
 BRIDGE_SHA256="${BRIDGE_APK}.sha256"
 SHA256SUMS_FILE="$PROJECT_ROOT/SHA256SUMS.txt"
 
-for req in "$DIRECT_APK" "$FDROID_APK" "$SHA256SUMS_FILE"; do
+for req in "$DIRECT_APK" "$SHA256SUMS_FILE"; do
   if [ ! -f "$req" ]; then
     echo "Error: Required release artifact not found at $req" >&2
     exit 1
@@ -88,12 +86,12 @@ fi
 # GitLab returns release assets.links[] in id DESC order (FIRST attached = LAST in JSON).
 # Legacy v9.0.17-v9.0.20 clients pick the LAST .apk link and FIRST .sha256 link.
 # Therefore, TestDPC-Policy-Release.apk MUST be attached FIRST, TestDPC-Policy-Release.apk.sha256
-# MUST be the ONLY .sha256 link, and CoreDPC-v*-direct.apk / -fdroid.apk / SHA256SUMS.txt follow.
+# MUST be the ONLY .sha256 link, and CoreDPC-v*-direct.apk / SHA256SUMS.txt follow.
 ORDERED_ASSETS=()
 if [ "$INCLUDE_BRIDGE" = "1" ]; then
   ORDERED_ASSETS+=("$BRIDGE_APK" "$BRIDGE_SHA256")
 fi
-ORDERED_ASSETS+=("$DIRECT_APK" "$FDROID_APK" "$SHA256SUMS_FILE")
+ORDERED_ASSETS+=("$DIRECT_APK" "$SHA256SUMS_FILE")
 
 echo "==> 2. Creating git tag: $TAG"
 if git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -124,13 +122,14 @@ expected_ver = sys.argv[2]
 data = json.load(sys.stdin)
 links = (data.get("assets") or {}).get("links") or []
 names = [(l.get("name") or l.get("url") or "").split("/")[-1].split("?")[0] for l in links]
+pkgs = [(l.get("name") or "").split("/")[-1] for l in links if l.get("link_type") == "package"]
 apks = [n for n in names if n.lower().endswith(".apk")]
 sha_links = [n for n in names if n.lower().endswith(".sha256")]
 print("Published asset links (API order):", names)
-if f"CoreDPC-v{expected_ver}-direct.apk" not in apks:
-    raise SystemExit("ERROR: missing CoreDPC direct APK in release links!")
-if f"CoreDPC-v{expected_ver}-fdroid.apk" not in apks:
-    raise SystemExit("ERROR: missing CoreDPC fdroid APK in release links!")
+if pkgs != [f"CoreDPC-v{expected_ver}-direct.apk"]:
+    raise SystemExit(f"ERROR: Expected only CoreDPC-v{expected_ver}-direct.apk under Packages, got {pkgs}")
+if any("-fdroid.apk" in n.lower() for n in names):
+    raise SystemExit(f"ERROR: Unexpected -fdroid.apk in release links: {names}")
 if "SHA256SUMS.txt" not in names:
     raise SystemExit("ERROR: missing SHA256SUMS.txt in release links!")
 if include_bridge:
@@ -138,7 +137,7 @@ if include_bridge:
         raise SystemExit(f"ERROR: Last .apk MUST be TestDPC-Policy-Release.apk for v9.0.17-v9.0.20 clients, got {apks}")
     if sha_links != ["TestDPC-Policy-Release.apk.sha256"]:
         raise SystemExit(f"ERROR: Expected ONLY TestDPC-Policy-Release.apk.sha256 among .sha256 links, got {sha_links}")
-print("VERIFIED: GitLab assets.links[] order matches zero-wait Bridge requirements.")
+print("VERIFIED: GitLab assets.links[] order matches clean 1-APK + zero-wait Bridge requirements.")
 ' "$INCLUDE_BRIDGE" "$MANIFEST_VERSION"
 }
 
@@ -231,7 +230,7 @@ link_specs = []
 for fpath in ordered_files:
     fname = os.path.basename(fpath)
     pkg_url = upload_generic_package(project_id, fpath)
-    ltype = "package" if fname.lower().endswith(".apk") else "other"
+    ltype = "package" if fname.startswith("CoreDPC-") and fname.lower().endswith(".apk") else "other"
     link_specs.append({"name": fname, "url": pkg_url, "filepath": f"/{fname}", "link_type": ltype})
 
 for script_name in ("install_coredpc.bat", "install_coredpc.sh", "install_coredpc.py"):

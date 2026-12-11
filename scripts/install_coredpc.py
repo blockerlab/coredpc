@@ -715,12 +715,20 @@ def select_release_apk_and_sha256(releases, flavor="direct"):
                 if n.lower().endswith(target_suffix):
                     chosen = (n, u)
                     break
+            if not chosen and flavor == "direct":
+                for n, u in apks:
+                    low = n.lower()
+                    if low.startswith("coredpc") and not low.endswith("-fdroid.apk") and low.endswith(".apk"):
+                        chosen = (n, u)
+                        break
             if not chosen:
-                is_multi_flavor = any(
-                    n.lower().endswith("-direct.apk") or n.lower().endswith("-fdroid.apk")
+                has_coredpc_or_multi = any(
+                    n.lower().endswith("-direct.apk")
+                    or n.lower().endswith("-fdroid.apk")
+                    or (n.lower().startswith("coredpc") and n.lower().endswith(".apk"))
                     for n, _ in apks
                 )
-                if not is_multi_flavor:
+                if not has_coredpc_or_multi:
                     for n, u in apks:
                         if n.lower().endswith(".apk"):
                             chosen = (n, u)

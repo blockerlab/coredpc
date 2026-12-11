@@ -80,8 +80,8 @@ test_and_build:
       )
       echo "==> Running Bazel unit tests..."
       bazel "${BAZEL_STARTUP[@]}" test "${BAZEL_COMMON[@]}" //:PendingChangeTest //:BooleanParserTest //:StringParserTest --test_output=errors
-      echo "==> Building all 3 APK flavors..."
-      bazel "${BAZEL_STARTUP[@]}" build "${BAZEL_COMMON[@]}" //:coredpc_fdroid //:coredpc_direct //:coredpc_legacy_bridge
+      echo "==> Building release APK flavors (direct + legacy bridge)..."
+      bazel "${BAZEL_STARTUP[@]}" build "${BAZEL_COMMON[@]}" //:coredpc_direct //:coredpc_legacy_bridge
 
     # 5. Zipalign unsigned APKs into dist/ and verify manifests & SHA-256 digests
     - |
@@ -90,21 +90,18 @@ test_and_build:
         echo "ERROR: Could not extract android:versionName from src/main/AndroidManifest.xml" >&2
         exit 1
       fi
-      FDROID_UNSIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk"
       DIRECT_UNSIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct-unsigned.apk"
       BRIDGE_UNSIGNED="$CI_PROJECT_DIR/dist/TestDPC-Policy-Release-unsigned.apk"
 
-      zipalign -f -p 4 bazel-bin/coredpc_fdroid_unsigned.apk "$FDROID_UNSIGNED"
       zipalign -f -p 4 bazel-bin/coredpc_direct_unsigned.apk "$DIRECT_UNSIGNED"
       zipalign -f -p 4 bazel-bin/coredpc_legacy_bridge_unsigned.apk "$BRIDGE_UNSIGNED"
 
-      python3 - "$FDROID_UNSIGNED" "$DIRECT_UNSIGNED" "$BRIDGE_UNSIGNED" <<'PYEOF'
+      python3 - "$DIRECT_UNSIGNED" "$BRIDGE_UNSIGNED" <<'PYEOF'
       import re, subprocess, sys
 
       checks = [
-          (sys.argv[1], "com.blockerlab.coredpc", "fdroid", "false", "false"),
-          (sys.argv[2], "com.blockerlab.coredpc", "direct", "true", "false"),
-          (sys.argv[3], "com.afwsamples.testdpc", "legacy_bridge", "true", "true"),
+          (sys.argv[1], "com.blockerlab.coredpc", "direct", "true", "false"),
+          (sys.argv[2], "com.afwsamples.testdpc", "legacy_bridge", "true", "true"),
       ]
       for apk, exp_pkg, exp_flavor, exp_upd, exp_bridge in checks:
           badging = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
@@ -120,7 +117,7 @@ test_and_build:
           print(f"VERIFIED aapt2 manifest: {apk} -> pkg={exp_pkg}, flavor={exp_flavor}, self_updater={exp_upd}, bridge={exp_bridge}")
       PYEOF
 
-      (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk" "CoreDPC-v${VERSION_NAME}-direct-unsigned.apk" "TestDPC-Policy-Release-unsigned.apk" > SHA256SUMS-unsigned.txt)
+      (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-direct-unsigned.apk" "TestDPC-Policy-Release-unsigned.apk" > SHA256SUMS-unsigned.txt)
       echo "=== Public CI Build Verification ==="
       echo "Commit:   ${CI_COMMIT_SHA}"
       echo "Pipeline: ${CI_PIPELINE_URL}"
@@ -138,22 +135,20 @@ test_and_build:
         KS_ALIAS="${KEYSTORE_ALIAS:-testdpc}"
 
         VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' src/main/AndroidManifest.xml | head -n 1)"
-        FDROID_SIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid.apk"
         DIRECT_SIGNED="$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct.apk"
         BRIDGE_SIGNED="$CI_PROJECT_DIR/dist/TestDPC-Policy-Release.apk"
 
-        cp "$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-fdroid-unsigned.apk" "$FDROID_SIGNED"
         cp "$CI_PROJECT_DIR/dist/CoreDPC-v${VERSION_NAME}-direct-unsigned.apk" "$DIRECT_SIGNED"
         cp "$CI_PROJECT_DIR/dist/TestDPC-Policy-Release-unsigned.apk" "$BRIDGE_SIGNED"
 
-        for apk in "$FDROID_SIGNED" "$DIRECT_SIGNED" "$BRIDGE_SIGNED"; do
+        for apk in "$DIRECT_SIGNED" "$BRIDGE_SIGNED"; do
           apksigner sign --ks "$KS_TMP" --ks-key-alias "$KS_ALIAS" --ks-pass env:COREDPC_KS_PASS --key-pass env:COREDPC_KEY_PASS "$apk"
           apksigner verify --verbose --print-certs "$apk"
           rm -f "${apk}.idsig"
         done
 
         (cd "$CI_PROJECT_DIR/dist" && sha256sum "TestDPC-Policy-Release.apk" > "TestDPC-Policy-Release.apk.sha256")
-        (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk" "CoreDPC-v${VERSION_NAME}-fdroid.apk" "TestDPC-Policy-Release.apk" > "SHA256SUMS.txt")
+        (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk" "TestDPC-Policy-Release.apk" > "SHA256SUMS.txt")
         cat "$CI_PROJECT_DIR/dist/SHA256SUMS.txt"
       else
         echo "Note: COREDPC_KEYSTORE_B64 / passes not set on this runner; skipping release signing (unsigned verified APKs published in dist/)."
@@ -183,7 +178,6 @@ publish_release:
       fi
       for req in \
         "dist/CoreDPC-v${VERSION_NAME}-direct.apk" \
-        "dist/CoreDPC-v${VERSION_NAME}-fdroid.apk" \
         "dist/TestDPC-Policy-Release.apk" \
         "dist/TestDPC-Policy-Release.apk.sha256" \
         "dist/SHA256SUMS.txt"; do
@@ -198,7 +192,6 @@ publish_release:
         "TestDPC-Policy-Release.apk" \
         "TestDPC-Policy-Release.apk.sha256" \
         "CoreDPC-v${VERSION_NAME}-direct.apk" \
-        "CoreDPC-v${VERSION_NAME}-fdroid.apk" \
         "SHA256SUMS.txt"; do
         echo "Uploading ${f}..."
         curl --fail-with-body -sS --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "dist/${f}" "${PKG_BASE}/${f}"
@@ -215,10 +208,11 @@ publish_release:
       with open("dist/SHA256SUMS.txt", "r", encoding="utf-8") as fh:
           sums = fh.read().strip()
       desc = (
-          f"CoreDPC {tag}\n\n"
-          f"- **`CoreDPC-v{ver}-fdroid.apk`**: `com.blockerlab.coredpc` (Obtainium / F-Droid flavor, self-updater disabled)\n"
-          f"- **`CoreDPC-v{ver}-direct.apk`**: `com.blockerlab.coredpc` (direct GitLab self-updater enabled)\n"
-          "- **`TestDPC-Policy-Release.apk`**: Legacy `com.afwsamples.testdpc` Migration Bridge for seamless `transferOwnership`\n\n"
+          f"**Download \`CoreDPC-v{ver}-direct.apk\`** under **Packages** below "
+          "(or use the automated setup scripts / Obtainium).\n\n"
+          f"### CoreDPC {tag}\n"
+          "- **Main APK (`com.blockerlab.coredpc`):** `CoreDPC-v" + ver + "-direct.apk`\n"
+          "- **Legacy Auto-Migration Bridge (`TestDPC-Policy-Release.apk` under *Other*):** Only for existing `v9.0.17–v9.0.20` (`com.afwsamples.testdpc`) installs migrating seamlessly in 1 tap without resetting the device.\n\n"
           f"### SHA-256 Checksums\n```text\n{sums}\n```"
       )
 
@@ -235,12 +229,12 @@ publish_release:
           except urllib.error.HTTPError as e:
               return e.code, e.read().decode("utf-8", errors="replace")
 
-      # Exact link order so GitLab id DESC places TestDPC-Policy-Release.apk LAST among .apk links
+      # Exact link order so GitLab id DESC places TestDPC-Policy-Release.apk LAST among .apk links,
+      # while keeping ONLY CoreDPC-v<ver>-direct.apk under Packages (link_type='package').
       links = [
-          {"name": "TestDPC-Policy-Release.apk", "url": f"{pkg_base}/TestDPC-Policy-Release.apk", "filepath": "/TestDPC-Policy-Release.apk", "link_type": "package"},
+          {"name": "TestDPC-Policy-Release.apk", "url": f"{pkg_base}/TestDPC-Policy-Release.apk", "filepath": "/TestDPC-Policy-Release.apk", "link_type": "other"},
           {"name": "TestDPC-Policy-Release.apk.sha256", "url": f"{pkg_base}/TestDPC-Policy-Release.apk.sha256", "filepath": "/TestDPC-Policy-Release.apk.sha256", "link_type": "other"},
           {"name": f"CoreDPC-v{ver}-direct.apk", "url": f"{pkg_base}/CoreDPC-v{ver}-direct.apk", "filepath": f"/CoreDPC-v{ver}-direct.apk", "link_type": "package"},
-          {"name": f"CoreDPC-v{ver}-fdroid.apk", "url": f"{pkg_base}/CoreDPC-v{ver}-fdroid.apk", "filepath": f"/CoreDPC-v{ver}-fdroid.apk", "link_type": "package"},
           {"name": "SHA256SUMS.txt", "url": f"{pkg_base}/SHA256SUMS.txt", "filepath": "/SHA256SUMS.txt", "link_type": "other"},
           {"name": "install_coredpc.bat", "url": f"https://gitlab.com/blockerlab/coredpc/-/raw/{tag}/scripts/install_coredpc.bat", "filepath": "/install_coredpc.bat", "link_type": "other"},
           {"name": "install_coredpc.sh", "url": f"https://gitlab.com/blockerlab/coredpc/-/raw/{tag}/scripts/install_coredpc.sh", "filepath": "/install_coredpc.sh", "link_type": "other"},
@@ -266,9 +260,13 @@ publish_release:
       vst, vdata = api_req("GET", f"{rel_url}/{enc_tag}")
       if vst != 200:
           raise SystemExit(f"Failed verifying release: HTTP {vst}")
-      names = [l.get("name", "") for l in (vdata.get("assets") or {}).get("links") or []]
+      raw_links = (vdata.get("assets") or {}).get("links") or []
+      names = [l.get("name", "") for l in raw_links]
+      pkgs = [l.get("name", "") for l in raw_links if l.get("link_type") == "package"]
       apks = [n for n in names if n.lower().endswith(".apk")]
       shas = [n for n in names if n.lower().endswith(".sha256")]
+      assert pkgs == [f"CoreDPC-v{ver}-direct.apk"], f"Expected only direct APK under Packages, got {pkgs}"
+      assert not any("-fdroid.apk" in n.lower() for n in names), f"Unexpected -fdroid.apk in release links: {names}"
       assert apks[-1] == "TestDPC-Policy-Release.apk", f"Unexpected APK order: {apks}"
       assert shas == ["TestDPC-Policy-Release.apk.sha256"], f"Unexpected .sha256 links: {shas}"
       print("VERIFIED live GitLab release link order:", names)

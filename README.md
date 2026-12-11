@@ -51,11 +51,9 @@ Part of the open-source **CoreDPC / CoreGuard** ecosystem alongside [CoreGuard f
 - **Timed App Blocklist & Strict Kiosk Pinning:** Suspend selected distraction apps or pin the device strictly to essential productivity apps for timed commitment blocks.
 - **Named Recurring Schedules & Daily Usage Quotas:** Configure day-of-week routines (Bedtime, Work, Study) and per-app daily screen-time budgets (minutes per day).
 
-### 8. Backups, Release Channels & IzzyOnDroid / F-Droid Support
+### 8. Backups, In-App Self-Updates & Open-Source Builds
 - **Google Drive & Local JSON Backups:** Export/restore full policies cleanly across devices.
-- **Two Release Flavors (`com.blockerlab.coredpc`):**
-  - **Direct (`CoreDPC-v*-direct.apk`):** Includes verified SHA-256 in-app GitLab Releases updates and full support via Obtainium / `install_coredpc.py` / `.bat` / `.sh`.
-  - **IzzyOnDroid / F-Droid (`CoreDPC-v*-fdroid.apk`):** Identical self-control features under Apache 2.0 FOSS, with the in-app self-updater completely disabled/hidden so updates are managed strictly by your F-Droid client (IzzyOnDroid repo, Fastlane metadata under [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/)).
+- **Built-In GitLab Release Updater & Obtainium (`com.blockerlab.coredpc`):** Checks GitLab Releases directly, verifies SHA-256 digests (`SHA256SUMS.txt`), and silently installs updates via Device Owner `PackageInstaller`—or track updates externally via [Obtainium](https://obtainium.imranr.dev/). *(A dedicated `//:coredpc_fdroid` Bazel target with the self-updater disabled is also kept in-tree for potential future source-built F-Droid distributions.)*
 
 ---
 
@@ -133,14 +131,14 @@ The automated installer scripts in [`scripts/`](scripts/) (also attached to each
 
 Once CoreDPC is provisioned as Device Owner (using Method 1, 2, or 3 below/above), power users can track and install signed updates directly from GitLab Releases with **[Obtainium](https://obtainium.imranr.dev/)**:
 
-- **[➕ Add CoreDPC to Obtainium (1-Click Redirect)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522com.blockerlab.coredpc%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgitlab.com%252Fblockerlab%252Fcoredpc%2522%252C%2522author%2522%253A%2522blockerlab%2522%252C%2522name%2522%253A%2522CoreDPC%2522%252C%2522preferredApkIndex%2522%253A0%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522CoreDPC-.%252A-fdroid%255C%255C%255C%255C.apk%255C%2522%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522autoApkFilterByArch%255C%2522%253Afalse%257D%2522%257D)**
-- Or import [`obtainium.json`](obtainium.json) manually into Obtainium. It automatically filters releases to `CoreDPC-.*-fdroid\.apk` (`com.blockerlab.coredpc`) so Obtainium manages updates cleanly without duplicating the in-app updater. *(Note: Initial Device Owner activation still requires running one of the setup methods once; Obtainium handles ongoing APK updates afterwards.)*
+- **[➕ Add CoreDPC to Obtainium (1-Click Redirect)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522com.blockerlab.coredpc%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgitlab.com%252Fblockerlab%252Fcoredpc%2522%252C%2522author%2522%253A%2522blockerlab%2522%252C%2522name%2522%253A%2522CoreDPC%2522%252C%2522preferredApkIndex%2522%253A0%252C%2522additionalSettings%2522%253A%2522%257B%255C%2522apkFilterRegEx%255C%2522%253A%255C%2522CoreDPC-v.%252A%255C%255C%255C%255C.apk%255C%2522%252C%255C%2522fallbackToOlderReleases%255C%2522%253Atrue%252C%255C%2522autoApkFilterByArch%255C%2522%253Afalse%257D%2522%257D)**
+- Or import [`obtainium.json`](obtainium.json) manually into Obtainium. It automatically tracks the main `CoreDPC-v*.apk` package on GitLab Releases (`com.blockerlab.coredpc`) while ignoring legacy migration files. *(Note: Initial Device Owner activation still requires running one of the setup methods once; Obtainium handles ongoing APK updates afterwards.)*
 
 ---
 
 ## Migrating from Legacy CoreDPC (`com.afwsamples.testdpc`)
 
-Starting with **`v9.1.0`**, CoreDPC's permanent Android package ID is **`com.blockerlab.coredpc`** so it can coexist cleanly with upstream Google TestDPC on **IzzyOnDroid / F-Droid**.
+Starting with **`v9.1.0`**, CoreDPC's permanent Android package ID is **`com.blockerlab.coredpc`** to separate cleanly from upstream Google TestDPC.
 
 - **Automatic Zero-Wipe In-App Migration (Android 9+):** Legacy `v9.0.17–v9.0.20` (`com.afwsamples.testdpc`) installations automatically receive the signed **`TestDPC-Policy-Release.apk` v9.1.0 Migration Bridge** first. Open CoreDPC, tap **Migrate Automatically Now**, and confirm **1-Tap Transfer Ownership** — **no factory reset required** and all policies, blocklists, schedules, cooldowns, Panic Lock, Baseline Vault, and Accessibility guards transfer cleanly to `com.blockerlab.coredpc`.
 - **Using the Setup Scripts (`install_coredpc.bat` / `.sh` / `.py`):** Running the updated installer against an existing legacy Device Owner device automatically detects `com.afwsamples.testdpc`, installs `com.blockerlab.coredpc`, grants `WRITE_SECURE_SETTINGS` + Usage Access to the new package, launches the 1-Tap Migration Wizard, swaps Accessibility Services atomically, and offers to uninstall the old app cleanly.
@@ -176,7 +174,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 
 If you already have `adb` installed and prefer running the commands manually:
 
-1. Download `CoreDPC-v<version>-direct.apk` (or `-fdroid.apk` / install from IzzyOnDroid) from [Releases](https://gitlab.com/blockerlab/coredpc/-/releases).
+1. Download `CoreDPC-v<version>-direct.apk` from [Releases](https://gitlab.com/blockerlab/coredpc/-/releases).
 2. Connect via USB cable, or pair via Wireless Debugging:
    ```console
    # Optional: For Wireless Debugging (Android 11+)
@@ -211,8 +209,8 @@ CoreDPC is built using [Bazel](https://bazel.build/):
 ```console
 export ANDROID_HOME=/path/to/android-sdk
 
-# Build all 3 signed release APKs (direct, fdroid, and legacy bridge) + SHA256SUMS.txt
-./scripts/build_release_apk.sh --flavor all
+# Build signed release APKs (direct + legacy bridge) + SHA256SUMS.txt
+./scripts/build_release_apk.sh
 
 # Run automated test suite
 bazel test //:PendingChangeTest //:BooleanParserTest //:StringParserTest
@@ -230,7 +228,7 @@ sha256sum -c SHA256SUMS.txt
 
 # 2. Verify APK signing certificate SHA-256 equals official CoreDPC release key:
 #    d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5
-apksigner verify --verbose --print-certs CoreDPC-v9.1.0-fdroid.apk
+apksigner verify --verbose --print-certs CoreDPC-v9.1.0-direct.apk
 ```
 
 ---

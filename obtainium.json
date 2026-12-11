@@ -4,5 +4,5 @@
   "author": "blockerlab",
   "name": "CoreDPC",
   "preferredApkIndex": 0,
-  "additionalSettings": "{\"apkFilterRegEx\":\"CoreDPC-.*-fdroid\\\\.apk\",\"fallbackToOlderReleases\":true,\"autoApkFilterByArch\":false}"
+  "additionalSettings": "{\"apkFilterRegEx\":\"CoreDPC-v.*\\\\.apk\",\"fallbackToOlderReleases\":true,\"autoApkFilterByArch\":false}"
 }
