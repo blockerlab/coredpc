@@ -2713,6 +2713,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
+  private static final String EXT_ID_COREVETO = SelfControlManager.COREVETO_EDGE_EXTENSION_ID;
   private static final String EXT_ID_UBLOCK = "odfafepnkmbhccpbejgmiehpchacaeak";
   private static final String EXT_ID_PLUCKY = "mbiehjpcjnckjbpegnahbjgeddpmeigj";
   private static final String EXT_ID_BLOCKSI = "celjchjgliegnlalhjegfcaacphgdkij";
@@ -2729,14 +2730,16 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     String[] curatedNames = {
-      "uBlock Origin (Recommended)",
+      "CoreVeto (Recommended)",
+      "uBlock Origin",
       "AdGuard AdBlocker",
       "BlockSite",
       "Blocksi AI Web Filter",
       "Plucky Lite (Legacy)"
     };
     String[] curatedSubs = {
-      "Ultra-fast ad, script & cosmetic distraction blocker (Replaces Plucky as #1 choice)",
+      "Official Blocker Lab companion: distraction removal, per-site media rules, element hiding & Keyword Guard",
+      "Ultra-fast ad, script & cosmetic distraction blocker",
       "Ad & sensitive content filter",
       "Website & keyword blocker",
       "Real-time AI web & YouTube filter",
@@ -2744,6 +2747,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     };
 
     String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(activity);
+    boolean coreVetoActive = currentRaw.contains(EXT_ID_COREVETO);
     boolean ublockActive = currentRaw.contains(EXT_ID_UBLOCK);
     boolean adguardActive = currentRaw.contains(EXT_ID_ADGUARD);
     boolean blocksiteActive = currentRaw.contains(EXT_ID_BLOCKSITE);
@@ -2753,6 +2757,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             || currentRaw.contains(EXT_ID_PLUCKY);
 
     boolean[] initialChecked = {
+      coreVetoActive,
       ublockActive,
       adguardActive,
       blocksiteActive,
@@ -2769,7 +2774,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     SelfControlDialogUi.showChecklistDialog(
         activity,
         getString(R.string.self_control_browser_extensions_title),
-        "Force-install curated accountability extensions into Microsoft Edge (uBlock Origin recommended first):",
+        "Force-install curated extensions into Microsoft Edge (CoreVeto & uBlock Origin recommended):",
         false,
         entries,
         "Save & Apply",
@@ -2781,7 +2786,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
           List<String> newExts = new ArrayList<>();
           for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
-            if (!line.contains(EXT_ID_UBLOCK)
+            if (!line.contains(EXT_ID_COREVETO)
+                && !line.contains(EXT_ID_UBLOCK)
                 && !line.contains(EXT_ID_PLUCKY)
                 && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
                 && !line.contains(EXT_ID_BLOCKSI)
@@ -2792,28 +2798,31 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
 
           if (checked[0]) {
-            newExts.add(EXT_ID_UBLOCK + ";" + EXT_STORE_URL_EDGE);
+            newExts.add(EXT_ID_COREVETO + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[1]) {
-            newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
+            newExts.add(EXT_ID_UBLOCK + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[2]) {
-            newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_EDGE);
+            newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[3]) {
+            newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_EDGE);
+          }
+          if (checked[4]) {
             newExts.add(EXT_ID_BLOCKSI + ";" + EXT_STORE_URL_CHROME);
           }
           boolean wasPlucky = SelfControlManager.isEdgePluckyEnforced(activity);
-          if (checked[4]) {
+          if (checked[5]) {
             newExts.add(EXT_ID_PLUCKY + ";" + EXT_STORE_URL_EDGE);
           }
 
           final String newRaw = TextUtils.join("\n", newExts);
-          if (checked[4] != wasPlucky) {
+          if (checked[5] != wasPlucky) {
             handleBrowserPolicyToggle(
                 SelfControlManager.getEdgePluckyKey(),
                 "Force Plucky Lite Extension (Edge)",
-                checked[4],
+                checked[5],
                 () -> requestUpdateCustomExtensions(newRaw));
           } else {
             requestUpdateCustomExtensions(newRaw);

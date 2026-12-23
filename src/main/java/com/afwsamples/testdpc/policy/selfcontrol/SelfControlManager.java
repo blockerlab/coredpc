@@ -190,6 +190,9 @@ public class SelfControlManager {
   public static final String KEY_EXCLUSIVE_HIDDEN_BROWSERS = "exclusive_hidden_browsers";
   private static final String KEY_UNMANAGED_CURRENTLY_HIDDEN = "unmanaged_currently_hidden";
   private static final String KEY_EDGE_PLUCKY_ENFORCED = "edge_plucky_enforced";
+  public static final String COREVETO_EDGE_EXTENSION_ID = "ojggippnioiklpoieenpbgkndnnmobel";
+  public static final String COREVETO_EDGE_FORCELIST_ENTRY =
+      COREVETO_EDGE_EXTENSION_ID + ";https://edge.microsoft.com/extensionwebstorebase/v1/crx";
   private static final String KEY_BROWSER_DOH_MODE = "browser_doh_mode";
   private static final String KEY_BROWSER_DOH_TEMPLATE = "browser_doh_template";
   private static final String KEY_CUSTOM_BROWSER_EXTENSIONS = "custom_browser_extensions";
