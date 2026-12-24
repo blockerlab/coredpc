@@ -41,6 +41,13 @@ import androidx.preference.PreferenceScreen;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
 import com.afwsamples.testdpc.common.Util;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
+import com.afwsamples.testdpc.policy.selfcontrol.nfc.NfcTagLockManager;
+import com.afwsamples.testdpc.policy.selfcontrol.nfc.NfcTagLockManager.RegisteredNfcTag;
+import com.afwsamples.testdpc.policy.selfcontrol.nfc.NfcTagScannerDialog;
+import com.afwsamples.testdpc.policy.selfcontrol.panic.PanicLockManager;
+import com.afwsamples.testdpc.policy.selfcontrol.quota.AppQuotaManager;
+import com.afwsamples.testdpc.policy.selfcontrol.quota.AppQuotaManager.AppQuotaGroup;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -112,7 +119,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     // 1. Timed App Blocklist Session (Block Selected Distractions)
     mPanicCategory = new PreferenceCategory(prefContext);
     mPanicCategory.setKey("panic_category");
-    mPanicCategory.setTitle("🚫 Timed App Blocklist Session (Block Selected Distractions)");
+    mPanicCategory.setTitle("🚫 Timed App Blocklist (Panic Lock)");
     screen.addPreference(mPanicCategory);
 
     mPanicSessionPref =
@@ -154,7 +161,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     // 2. Strict Kiosk Pinning Mode (Allow ONLY Selected Apps)
     mKioskCategory = new PreferenceCategory(prefContext);
     mKioskCategory.setKey("kiosk_category");
-    mKioskCategory.setTitle("🔒 Strict Kiosk Pinning Mode (Allow ONLY Selected Apps)");
+    mKioskCategory.setTitle("🔒 Strict Kiosk Mode (Allowlist)");
     screen.addPreference(mKioskCategory);
 
     mKioskSessionPref =
@@ -197,7 +204,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     // 3. Automated Focus Schedules (Time-of-Day Windows)
     PreferenceCategory schedulesCategory = new PreferenceCategory(prefContext);
     schedulesCategory.setKey("schedules_only_category");
-    schedulesCategory.setTitle("📅 Automated Focus Schedules (Time-of-Day Windows)");
+    schedulesCategory.setTitle("📅 Recurring Focus Schedules");
     screen.addPreference(schedulesCategory);
 
     mNamedSchedulesPreference =
@@ -220,7 +227,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     // 4. Daily Screen-Time Quotas (Max Minutes/Day)
     PreferenceCategory quotasCategory = new PreferenceCategory(prefContext);
     quotasCategory.setKey("quotas_only_category");
-    quotasCategory.setTitle("⏳ Daily Screen-Time Quotas (Max Minutes/Day)");
+    quotasCategory.setTitle("⏳ Daily App & Group Quotas");
     screen.addPreference(quotasCategory);
 
     mDailyQuotasPreference =
@@ -231,7 +238,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 showInfoDialog(
                     getString(R.string.self_control_daily_quotas_title),
                     getString(R.string.self_control_daily_quotas_info)));
-    mDailyQuotasPreference.setTitle("Daily App Usage Limits (Auto-Suspend Until Midnight)");
+    mDailyQuotasPreference.setTitle("Daily App & Group Quotas (Auto-Suspend Until Midnight)");
     mDailyQuotasPreference.setKey("daily_quotas");
     mDailyQuotasPreference.setOnPreferenceClickListener(
         pref -> {
@@ -307,16 +314,27 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     }
 
     if (mDailyQuotasPreference != null) {
-      Map<String, Integer> quotas = SelfControlManager.getDailyQuotasMap(context);
-      if (quotas.isEmpty()) {
+      List<AppQuotaGroup> groups = AppQuotaManager.getQuotaGroups(context);
+      if (groups.isEmpty()) {
         mDailyQuotasPreference.setSummary(R.string.self_control_daily_quotas_summary);
       } else {
+        Set<String> coveredApps = new HashSet<>();
+        for (AppQuotaGroup g : groups) {
+          coveredApps.addAll(g.packages);
+        }
+        String countText =
+            groups.size() == 1 && coveredApps.size() == 1
+                ? "1 app quota limit configured"
+                : groups.size()
+                    + " quota group(s) covering "
+                    + coveredApps.size()
+                    + " app(s)";
         boolean hasUsage = SelfControlManager.hasUsageStatsPermission(context);
         if (!hasUsage) {
           mDailyQuotasPreference.setSummary(
-              "⚠️ " + quotas.size() + " app quota limit(s) — Usage Access MISSING (Tap to grant)");
+              "⚠️ " + countText + " — Usage Access MISSING (Tap to grant)");
         } else {
-          mDailyQuotasPreference.setSummary(quotas.size() + " app quota limit(s) configured");
+          mDailyQuotasPreference.setSummary(countText);
         }
       }
     }
@@ -379,30 +397,63 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (SelfControlManager.isKioskSessionActive(activity)) {
       long remaining = SelfControlManager.getKioskEndMillis(activity) - System.currentTimeMillis();
       String remainingStr = SelfControlManager.formatDuration(remaining);
-      List<String> options = new ArrayList<>();
-      List<Runnable> actions = new ArrayList<>();
+      List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
 
-      options.add("Extend Session… (Add More Time)");
-      actions.add(this::showExtendKioskDialog);
+      if (NfcTagLockManager.isKioskNfcUnlockAllowed(activity)
+          && !NfcTagLockManager.getRegisteredTags(activity).isEmpty()) {
+        items.add(
+            new SelfControlDialogUi.ActionItem(
+                "🏷️ Tap Physical NFC Tag to Exit Kiosk",
+                "Scan your registered physical tag to end Kiosk immediately",
+                () ->
+                    NfcTagScannerDialog.show(
+                        activity,
+                        getString(R.string.self_control_nfc_lock_title),
+                        getString(R.string.self_control_nfc_tap_prompt),
+                        uidSha256 -> {
+                          RegisteredNfcTag matched =
+                              NfcTagLockManager.tryUnlockKioskWithTag(activity, uidSha256);
+                          if (matched != null) {
+                            try {
+                              activity.stopLockTask();
+                            } catch (Exception ignored) {
+                            }
+                            Toast.makeText(
+                                    activity,
+                                    "Kiosk unlocked with " + matched.label,
+                                    Toast.LENGTH_SHORT)
+                                .show();
+                            refreshAllUi();
+                          } else {
+                            Toast.makeText(
+                                    activity,
+                                    "NFC tag not recognized for this lock",
+                                    Toast.LENGTH_LONG)
+                                .show();
+                          }
+                        })));
+      }
 
-      options.add("Exit Deep-Focus Kiosk Early…");
-      actions.add(this::tryStopKioskSession);
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "Extend Session… (Add More Time)",
+              "Add more focus time to the active Kiosk session",
+              this::showExtendKioskDialog));
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "Exit Deep-Focus Kiosk Early…",
+              "Requires Partner Passcode or Cooldown Delay",
+              true,
+              this::tryStopKioskSession));
 
-      new AlertDialog.Builder(activity)
-          .setTitle("Deep-Focus Kiosk ACTIVE (" + remainingStr + " left)")
-          .setMessage(
-              "Hardware Lock-Task Kiosk Mode is currently pinning the device.\n\n"
-                  + "• Only permitted essential tools can run.\n"
-                  + "• Select an action below:")
-          .setItems(
-              options.toArray(new String[0]),
-              (dialog, which) -> {
-                if (which >= 0 && which < actions.size()) {
-                  actions.get(which).run();
-                }
-              })
-          .setNegativeButton("Keep Pinned", null)
-          .show();
+      SelfControlDialogUi.showActionMenuDialog(
+          activity,
+          "Deep-Focus Kiosk ACTIVE (" + remainingStr + " left)",
+          "Hardware Lock-Task Kiosk Mode Active",
+          "Only permitted essential tools can run until the timer ends.",
+          false,
+          items,
+          "Keep Pinned");
     } else {
       showStartKioskSessionDialog();
     }
@@ -496,35 +547,67 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (isActive) {
       long remainingMillis = panicEnd - now;
       String remaining = SelfControlManager.formatDuration(remainingMillis);
-      List<String> options = new ArrayList<>();
-      List<Runnable> actions = new ArrayList<>();
+      List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
 
-      options.add("Extend Session… (Add More Time)");
-      actions.add(() -> showPanicDurationPicker(true));
-
-      options.add("Request Early Unlock (with Cooldown Delay)…");
-      actions.add(() -> promptEarlyUnlockWithDelay(remainingMillis));
-
-      if (SelfControlManager.hasPartnerPasscode(activity)) {
-        options.add("Use Emergency Override Passcode");
-        actions.add(this::promptPartnerPasscodeToStopPanic);
+      if (NfcTagLockManager.isPanicNfcUnlockAllowed(activity)
+          && !NfcTagLockManager.getRegisteredTags(activity).isEmpty()) {
+        items.add(
+            new SelfControlDialogUi.ActionItem(
+                "🏷️ Tap Physical NFC Tag to Unlock",
+                "Scan your registered physical tag to unlock immediately",
+                () ->
+                    NfcTagScannerDialog.show(
+                        activity,
+                        getString(R.string.self_control_nfc_lock_title),
+                        getString(R.string.self_control_nfc_tap_prompt),
+                        uidSha256 -> {
+                          RegisteredNfcTag matched =
+                              NfcTagLockManager.tryUnlockPanicWithTag(activity, uidSha256);
+                          if (matched != null) {
+                            Toast.makeText(
+                                    activity,
+                                    "Lockdown unlocked with " + matched.label,
+                                    Toast.LENGTH_SHORT)
+                                .show();
+                            refreshAllUi();
+                          } else {
+                            Toast.makeText(
+                                    activity,
+                                    "NFC tag not recognized for this lock",
+                                    Toast.LENGTH_LONG)
+                                .show();
+                          }
+                        })));
       }
 
-      new AlertDialog.Builder(activity)
-          .setTitle("Active Lockdown Session (" + remaining + " remaining)")
-          .setMessage(
-              "Immediate Device Lockdown is currently ACTIVE.\n\n"
-                  + "• Target distraction apps and browsers are currently suspended.\n"
-                  + "• Choose an action below:")
-          .setItems(
-              options.toArray(new String[0]),
-              (dialog, which) -> {
-                if (which >= 0 && which < actions.size()) {
-                  actions.get(which).run();
-                }
-              })
-          .setNegativeButton("Keep Locked", null)
-          .show();
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "Extend Session… (Add More Time)",
+              "Add more lockdown time immediately",
+              () -> showPanicDurationPicker(true)));
+      items.add(
+          new SelfControlDialogUi.ActionItem(
+              "Request Early Unlock (with Cooldown Delay)…",
+              "Shorten remaining time down to your cooldown delay",
+              () -> promptEarlyUnlockWithDelay(remainingMillis)));
+
+      if (SelfControlManager.hasPartnerPasscode(activity)) {
+        items.add(
+            new SelfControlDialogUi.ActionItem(
+                "Use Emergency Override Passcode",
+                "Enter your Accountability Partner Passcode to unlock now",
+                true,
+                this::promptPartnerPasscodeToStopPanic));
+      }
+
+      SelfControlDialogUi.showActionMenuDialog(
+          activity,
+          "Active Lockdown Session (" + remaining + " remaining)",
+          "Immediate Device Lockdown Active",
+          "Target distraction apps and browsers are currently suspended.",
+          false,
+          items,
+          "Keep Locked");
       return;
     }
 
@@ -537,31 +620,82 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       return;
     }
     int[] durationsMin = {15, 30, 60, 120, 240, 480, 1440};
-    String[] labels = {
-      "15 minutes (Express Session)",
-      "30 minutes",
-      "1 hour",
-      "2 hours",
-      "4 hours",
-      "8 hours",
-      "24 hours (Full Day Lockdown)",
-      "Custom Duration (Minutes, Hours, or Days)…"
-    };
+    List<String> labelList = new ArrayList<>();
+    labelList.add("15 minutes (Express Session)");
+    labelList.add("30 minutes");
+    labelList.add("1 hour");
+    labelList.add("2 hours");
+    labelList.add("4 hours");
+    labelList.add("8 hours");
+    labelList.add("24 hours (Full Day Lockdown)");
+    labelList.add("Custom Duration (Minutes, Hours, or Days)…");
+    final boolean showNfcOption =
+        !isExtending
+            && (NfcTagLockManager.isNfcSupported(activity)
+                || !NfcTagLockManager.getRegisteredTags(activity).isEmpty());
+    if (showNfcOption) {
+      labelList.add("🏷️ Physical NFC Tag Lock…");
+    }
+    String[] labels = labelList.toArray(new String[0]);
 
+    AlertDialog.Builder builder =
+        new AlertDialog.Builder(activity)
+            .setTitle(
+                isExtending
+                    ? "Extend Lockdown Session"
+                    : getString(R.string.self_control_panic_lock_title))
+            .setItems(
+                labels,
+                (dialog, which) -> {
+                  if (showNfcOption && which == labels.length - 1) {
+                    showNfcLockMenuDialog();
+                  } else if (which == durationsMin.length) {
+                    showCustomPanicLockPrompt(isExtending);
+                  } else {
+                    int mins = durationsMin[which];
+                    applyPanicLockDuration(mins, labels[which], isExtending);
+                  }
+                })
+            .setNegativeButton(android.R.string.cancel, null);
+    if (!isExtending) {
+      int tileMins = PanicLockManager.getQuickTileDurationMinutes(activity);
+      builder.setNeutralButton(
+          "Quick Tile: " + PanicLockManager.formatCompactMinutes(tileMins),
+          (dialog, which) -> showQuickTileDurationPicker());
+    }
+    builder.show();
+  }
+
+  private void showQuickTileDurationPicker() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    int[] tilePresets = {15, 30, 60, 120, 240, 480};
+    int currentMins = PanicLockManager.getQuickTileDurationMinutes(activity);
+    String[] tileLabels = new String[tilePresets.length];
+    int checkedIdx = 2; // default 1h
+    for (int i = 0; i < tilePresets.length; i++) {
+      tileLabels[i] = PanicLockManager.formatCompactMinutes(tilePresets[i]);
+      if (tilePresets[i] == currentMins) {
+        checkedIdx = i;
+      }
+    }
     new AlertDialog.Builder(activity)
-        .setTitle(
-            isExtending
-                ? "Extend Lockdown Session"
-                : getString(R.string.self_control_panic_lock_title))
-        .setItems(
-            labels,
+        .setTitle("Panic Lock Quick Tile Duration")
+        .setSingleChoiceItems(
+            tileLabels,
+            checkedIdx,
             (dialog, which) -> {
-              if (which == labels.length - 1) {
-                showCustomPanicLockPrompt(isExtending);
-              } else {
-                int mins = durationsMin[which];
-                applyPanicLockDuration(mins, labels[which], isExtending);
-              }
+              int chosen = tilePresets[which];
+              PanicLockManager.setQuickTileDurationMinutes(activity, chosen);
+              Toast.makeText(
+                      activity,
+                      "Quick Tile will lock for "
+                          + PanicLockManager.formatCompactMinutes(chosen),
+                      Toast.LENGTH_SHORT)
+                  .show();
+              dialog.dismiss();
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -654,11 +788,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    long configuredDelayMillis =
-        Math.max(
+    long delayToApply =
+        PanicLockManager.computeEarlyUnlockDelayMillis(
             SelfControlManager.getDelayMillis(activity),
             SelfControlManager.getBaselineFloorMillis(activity));
-    long delayToApply = Math.max(TimeUnit.MINUTES.toMillis(15), configuredDelayMillis);
     String delayFormatted = SelfControlManager.formatDuration(delayToApply);
     String remainingFormatted = SelfControlManager.formatDuration(remainingMillis);
 
@@ -735,6 +868,7 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
             (dialog, which) -> {
               if (SelfControlManager.verifyPartnerPasscode(activity, input.getText().toString())) {
                 SelfControlManager.clearPanicLockDirect(activity);
+                AccountabilityAlertManager.notifyPasscodeUsed(activity, "Stopped Panic Lock early");
                 Toast.makeText(activity, "Lockdown session ended early", Toast.LENGTH_SHORT).show();
                 refreshAllUi();
               } else {
@@ -979,13 +1113,17 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
           .show();
       return;
     }
-    String[] options = {
-      "15 minutes",
-      "30 minutes",
-      "1 hour",
-      "2 hours",
-      "4 hours"
-    };
+    List<String> optList = new ArrayList<>();
+    optList.add("15 minutes");
+    optList.add("30 minutes");
+    optList.add("1 hour");
+    optList.add("2 hours");
+    optList.add("4 hours");
+    final boolean hasNfcTags = !NfcTagLockManager.getRegisteredTags(activity).isEmpty();
+    if (hasNfcTags) {
+      optList.add("🏷️ Start Kiosk with NFC Tag Exit (4h cap)");
+    }
+    String[] options = optList.toArray(new String[0]);
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_kiosk_start_title)
@@ -1000,9 +1138,10 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                     .show();
                 return;
               }
-              int durationMin = PRESET_KIOSK_MINUTES[which];
+              boolean allowNfcExit = hasNfcTags && which == PRESET_KIOSK_MINUTES.length;
+              int durationMin = allowNfcExit ? 240 : PRESET_KIOSK_MINUTES[which];
               try {
-                SelfControlManager.startTimedKioskSession(activity, durationMin);
+                SelfControlManager.startTimedKioskSession(activity, durationMin, allowNfcExit);
                 activity.startLockTask();
               } catch (SecurityException | IllegalStateException e) {
                 SelfControlManager.clearKioskSession(activity);
@@ -1021,6 +1160,155 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 activity.startActivity(goHome);
               } catch (Exception ignored) {}
               refreshAllUi();
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showNfcLockMenuDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<RegisteredNfcTag> tags = NfcTagLockManager.getRegisteredTags(activity);
+    if (tags.isEmpty()) {
+      new AlertDialog.Builder(activity)
+          .setTitle(R.string.self_control_nfc_lock_title)
+          .setMessage(
+              "Register any NFC sticker, keycard, or tag (kept on your fridge, desk, or car). "
+                  + "Only its SHA-256 hash is stored locally.\n\n"
+                  + "Emergency backup: Cooldown Delay or Partner Passcode can still unlock if you lose the tag.")
+          .setPositiveButton(
+              "Scan & Register Tag",
+              (dialog, which) -> promptRegisterNfcTag(true))
+          .setNegativeButton(android.R.string.cancel, null)
+          .show();
+      return;
+    }
+    String[] items = {
+      "🔒 Lock Until Tag Tap (24h cap)",
+      "🔒 Lock Until Tag Tap (4h cap)",
+      "🏷️ Manage Registered Tags (" + tags.size() + ")"
+    };
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_nfc_lock_title)
+        .setItems(
+            items,
+            (dialog, which) -> {
+              if (which == 0) {
+                NfcTagLockManager.startNfcPanicLock(activity, 1440);
+                Toast.makeText(
+                        activity,
+                        "Locked! Tap your registered NFC tag to unlock (24h cap).",
+                        Toast.LENGTH_LONG)
+                    .show();
+                refreshAllUi();
+              } else if (which == 1) {
+                NfcTagLockManager.startNfcPanicLock(activity, 240);
+                Toast.makeText(
+                        activity,
+                        "Locked! Tap your registered NFC tag to unlock (4h cap).",
+                        Toast.LENGTH_LONG)
+                    .show();
+                refreshAllUi();
+              } else {
+                showManageNfcTagsDialog();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void promptRegisterNfcTag(boolean offerImmediateLock) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (!NfcTagLockManager.canModifyTagsNow(activity)) {
+      Toast.makeText(
+              activity,
+              "Cannot modify NFC tags while an NFC-locked session is active.",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
+    NfcTagScannerDialog.show(
+        activity,
+        "Register Physical NFC Tag",
+        getString(R.string.self_control_nfc_tap_prompt),
+        uidSha256 -> {
+          final EditText labelInput = new EditText(activity);
+          labelInput.setInputType(InputType.TYPE_CLASS_TEXT);
+          labelInput.setHint("e.g. Fridge Sticker, Desk Card");
+          labelInput.setText("Fridge Sticker");
+          new AlertDialog.Builder(activity)
+              .setTitle("Name This NFC Tag")
+              .setView(labelInput)
+              .setPositiveButton(
+                  "Save Tag",
+                  (d, w) -> {
+                    if (!NfcTagLockManager.canModifyTagsNow(activity)) {
+                      return;
+                    }
+                    String lbl = labelInput.getText().toString().trim();
+                    List<RegisteredNfcTag> updated =
+                        NfcTagLockManager.addOrUpdateTag(
+                            NfcTagLockManager.getRegisteredTags(activity),
+                            lbl,
+                            uidSha256,
+                            System.currentTimeMillis());
+                    NfcTagLockManager.saveRegisteredTags(activity, updated);
+                    Toast.makeText(activity, "NFC tag saved", Toast.LENGTH_SHORT).show();
+                    if (offerImmediateLock) {
+                      showNfcLockMenuDialog();
+                    }
+                  })
+              .setNegativeButton(android.R.string.cancel, null)
+              .show();
+        });
+  }
+
+  private void showManageNfcTagsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    if (!NfcTagLockManager.canModifyTagsNow(activity)) {
+      Toast.makeText(
+              activity,
+              "Cannot modify NFC tags while an NFC-locked session is active.",
+              Toast.LENGTH_LONG)
+          .show();
+      return;
+    }
+    List<RegisteredNfcTag> tags = NfcTagLockManager.getRegisteredTags(activity);
+    String[] items = new String[tags.size() + 1];
+    for (int i = 0; i < tags.size(); i++) {
+      RegisteredNfcTag t = tags.get(i);
+      items[i] = "🏷️ " + t.label + " (Tap to remove)";
+    }
+    items[tags.size()] = "+ Register Another NFC Tag…";
+    new AlertDialog.Builder(activity)
+        .setTitle("Registered NFC Tags")
+        .setItems(
+            items,
+            (dialog, which) -> {
+              if (!NfcTagLockManager.canModifyTagsNow(activity)) {
+                Toast.makeText(
+                        activity,
+                        "Cannot modify NFC tags while an NFC-locked session is active.",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              if (which == tags.size()) {
+                promptRegisterNfcTag(false);
+              } else {
+                List<RegisteredNfcTag> updated =
+                    NfcTagLockManager.removeTagById(tags, tags.get(which).id);
+                NfcTagLockManager.saveRegisteredTags(activity, updated);
+                Toast.makeText(activity, "NFC tag removed", Toast.LENGTH_SHORT).show();
+              }
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
@@ -1048,6 +1336,8 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
                 (dialog, which) -> {
                   if (SelfControlManager.verifyPartnerPasscode(activity, input.getText().toString())) {
                     SelfControlManager.clearKioskSession(activity);
+                    AccountabilityAlertManager.notifyPasscodeUsed(
+                        activity, "Exited Kiosk session early");
                     try {
                       activity.stopLockTask();
                     } catch (Exception ignored) {
@@ -1504,123 +1794,312 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    Map<String, Integer> quotas =
-        new LinkedHashMap<>(SelfControlManager.getDailyQuotasMap(activity));
-    List<String> keys = new ArrayList<>(quotas.keySet());
-    String[] items = new String[keys.size() + 1];
-    for (int i = 0; i < keys.size(); i++) {
-      String pkg = keys.get(i);
+    List<AppQuotaGroup> groups = new ArrayList<>(AppQuotaManager.getQuotaGroups(activity));
+    Map<String, Long> usageByPkg =
+        SelfControlManager.hasUsageStatsPermission(activity)
+            ? AppQuotaManager.queryTodayForegroundMillisByPackage(activity)
+            : Collections.emptyMap();
+    AppQuotaManager.LabelResolver labelResolver = pkg -> SelfControlManager.getAppLabel(activity, pkg);
+
+    String[] items = new String[groups.size() + 1];
+    for (int i = 0; i < groups.size(); i++) {
+      AppQuotaGroup g = groups.get(i);
+      long usedMin =
+          AppQuotaManager.millisToWholeMinutes(
+              AppQuotaManager.computeGroupUsedMillis(g, usageByPkg));
+      String appSuffix = g.packages.size() > 1 ? " (" + g.packages.size() + " apps)" : "";
+      String lockSuffix = usedMin >= g.limitMinutes ? " 🔒" : "";
       items[i] =
-          SelfControlManager.getAppLabel(activity, pkg)
-              + " — Max "
-              + quotas.get(pkg)
-              + " min/day (Tap to remove)";
+          g.getDisplayName(labelResolver)
+              + appSuffix
+              + " — "
+              + usedMin
+              + " / "
+              + g.limitMinutes
+              + " min today"
+              + lockSuffix;
     }
-    items[keys.size()] = "+ Add / Update Daily App Time Quota…";
+    items[groups.size()] = "+ Add Daily App or Group Quota…";
 
     new AlertDialog.Builder(activity)
         .setTitle(R.string.self_control_daily_quotas_title)
         .setItems(
             items,
             (dialog, which) -> {
-              if (which == keys.size()) {
-                showAddDailyQuotaAppPicker(quotas);
+              if (which == groups.size()) {
+                showQuotaGroupEditorDialog(groups, null);
               } else {
-                String pkgToRemove = keys.get(which);
-                quotas.remove(pkgToRemove);
-                requestUpdateDailyQuotas(quotas, false);
+                AppQuotaGroup selected = groups.get(which);
+                showQuotaGroupActionDialog(groups, selected);
               }
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
   }
 
-  private void showAddDailyQuotaAppPicker(Map<String, Integer> quotas) {
+  private void showQuotaGroupActionDialog(
+      List<AppQuotaGroup> existingGroups, AppQuotaGroup selected) {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
       return;
     }
-    List<String> allPkgs = SelfControlManager.getLauncherPackageList(activity);
-    String[] labels = new String[allPkgs.size()];
-    for (int i = 0; i < allPkgs.size(); i++) {
-      String pkg = allPkgs.get(i);
-      Integer cur = quotas.get(pkg);
-      labels[i] =
-          SelfControlManager.getAppLabel(activity, pkg)
-              + (cur != null ? " [Current: " + cur + "m/day]" : "");
+    AppQuotaManager.LabelResolver labelResolver = pkg -> SelfControlManager.getAppLabel(activity, pkg);
+    StringBuilder appsSummary = new StringBuilder();
+    for (String pkg : selected.packages) {
+      if (appsSummary.length() > 0) {
+        appsSummary.append(", ");
+      }
+      appsSummary.append(labelResolver.resolve(pkg));
     }
-
     new AlertDialog.Builder(activity)
-        .setTitle("Select App for Daily Quota")
-        .setItems(
-            labels,
+        .setTitle(selected.getDisplayName(labelResolver) + " (" + selected.limitMinutes + "m/day)")
+        .setMessage("Included apps: " + appsSummary)
+        .setPositiveButton(
+            "Edit…",
+            (dialog, which) -> showQuotaGroupEditorDialog(existingGroups, selected))
+        .setNeutralButton(
+            "Remove Quota",
             (dialog, which) -> {
-              String selectedPkg = allPkgs.get(which);
-              int[] presetMins = {10, 15, 20, 30, 45, 60, 90, 120};
-              String[] minLabels = {
-                "10 minutes / day",
-                "15 minutes / day",
-                "20 minutes / day",
-                "30 minutes / day",
-                "45 minutes / day",
-                "60 minutes (1 hour) / day",
-                "90 minutes / day",
-                "120 minutes (2 hours) / day"
-              };
-              new AlertDialog.Builder(activity)
-                  .setTitle("Max Daily Usage for " + SelfControlManager.getAppLabel(activity, selectedPkg))
-                  .setItems(
-                      minLabels,
-                      (d2, w2) -> {
-                        int newLim = presetMins[w2];
-                        Integer oldLim = quotas.get(selectedPkg);
-                        boolean tighter = (oldLim == null || newLim <= oldLim);
-                        quotas.put(selectedPkg, newLim);
-                        requestUpdateDailyQuotas(quotas, tighter);
-                      })
-                  .setNegativeButton(android.R.string.cancel, null)
-                  .show();
+              List<AppQuotaGroup> updated = new ArrayList<>();
+              for (AppQuotaGroup g : existingGroups) {
+                if (!g.id.equals(selected.id)) {
+                  updated.add(g);
+                }
+              }
+              requestUpdateQuotaGroups(existingGroups, updated);
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
   }
 
-  private void requestUpdateDailyQuotas(
-      Map<String, Integer> updated, boolean isTightening) {
+  private void showQuotaGroupEditorDialog(
+      List<AppQuotaGroup> existingGroups, AppQuotaGroup editingGroupOrNull) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<String> allPkgs = new ArrayList<>(SelfControlManager.getLauncherPackageList(activity));
+    if (editingGroupOrNull != null) {
+      for (String pkg : editingGroupOrNull.packages) {
+        if (!allPkgs.contains(pkg)) {
+          allPkgs.add(pkg);
+        }
+      }
+    }
+    String[] labels = new String[allPkgs.size()];
+    boolean[] checked = new boolean[allPkgs.size()];
+    for (int i = 0; i < allPkgs.size(); i++) {
+      String pkg = allPkgs.get(i);
+      labels[i] = SelfControlManager.getAppLabel(activity, pkg);
+      if (editingGroupOrNull != null && editingGroupOrNull.packages.contains(pkg)) {
+        checked[i] = true;
+      }
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(
+            editingGroupOrNull == null
+                ? "Select 1+ Apps for Daily Quota"
+                : "Edit Apps in Quota Group")
+        .setMultiChoiceItems(
+            labels,
+            checked,
+            (dialog, which, isChecked) -> checked[which] = isChecked)
+        .setPositiveButton(
+            "Next",
+            (dialog, which) -> {
+              Set<String> selectedPkgs = new HashSet<>();
+              for (int i = 0; i < allPkgs.size(); i++) {
+                if (checked[i]) {
+                  selectedPkgs.add(allPkgs.get(i));
+                }
+              }
+              if (selectedPkgs.isEmpty()) {
+                Toast.makeText(activity, "Select at least 1 app", Toast.LENGTH_SHORT).show();
+                return;
+              }
+              showQuotaGroupDetailsDialog(existingGroups, editingGroupOrNull, selectedPkgs);
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showQuotaGroupDetailsDialog(
+      List<AppQuotaGroup> existingGroups,
+      AppQuotaGroup editingGroupOrNull,
+      Set<String> selectedPkgs) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    LinearLayout layout = new LinearLayout(activity);
+    layout.setOrientation(LinearLayout.VERTICAL);
+    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
+    layout.setPadding(pad, pad, pad, pad);
+
+    final EditText nameInput = new EditText(activity);
+    nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
+    nameInput.setHint(
+        selectedPkgs.size() > 1
+            ? "Group name (optional, e.g. Social Media)"
+            : "Label (optional)");
+    if (editingGroupOrNull != null && !editingGroupOrNull.name.isEmpty()) {
+      nameInput.setText(editingGroupOrNull.name);
+    }
+    layout.addView(nameInput);
+
+    final int[] presetMins = {10, 15, 20, 30, 45, 60, 90, 120};
+    final String[] minLabels = {
+      "10 minutes / day",
+      "15 minutes / day",
+      "20 minutes / day",
+      "30 minutes / day",
+      "45 minutes / day",
+      "60 minutes (1 hour) / day",
+      "90 minutes / day",
+      "120 minutes (2 hours) / day",
+      "Custom minutes…"
+    };
+
+    final Spinner limitSpinner = new Spinner(activity);
+    ArrayAdapter<String> adapter =
+        new ArrayAdapter<>(activity, android.R.layout.simple_spinner_dropdown_item, minLabels);
+    limitSpinner.setAdapter(adapter);
+    int defaultSelection = 3; // 30 minutes
+    if (editingGroupOrNull != null) {
+      boolean matchedPreset = false;
+      for (int i = 0; i < presetMins.length; i++) {
+        if (presetMins[i] == editingGroupOrNull.limitMinutes) {
+          defaultSelection = i;
+          matchedPreset = true;
+          break;
+        }
+      }
+      if (!matchedPreset) {
+        defaultSelection = presetMins.length;
+      }
+    }
+    limitSpinner.setSelection(defaultSelection);
+    layout.addView(limitSpinner);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(
+            selectedPkgs.size() > 1
+                ? "Shared Daily Limit (" + selectedPkgs.size() + " apps combined)"
+                : "Max Daily Usage for "
+                    + SelfControlManager.getAppLabel(activity, selectedPkgs.iterator().next()))
+        .setView(layout)
+        .setPositiveButton(
+            "Save",
+            (d2, w2) -> {
+              String groupName = nameInput.getText().toString().trim();
+              int sel = limitSpinner.getSelectedItemPosition();
+              if (sel == presetMins.length) {
+                showCustomQuotaMinutesDialog(
+                    existingGroups, editingGroupOrNull, selectedPkgs, groupName);
+              } else {
+                saveQuotaGroupEdit(
+                    existingGroups,
+                    editingGroupOrNull,
+                    selectedPkgs,
+                    groupName,
+                    presetMins[sel]);
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void showCustomQuotaMinutesDialog(
+      List<AppQuotaGroup> existingGroups,
+      AppQuotaGroup editingGroupOrNull,
+      Set<String> selectedPkgs,
+      String groupName) {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setHint("Minutes per day (e.g. 25)");
+    if (editingGroupOrNull != null) {
+      input.setText(String.valueOf(editingGroupOrNull.limitMinutes));
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("Custom Daily Limit (Minutes)")
+        .setView(input)
+        .setPositiveButton(
+            "Save",
+            (dialog, which) -> {
+              String valStr = input.getText().toString().trim();
+              try {
+                int mins = Integer.parseInt(valStr);
+                if (mins <= 0) {
+                  Toast.makeText(activity, "Enter at least 1 minute", Toast.LENGTH_SHORT).show();
+                  return;
+                }
+                saveQuotaGroupEdit(
+                    existingGroups, editingGroupOrNull, selectedPkgs, groupName, mins);
+              } catch (NumberFormatException e) {
+                Toast.makeText(activity, "Enter a valid number of minutes", Toast.LENGTH_SHORT)
+                    .show();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
+  private void saveQuotaGroupEdit(
+      List<AppQuotaGroup> existingGroups,
+      AppQuotaGroup editingGroupOrNull,
+      Set<String> selectedPkgs,
+      String groupName,
+      int limitMinutes) {
+    String id =
+        editingGroupOrNull != null
+            ? editingGroupOrNull.id
+            : ("grp_" + System.currentTimeMillis());
+    AppQuotaGroup saved = new AppQuotaGroup(id, groupName, selectedPkgs, limitMinutes);
+    List<AppQuotaGroup> updated = new ArrayList<>();
+    boolean replaced = false;
+    for (AppQuotaGroup g : existingGroups) {
+      if (editingGroupOrNull != null && g.id.equals(editingGroupOrNull.id)) {
+        updated.add(saved);
+        replaced = true;
+      } else {
+        updated.add(g);
+      }
+    }
+    if (!replaced) {
+      updated.add(saved);
+    }
+    requestUpdateQuotaGroups(existingGroups, updated);
+  }
+
+  private void requestUpdateQuotaGroups(
+      List<AppQuotaGroup> oldGroups, List<AppQuotaGroup> updatedGroups) {
     Context context = getActivity();
     if (context == null) {
       return;
     }
-    String json = SelfControlManager.serializeDailyQuotasMap(updated);
+    String json = AppQuotaManager.serializeGroups(updatedGroups);
+    boolean isTightening = AppQuotaManager.isUpdateStrictlyTighter(oldGroups, updatedGroups);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
     int delayMin =
         SelfControlManager.getEffectiveDelayMinutesForAction(
             context, SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS, "");
 
     if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setDailyQuotasDirect(context, json);
-      Toast.makeText(context, "Daily screen-time quotas updated", Toast.LENGTH_SHORT).show();
+      AppQuotaManager.setDailyQuotasDirect(context, json);
+      Toast.makeText(context, "Daily app & group quotas updated", Toast.LENGTH_SHORT).show();
       refreshAllUi();
     } else {
-      Map<String, Integer> curQuotas = SelfControlManager.getDailyQuotasMap(context);
-      Set<String> changedPkgs = new HashSet<>();
-      for (String p : curQuotas.keySet()) {
-        if (!updated.containsKey(p) || !curQuotas.get(p).equals(updated.get(p))) {
-          changedPkgs.add(p);
-        }
-      }
-      for (String p : updated.keySet()) {
-        if (!curQuotas.containsKey(p)) {
-          changedPkgs.add(p);
-        }
-      }
+      AppQuotaManager.LabelResolver labelResolver = pkg -> SelfControlManager.getAppLabel(context, pkg);
+      String inlineSummary =
+          AppQuotaManager.formatGroupsDiffInline(oldGroups, updatedGroups, labelResolver);
       String pendingTitle =
-          SelfControlManager.buildDescriptivePendingTitle(
-              getString(R.string.self_control_pending_daily_quotas),
-              "Update Daily Quota",
-              Collections.emptySet(),
-              changedPkgs,
-              pkg -> SelfControlManager.getAppLabel(context, pkg));
+          getString(R.string.self_control_pending_daily_quotas)
+              + (TextUtils.isEmpty(inlineSummary) ? "" : ": " + inlineSummary);
       confirmAndQueuePendingChange(
           SelfControlManager.ACTION_TYPE_SET_DAILY_QUOTAS, "", json, pendingTitle);
     }

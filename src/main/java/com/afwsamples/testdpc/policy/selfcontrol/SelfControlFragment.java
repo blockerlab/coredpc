@@ -133,6 +133,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private PreferenceCategory mDelayCategory;
   private PreferenceCategory mPendingCategory;
+  private PreferenceCategory mHardeningCategory;
   private InfoPreference mCooldownDelayPreference;
   private InfoPreference mInstallModePreference;
   private InfoPreference mManageSuspendedAppsPreference;
@@ -445,13 +446,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     mPendingCategory = new PreferenceCategory(prefContext);
     mPendingCategory.setKey("pending_category");
     mPendingCategory.setTitle(R.string.self_control_pending_category);
+    mPendingCategory.setVisible(false);
     screen.addPreference(mPendingCategory);
 
     // =========================================================================
     // PILLAR 2: 🛡️ APP SHIELD & CONTENT FILTERING
     // =========================================================================
     PreferenceCategory contentCategory = new PreferenceCategory(prefContext);
-    contentCategory.setTitle("🛡️ App Shield & Content Filtering");
+    contentCategory.setTitle("🛡️ Content & Website Filtering");
     screen.addPreference(contentCategory);
 
     mAppShieldPreference =
@@ -532,7 +534,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // PILLAR 3: 🔐 SYSTEM SECURITY & ANTI-TAMPER PROTECTION
     // =========================================================================
     PreferenceCategory antiTamperCategory = new PreferenceCategory(prefContext);
-    antiTamperCategory.setTitle("🔐 System Security & Anti-Tamper Protection");
+    antiTamperCategory.setTitle("🔐 Anti-Tamper & App Guards");
     screen.addPreference(antiTamperCategory);
 
     mAccessibilityGuardPreference =
@@ -624,7 +626,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // PILLAR 4: 🌐 NETWORK & WEB POLICIES
     // =========================================================================
     PreferenceCategory networkCategory = new PreferenceCategory(prefContext);
-    networkCategory.setTitle("🌐 Network & Web Policies");
+    networkCategory.setTitle("🌐 DNS, Browser & Network");
     screen.addPreference(networkCategory);
 
     mPrivateDnsPreference =
@@ -796,9 +798,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // =========================================================================
     // PILLAR 6: ⚙️ OS-LEVEL DEVICE LOCKS (ANDROID DPC — HARDEST TO BYPASS)
     // =========================================================================
-    PreferenceCategory hardeningCategory = new PreferenceCategory(prefContext);
-    hardeningCategory.setTitle("⚙️ OS-Level Device Locks (Android DPC — System Enforced)");
-    screen.addPreference(hardeningCategory);
+    mHardeningCategory = new PreferenceCategory(prefContext);
+    mHardeningCategory.setKey("hardening_category");
+    mHardeningCategory.setTitle("⚙️ OS-Level Device Locks");
+    mHardeningCategory.setInitialExpandedChildrenCount(3);
+    screen.addPreference(mHardeningCategory);
 
     mDisallowSetTimePreference =
         createRestrictionSwitch(
@@ -808,7 +812,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_set_time_summary,
             R.string.self_control_disallow_set_time_info,
             false);
-    hardeningCategory.addPreference(mDisallowSetTimePreference);
+    mHardeningCategory.addPreference(mDisallowSetTimePreference);
 
     mDisallowAppsControlPreference =
         new InfoSwitchPreference(
@@ -827,7 +831,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               (Boolean) newValue);
           return false;
         });
-    hardeningCategory.addPreference(mDisallowAppsControlPreference);
+    mHardeningCategory.addPreference(mDisallowAppsControlPreference);
 
     mDisallowSafeBootPreference =
         createRestrictionSwitch(
@@ -837,7 +841,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_safe_boot_summary,
             R.string.self_control_disallow_safe_boot_info,
             false);
-    hardeningCategory.addPreference(mDisallowSafeBootPreference);
+    mHardeningCategory.addPreference(mDisallowSafeBootPreference);
 
     mDisallowUnknownSourcesPreference =
         createRestrictionSwitch(
@@ -847,7 +851,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_unknown_sources_summary,
             R.string.self_control_disallow_unknown_sources_info,
             false);
-    hardeningCategory.addPreference(mDisallowUnknownSourcesPreference);
+    mHardeningCategory.addPreference(mDisallowUnknownSourcesPreference);
 
     if (Util.SDK_INT >= VERSION_CODES.M) {
       mDisallowNetworkResetPreference =
@@ -858,7 +862,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               R.string.self_control_disallow_network_reset_summary,
               R.string.self_control_disallow_network_reset_info,
               false);
-      hardeningCategory.addPreference(mDisallowNetworkResetPreference);
+      mHardeningCategory.addPreference(mDisallowNetworkResetPreference);
     }
 
     mDisallowConfigTetheringPreference =
@@ -869,7 +873,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_tethering_summary,
             R.string.self_control_disallow_tethering_info,
             false);
-    hardeningCategory.addPreference(mDisallowConfigTetheringPreference);
+    mHardeningCategory.addPreference(mDisallowConfigTetheringPreference);
 
     if (Util.SDK_INT >= 34) {
       mDisallowConfigDefaultAppsPreference =
@@ -892,7 +896,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 (Boolean) newValue);
             return false;
           });
-      hardeningCategory.addPreference(mDisallowConfigDefaultAppsPreference);
+      mHardeningCategory.addPreference(mDisallowConfigDefaultAppsPreference);
     }
 
     mDisallowAddUserPreference =
@@ -903,7 +907,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             R.string.self_control_disallow_add_user_summary,
             R.string.self_control_disallow_add_user_info,
             false);
-    hardeningCategory.addPreference(mDisallowAddUserPreference);
+    mHardeningCategory.addPreference(mDisallowAddUserPreference);
 
     if (Util.SDK_INT >= 28) {
       mDisallowUserSwitchPreference =
@@ -926,7 +930,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 (Boolean) newValue);
             return false;
           });
-      hardeningCategory.addPreference(mDisallowUserSwitchPreference);
+      mHardeningCategory.addPreference(mDisallowUserSwitchPreference);
     }
 
     if (Util.SDK_INT >= VERSION_CODES.O) {
@@ -938,7 +942,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               R.string.self_control_disallow_add_managed_profile_summary,
               R.string.self_control_disallow_add_managed_profile_info,
               false);
-      hardeningCategory.addPreference(mDisallowAddManagedProfilePreference);
+      mHardeningCategory.addPreference(mDisallowAddManagedProfilePreference);
     }
 
     if (Util.SDK_INT >= 35) {
@@ -962,7 +966,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 (Boolean) newValue);
             return false;
           });
-      hardeningCategory.addPreference(mDisallowAddPrivateProfilePreference);
+      mHardeningCategory.addPreference(mDisallowAddPrivateProfilePreference);
     }
   }
 
@@ -1481,6 +1485,20 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           restrictions.getBoolean("no_add_private_profile", false));
     }
 
+    if (mHardeningCategory != null) {
+      int activeOsLocks = 0;
+      for (int i = 0; i < mHardeningCategory.getPreferenceCount(); i++) {
+        Preference p = mHardeningCategory.getPreference(i);
+        if (p instanceof InfoSwitchPreference && ((InfoSwitchPreference) p).isChecked()) {
+          activeOsLocks++;
+        }
+      }
+      mHardeningCategory.setTitle(
+          activeOsLocks > 0
+              ? "⚙️ OS-Level Device Locks (" + activeOsLocks + " active)"
+              : "⚙️ OS-Level Device Locks");
+    }
+
     SelfControlManager.triggerAutoBackupSync(context);
 
     refreshPendingChangesUi();
@@ -1497,18 +1515,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context prefContext = getPreferenceManager().getContext();
 
     if (pendingList.isEmpty()) {
-      if (mPendingCategory.getPreferenceCount() != 1
-          || !KEY_EMPTY_PENDING_PREF.equals(mPendingCategory.getPreference(0).getKey())) {
-        mPendingCategory.removeAll();
-        Preference emptyPref = new Preference(prefContext);
-        emptyPref.setKey(KEY_EMPTY_PENDING_PREF);
-        emptyPref.setTitle(R.string.self_control_no_pending_title);
-        emptyPref.setSummary(R.string.self_control_no_pending_summary);
-        emptyPref.setSelectable(false);
-        mPendingCategory.addPreference(emptyPref);
-      }
+      mPendingCategory.removeAll();
+      mPendingCategory.setVisible(false);
       return;
     }
+
+    mPendingCategory.setVisible(true);
+    mPendingCategory.setTitle("⏳ Pending Changes (" + pendingList.size() + ")");
 
     // Match existing preferences in-place to completely prevent view destroying / flickering
     java.util.Map<String, Preference> existingMap = new java.util.HashMap<>();

@@ -17,7 +17,7 @@ public class SelfControlFocusIndexableFragment extends BaseIndexableFragment {
     indices.add(
         new PreferenceIndex(
             "panic_session_pref",
-            "Start Timed App Blocklist Session (Lockdown)",
+            "Timed App Blocklist / Panic Lock Session (Quick Tile)",
             fragmentName));
     indices.add(
         new PreferenceIndex(
@@ -42,7 +42,7 @@ public class SelfControlFocusIndexableFragment extends BaseIndexableFragment {
     indices.add(
         new PreferenceIndex(
             "daily_quotas",
-            "Daily App Usage Limits (Auto-Suspend Until Midnight)",
+            "Daily App & Group Quotas (Shared Time Limits)",
             fragmentName));
     return indices;
   }

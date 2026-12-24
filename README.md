@@ -2,7 +2,7 @@
 
 [![Pipeline Status](https://gitlab.com/blockerlab/coredpc/badges/main/pipeline.svg)](https://gitlab.com/blockerlab/coredpc/-/pipelines)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![GitLab Release](https://img.shields.io/badge/Releases-v9.1.0-green.svg)](https://gitlab.com/blockerlab/coredpc/-/releases)
+[![GitLab Release](https://img.shields.io/badge/Releases-v9.2.0-green.svg)](https://gitlab.com/blockerlab/coredpc/-/releases)
 
 **Local-first, zero-telemetry Android Device Owner self-control, DNS/content filter, browser hardener, and tamper-resistant commitment locker.**
 
@@ -163,7 +163,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-v9.1.0-direct.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-v9.2.0-direct.apk",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
 ```
@@ -183,7 +183,7 @@ If you already have `adb` installed and prefer running the commands manually:
    ```
 3. Install the APK, activate Device Owner, and grant permissions:
    ```console
-   adb install -r -d -g CoreDPC-v9.1.0-direct.apk
+   adb install -r -d -g CoreDPC-v9.2.0-direct.apk
    adb shell dpm set-device-owner com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver
    adb shell pm grant com.blockerlab.coredpc android.permission.WRITE_SECURE_SETTINGS
    adb shell appops set com.blockerlab.coredpc GET_USAGE_STATS allow
@@ -228,7 +228,7 @@ sha256sum -c SHA256SUMS.txt
 
 # 2. Verify APK signing certificate SHA-256 equals official CoreDPC release key:
 #    d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5
-apksigner verify --verbose --print-certs CoreDPC-v9.1.0-direct.apk
+apksigner verify --verbose --print-certs CoreDPC-v9.2.0-direct.apk
 ```
 
 ---

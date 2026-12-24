@@ -112,7 +112,7 @@ sha256_file() {
 
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> Running automated test suite..."
-  bazel test //:PendingChangeTest //:BooleanParserTest //:StringParserTest --test_output=errors
+  bazel test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
 fi
 
 build_and_sign_flavor() {

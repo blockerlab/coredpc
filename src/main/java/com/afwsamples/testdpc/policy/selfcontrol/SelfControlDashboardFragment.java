@@ -69,6 +69,7 @@ public class SelfControlDashboardFragment extends Fragment {
 
   private final Handler mUiHandler = new Handler(Looper.getMainLooper());
   private float mDensity = 1f;
+  private boolean mIsDarkTheme;
 
   private LinearLayout mMigrationCard;
   private TextView mMigrationTitle;
@@ -113,9 +114,10 @@ public class SelfControlDashboardFragment extends Fragment {
       LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
     Activity activity = getActivity();
     mDensity = activity.getResources().getDisplayMetrics().density;
+    mIsDarkTheme = SelfControlDialogUi.isDarkTheme(activity);
 
     ScrollView scroll = new ScrollView(activity);
-    scroll.setBackgroundColor(0xFFF1F5F9);
+    scroll.setBackgroundColor(mIsDarkTheme ? 0xFF0F172A : 0xFFF1F5F9);
     scroll.setFillViewport(true);
 
     LinearLayout root = new LinearLayout(activity);
@@ -125,9 +127,13 @@ public class SelfControlDashboardFragment extends Fragment {
     scroll.addView(root);
 
     // 0A. Legacy Bridge Mandatory Migration Card (com.afwsamples.testdpc -> com.blockerlab.coredpc)
-    mMigrationCard = createTintedCardContainer(activity, 0xFFFEF3C7, 0xFFF59E0B);
-    mMigrationTitle = createTitleTv(activity, 15.5f, 0xFF92400E);
-    mMigrationDetails = createBodyTv(activity, 13f, 0xFF78350F);
+    mMigrationCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF292011 : 0xFFFEF3C7,
+            mIsDarkTheme ? 0xFFB45309 : 0xFFF59E0B);
+    mMigrationTitle = createTitleTv(activity, 15.5f, mIsDarkTheme ? 0xFFFDE68A : 0xFF92400E);
+    mMigrationDetails = createBodyTv(activity, 13f, mIsDarkTheme ? 0xFFFCD34D : 0xFF78350F);
     mMigrationDetails.setPadding(0, dp(4), 0, dp(8));
     mMigrationBtn = createSubtleButton(activity, "🚀 Upgrade & Transfer Ownership →");
     mMigrationBtn.setOnClickListener(v -> showMigrationWizardDialog());
@@ -138,9 +144,13 @@ public class SelfControlDashboardFragment extends Fragment {
     root.addView(mMigrationCard, cardParams());
 
     // 0B. Post-Migration Checklist Card on com.blockerlab.coredpc
-    mPostMigrationCard = createTintedCardContainer(activity, 0xFFECFDF5, 0xFF10B981);
-    mPostMigrationTitle = createTitleTv(activity, 15.5f, 0xFF065F46);
-    mPostMigrationDetails = createBodyTv(activity, 13f, 0xFF047857);
+    mPostMigrationCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF0F291E : 0xFFECFDF5,
+            mIsDarkTheme ? 0xFF15803D : 0xFF10B981);
+    mPostMigrationTitle = createTitleTv(activity, 15.5f, mIsDarkTheme ? 0xFFA7F3D0 : 0xFF065F46);
+    mPostMigrationDetails = createBodyTv(activity, 13f, mIsDarkTheme ? 0xFF6EE7B7 : 0xFF047857);
     mPostMigrationDetails.setPadding(0, dp(4), 0, dp(8));
     mPostMigrationBtn = createSubtleButton(activity, "✅ Finish Migration & Remove Old App →");
     mPostMigrationBtn.setOnClickListener(v -> showPostMigrationChecklistDialog());
@@ -152,8 +162,8 @@ public class SelfControlDashboardFragment extends Fragment {
 
     // 1. Live Shield Health Hero Card
     mHealthCard = createCardContainer(activity);
-    mHealthTitle = createTitleTv(activity, 17f, 0xFF0F172A);
-    mHealthDetails = createBodyTv(activity, 13f, 0xFF475569);
+    mHealthTitle = createTitleTv(activity, 17f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
+    mHealthDetails = createBodyTv(activity, 13f, mIsDarkTheme ? 0xFFCBD5E1 : 0xFF475569);
     mHealthDetails.setPadding(0, dp(4), 0, dp(4));
     mHealthFixBtn = createSubtleButton(activity, "Enable Accessibility Guard…");
     mHealthFixBtn.setOnClickListener(
@@ -174,9 +184,13 @@ public class SelfControlDashboardFragment extends Fragment {
     root.addView(mHealthCard, cardParams());
 
     // 2. Profile Owner / Non-DO Protection Guide (shown when DO isn't active)
-    mAuthorityGuideCard = createTintedCardContainer(activity, 0xFFEFF6FF, 0xFFBFDBFE);
-    mAuthorityGuideTitle = createTitleTv(activity, 15f, 0xFF1E3A8A);
-    mAuthorityGuideDetails = createBodyTv(activity, 12.5f, 0xFF1E40AF);
+    mAuthorityGuideCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF172554 : 0xFFEFF6FF,
+            mIsDarkTheme ? 0xFF1D4ED8 : 0xFFBFDBFE);
+    mAuthorityGuideTitle = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFBFDBFE : 0xFF1E3A8A);
+    mAuthorityGuideDetails = createBodyTv(activity, 12.5f, mIsDarkTheme ? 0xFF93C5FD : 0xFF1E40AF);
     mAuthorityGuideDetails.setPadding(0, dp(3), 0, dp(6));
     mAuthorityGuideBtn = createSubtleButton(activity, "Configure Fallback Protections →");
     mAuthorityGuideBtn.setOnClickListener(
@@ -191,9 +205,13 @@ public class SelfControlDashboardFragment extends Fragment {
     root.addView(mAuthorityGuideCard, cardParams());
 
     // 3. Active Pending Countdown Card (visible only when changes queued)
-    mPendingCard = createTintedCardContainer(activity, 0xFFFFFBEB, 0xFFFDE68A);
-    mPendingTitle = createTitleTv(activity, 15f, 0xFF92400E);
-    mPendingDetails = createBodyTv(activity, 13f, 0xFF78350F);
+    mPendingCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF292011 : 0xFFFFFBEB,
+            mIsDarkTheme ? 0xFFB45309 : 0xFFFDE68A);
+    mPendingTitle = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFFDE68A : 0xFF92400E);
+    mPendingDetails = createBodyTv(activity, 13f, mIsDarkTheme ? 0xFFFCD34D : 0xFF78350F);
     mPendingDetails.setPadding(0, dp(3), 0, 0);
     mPendingCard.addView(mPendingTitle);
     mPendingCard.addView(mPendingDetails);
@@ -204,8 +222,12 @@ public class SelfControlDashboardFragment extends Fragment {
     root.addView(mPendingCard, cardParams());
 
     // 4. Running Focus / Kiosk Mini Card (visible only when active)
-    mFocusMiniCard = createTintedCardContainer(activity, 0xFFEEF2FF, 0xFFC7D2FE);
-    mFocusMiniText = createTitleTv(activity, 14f, 0xFF312E81);
+    mFocusMiniCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF1E1B4B : 0xFFEEF2FF,
+            mIsDarkTheme ? 0xFF4338CA : 0xFFC7D2FE);
+    mFocusMiniText = createTitleTv(activity, 14f, mIsDarkTheme ? 0xFFC7D2FE : 0xFF312E81);
     mFocusMiniCard.addView(mFocusMiniText);
     mFocusMiniCard.setOnClickListener(
         v -> {
@@ -217,7 +239,7 @@ public class SelfControlDashboardFragment extends Fragment {
 
     // 5. Quick Actions 2x2 Grid
     LinearLayout actionsCard = createCardContainer(activity);
-    TextView actionsHeader = createTitleTv(activity, 15f, 0xFF0F172A);
+    TextView actionsHeader = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
     actionsHeader.setText("Quick Actions");
     actionsHeader.setPadding(0, 0, 0, dp(8));
     actionsCard.addView(actionsHeader);
@@ -260,7 +282,7 @@ public class SelfControlDashboardFragment extends Fragment {
         activity,
         qaRow2,
         "⏱️ Focus Now",
-        "Timers & Kiosk mode",
+        "Panic Lock, Kiosk & Quotas",
         v -> {
           if (getActivity() instanceof PolicyManagementActivity) {
             ((PolicyManagementActivity) getActivity()).switchToFocusTab();
@@ -268,26 +290,6 @@ public class SelfControlDashboardFragment extends Fragment {
         });
     actionsCard.addView(qaRow2, qa2Lp);
     root.addView(actionsCard, cardParams());
-
-    // 6. All Shields Navigation Card
-    Button allShieldsBtn = new Button(activity);
-    allShieldsBtn.setAllCaps(false);
-    allShieldsBtn.setText("🛡️ Open All Shields & Fine-Tuning →");
-    allShieldsBtn.setTextSize(14f);
-    allShieldsBtn.setTypeface(null, Typeface.BOLD);
-    allShieldsBtn.setTextColor(Color.WHITE);
-    GradientDrawable btnBg = new GradientDrawable();
-    btnBg.setColor(0xFF3367D6);
-    btnBg.setCornerRadius(dp(12));
-    allShieldsBtn.setBackground(btnBg);
-    allShieldsBtn.setPadding(dp(16), dp(14), dp(16), dp(14));
-    allShieldsBtn.setOnClickListener(
-        v -> {
-          if (getActivity() instanceof PolicyManagementActivity) {
-            ((PolicyManagementActivity) getActivity()).switchToPoliciesTab();
-          }
-        });
-    root.addView(allShieldsBtn, cardParams());
 
     return scroll;
   }
@@ -350,8 +352,12 @@ public class SelfControlDashboardFragment extends Fragment {
                     : "Standard / Accessibility"));
 
     if (!hasPolicies) {
-      applyCardStyle(mHealthCard, Color.WHITE, 0xFFE2E8F0);
-      mHealthTitle.setTextColor(0xFF0F172A);
+      applyCardStyle(
+          mHealthCard,
+          mIsDarkTheme ? 0xFF1E293B : Color.WHITE,
+          mIsDarkTheme ? 0xFF334155 : 0xFFE2E8F0);
+      mHealthTitle.setTextColor(mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
+      mHealthDetails.setTextColor(mIsDarkTheme ? 0xFFCBD5E1 : 0xFF475569);
       mHealthTitle.setText("⚙️ Ready for Setup");
       mHealthDetails.setText(
           "Mode: "
@@ -359,8 +365,12 @@ public class SelfControlDashboardFragment extends Fragment {
               + "\nNo filters active yet. Tap 📖 App Tour & Setup below to understand every tool and pick a starter setup.\n• VPN Slot: Left Free for Your Apps");
       mHealthFixBtn.setVisibility(View.GONE);
     } else if (!a11yRunning) {
-      applyCardStyle(mHealthCard, 0xFFFEFCE8, 0xFFFACC15);
-      mHealthTitle.setTextColor(0xFF854D0E);
+      applyCardStyle(
+          mHealthCard,
+          mIsDarkTheme ? 0xFF2B240E : 0xFFFEFCE8,
+          mIsDarkTheme ? 0xFFCA8A04 : 0xFFFACC15);
+      mHealthTitle.setTextColor(mIsDarkTheme ? 0xFFFEF08A : 0xFF854D0E);
+      mHealthDetails.setTextColor(mIsDarkTheme ? 0xFFFDE047 : 0xFF713F12);
       mHealthTitle.setText("🟡 Shields Partial — Accessibility Off");
       mHealthDetails.setText(
           "Enterprise Browser & OS filters stay enforced ("
@@ -369,12 +379,20 @@ public class SelfControlDashboardFragment extends Fragment {
       mHealthFixBtn.setVisibility(View.VISIBLE);
     } else {
       if (delayMin == 0) {
-        applyCardStyle(mHealthCard, 0xFFFFFBEB, 0xFFF59E0B);
-        mHealthTitle.setTextColor(0xFF92400E);
+        applyCardStyle(
+            mHealthCard,
+            mIsDarkTheme ? 0xFF292011 : 0xFFFFFBEB,
+            mIsDarkTheme ? 0xFFB45309 : 0xFFF59E0B);
+        mHealthTitle.setTextColor(mIsDarkTheme ? 0xFFFDE68A : 0xFF92400E);
+        mHealthDetails.setTextColor(mIsDarkTheme ? 0xFFFCD34D : 0xFF78350F);
         mHealthTitle.setText("⚠️ Protection Active (0m Cooldown)");
       } else {
-        applyCardStyle(mHealthCard, 0xFFF0FDF4, 0xFF86EFAC);
-        mHealthTitle.setTextColor(0xFF065F46);
+        applyCardStyle(
+            mHealthCard,
+            mIsDarkTheme ? 0xFF0F291E : 0xFFF0FDF4,
+            mIsDarkTheme ? 0xFF15803D : 0xFF86EFAC);
+        mHealthTitle.setTextColor(mIsDarkTheme ? 0xFFA7F3D0 : 0xFF065F46);
+        mHealthDetails.setTextColor(mIsDarkTheme ? 0xFF6EE7B7 : 0xFF047857);
         mHealthTitle.setText("✅ Protection Active");
       }
       String cooldownStr =
@@ -959,7 +977,10 @@ public class SelfControlDashboardFragment extends Fragment {
   }
 
   private LinearLayout createCardContainer(Activity activity) {
-    return createTintedCardContainer(activity, Color.WHITE, 0xFFE2E8F0);
+    return createTintedCardContainer(
+        activity,
+        mIsDarkTheme ? 0xFF1E293B : Color.WHITE,
+        mIsDarkTheme ? 0xFF334155 : 0xFFE2E8F0);
   }
 
   private LinearLayout createTintedCardContainer(
@@ -1029,16 +1050,16 @@ public class SelfControlDashboardFragment extends Fragment {
     LinearLayout tile = new LinearLayout(activity);
     tile.setOrientation(LinearLayout.VERTICAL);
     GradientDrawable bg = new GradientDrawable();
-    bg.setColor(0xFFF8FAFC);
+    bg.setColor(mIsDarkTheme ? 0xFF0F172A : 0xFFF8FAFC);
     bg.setCornerRadius(dp(10));
-    bg.setStroke(Math.max(1, dp(1)), 0xFFE2E8F0);
+    bg.setStroke(Math.max(1, dp(1)), mIsDarkTheme ? 0xFF334155 : 0xFFE2E8F0);
     tile.setBackground(bg);
     tile.setPadding(dp(12), dp(10), dp(12), dp(10));
     tile.setOnClickListener(clickListener);
 
-    TextView t = createTitleTv(activity, 13.5f, 0xFF0F172A);
+    TextView t = createTitleTv(activity, 13.5f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
     t.setText(title);
-    TextView s = createBodyTv(activity, 11.5f, 0xFF64748B);
+    TextView s = createBodyTv(activity, 11.5f, mIsDarkTheme ? 0xFF94A3B8 : 0xFF64748B);
     s.setText(subtitle);
     s.setPadding(0, dp(2), 0, 0);
     tile.addView(t);

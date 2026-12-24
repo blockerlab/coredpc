@@ -91,8 +91,32 @@ public abstract class BaseSearchablePolicyPreferenceFragment extends PreferenceF
   @Override
   @SuppressWarnings("rawtypes")
   protected RecyclerView.Adapter onCreateAdapter(PreferenceScreen preferenceScreen) {
+    if (!TextUtils.isEmpty(mPreferenceKey)) {
+      expandGroupContainingKey(preferenceScreen, mPreferenceKey);
+    }
     mAdapter = new HighlightablePreferenceGroupAdapter(preferenceScreen);
     return mAdapter;
+  }
+
+  private static boolean expandGroupContainingKey(PreferenceGroup group, String targetKey) {
+    if (group == null || TextUtils.isEmpty(targetKey)) {
+      return false;
+    }
+    boolean foundInSubtree = false;
+    for (int i = 0; i < group.getPreferenceCount(); i++) {
+      Preference child = group.getPreference(i);
+      if (targetKey.equals(child.getKey())) {
+        foundInSubtree = true;
+      } else if (child instanceof PreferenceGroup) {
+        if (expandGroupContainingKey((PreferenceGroup) child, targetKey)) {
+          foundInSubtree = true;
+        }
+      }
+    }
+    if (foundInSubtree && group.getInitialExpandedChildrenCount() != Integer.MAX_VALUE) {
+      group.setInitialExpandedChildrenCount(Integer.MAX_VALUE);
+    }
+    return foundInSubtree;
   }
 
   @Override // from Fragment
@@ -133,16 +157,23 @@ public abstract class BaseSearchablePolicyPreferenceFragment extends PreferenceF
   }
 
   private void highlightPreference(String key) {
-    final int position = canUseListViewForHighLighting(key);
+    int position = canUseListViewForHighLighting(key);
+    if (position < 0 && getPreferenceScreen() != null) {
+      if (expandGroupContainingKey(getPreferenceScreen(), key) && mAdapter != null) {
+        mAdapter.onPreferenceHierarchyChange(getPreferenceScreen());
+        position = canUseListViewForHighLighting(key);
+      }
+    }
     if (position >= 0) {
+      final int targetPosition = position;
       mPreferenceHighlighted = true;
-      mLayoutManager.scrollToPosition(position);
+      mLayoutManager.scrollToPosition(targetPosition);
       getView()
           .postDelayed(
               new Runnable() {
                 @Override
                 public void run() {
-                  mAdapter.highlight(position);
+                  mAdapter.highlight(targetPosition);
                 }
               },
               DELAY_HIGHLIGHT_DURATION_MILLIS);

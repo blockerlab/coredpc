@@ -162,7 +162,7 @@ public final class SelfControlOnboardingDialog {
                   density,
                   "🌐 DNS, SafeSearch & Browser Rules:\n"
                       + "• CleanBrowsing DNS + Chrome URLBlocklist block 22,300+ adult/proxy sites & enforce Incognito Off, SafeSearch, and Browser YouTube Restricted Mode.\n"
-                      + "• Search Engine Control: Pick Strict Allowlist (Recommended) to allow only chosen search engines (e.g. Google/DuckDuckGo) and block 720+ unfiltered engines.");
+                      + "• Search Engine Control: Blocks 720+ unfiltered/proxy search engines by default while keeping SafeSearch-locked major engines (or switch to Strict Allowlist to allow only the engines you pick).");
 
               addInfoCard(
                   activity,
@@ -207,9 +207,10 @@ public final class SelfControlOnboardingDialog {
                   activity,
                   bodyContainer,
                   density,
-                  "🛡️ Guardian Mode & ⏱️ Focus Tab:\n"
-                      + "• Protect companion accountability/blocker apps against uninstall, force-stop, or revoking permissions.\n"
-                      + "• Use the ⏱️ Focus tab for app schedules, daily time quotas, Panic Lock, or timed Kiosk lock.");
+                  "🛡️ Guardian Mode, ⏱️ Focus & Accountability:\n"
+                      + "• Guardian Mode: Protects companion blocker/accountability apps against uninstall, force-stop, or revoking permissions.\n"
+                      + "• ⏱️ Focus Tab, Quick Tile & NFC Lock: Set recurring schedules, shared App-Group Quotas (e.g. 25m combined across social apps), Strict Kiosk mode, Physical NFC Tag Lock/Unlock, or tap the Panic Lock Quick Settings Tile.\n"
+                      + "• ⚙️ Settings (gear icon): Set Minimum Delays, opt-in ntfy.sh / Webhook accountability alerts, and export/restore JSON or Drive backups.");
             } else {
               stepBadge.setText("STEP 5 OF 5 • STARTER SETUP & TESTING DELAY");
               stepTitle.setText("Choose Starter Profile & Cooldown");

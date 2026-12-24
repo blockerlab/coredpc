@@ -67,6 +67,10 @@ import com.afwsamples.testdpc.PolicyManagementActivity;
 import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.NotificationUtil;
 import com.afwsamples.testdpc.common.Util;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
+import com.afwsamples.testdpc.policy.selfcontrol.nfc.NfcTagLockManager;
+import com.afwsamples.testdpc.policy.selfcontrol.panic.PanicLockManager;
+import com.afwsamples.testdpc.policy.selfcontrol.quota.AppQuotaManager;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -314,11 +318,21 @@ public class SelfControlManager {
   private static final String KEY_ALLOWED_UNMANAGED_BROWSERS = "allowed_unmanaged_browsers";
   private static final String KEY_UNMANAGED_CURRENTLY_SUSPENDED = "unmanaged_currently_suspended";
   private static final String KEY_NAMED_SCHEDULES_JSON = "named_schedules_json";
-  private static final String KEY_DAILY_QUOTAS_JSON = "daily_quotas_json";
-  private static final String KEY_QUOTA_SUSPENDED_TODAY = "quota_suspended_today";
-  private static final String KEY_PANIC_LOCK_END_MILLIS = "panic_lock_end_millis";
-  private static final String KEY_PANIC_LOCK_PACKAGES = "panic_lock_packages";
-  private static final String KEY_PANIC_CURRENTLY_SUSPENDED = "panic_currently_suspended";
+  public static final String KEY_DAILY_QUOTAS_JSON = "daily_quotas_json";
+  public static final String KEY_QUOTA_GROUPS_JSON = "daily_quota_groups_json";
+  public static final String KEY_QUOTA_SUSPENDED_TODAY = "quota_suspended_today";
+  public static final String KEY_PANIC_LOCK_END_MILLIS = "panic_lock_end_millis";
+  public static final String KEY_PANIC_LOCK_PACKAGES = "panic_lock_packages";
+  public static final String KEY_PANIC_CURRENTLY_SUSPENDED = "panic_currently_suspended";
+  public static final String KEY_PANIC_TILE_DURATION_MINUTES = "panic_tile_duration_minutes";
+  public static final String KEY_NFC_REGISTERED_TAGS_JSON = "nfc_registered_tags_json";
+  public static final String KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED = "panic_lock_nfc_unlock_enabled";
+  public static final String KEY_KIOSK_NFC_UNLOCK_ENABLED = "kiosk_nfc_unlock_enabled";
+  public static final String KEY_ACCOUNTABILITY_ALERTS_JSON = "accountability_alerts_config_json";
+  public static final String KEY_ACCOUNTABILITY_ALERT_OUTBOX_JSON =
+      "accountability_alert_outbox_json";
+  public static final String KEY_ACCOUNTABILITY_ALERT_THROTTLE_JSON =
+      "accountability_alert_throttle_json";
   private static final String KEY_MANUALLY_SUSPENDED_PACKAGES = "manually_suspended_packages";
   private static final String KEY_ACCESSIBILITY_TAMPER_SUSPENDED = "accessibility_tamper_suspended";
   private static final String KEY_PROTECTED_COMPANION_APPS = "protected_companion_apps";
@@ -503,6 +517,7 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG = "set_github_update_config";
   public static final String ACTION_TYPE_SET_PANIC_LOCK_PACKAGES = "set_panic_lock_packages";
   public static final String ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS = "set_guardian_app_options";
+  public static final String ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS = "set_accountability_alerts";
 
   private static final String KEY_MONOTONIC_ANCHORS_JSON = "monotonic_anchors_json";
 
@@ -682,7 +697,7 @@ public class SelfControlManager {
     }
   }
 
-  static SharedPreferences getPrefs(Context context) {
+  public static SharedPreferences getPrefs(Context context) {
     Context appContext = context.getApplicationContext();
     if (appContext == null) {
       appContext = context;
@@ -1237,6 +1252,7 @@ public class SelfControlManager {
       case ACTION_TYPE_RESTORE_BACKUP:
       case ACTION_TYPE_TRANSFER_OWNERSHIP:
       case ACTION_TYPE_CLEAR_PASSCODE:
+      case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
         return "baseline_vault_self";
 
       default:
@@ -1519,6 +1535,7 @@ public class SelfControlManager {
     reconcileDailyQuotas(context);
     reconcileAccessibilityTamperGuard(context);
     reconcilePrivateDns(context);
+    AccountabilityAlertManager.flushPendingAlertsAsync(context);
     checkAndNotifyZeroDelay(context);
     ensureManualSuspendedMigrated(context);
 
@@ -1783,7 +1800,7 @@ public class SelfControlManager {
   }
 
   @TargetApi(VERSION_CODES.N)
-  private static void unsuspendPackagesIfUnheld(Context context, Collection<String> packages) {
+  public static void unsuspendPackagesIfUnheld(Context context, Collection<String> packages) {
     if (Util.SDK_INT < VERSION_CODES.N || packages == null || packages.isEmpty()) {
       return;
     }
@@ -4297,6 +4314,10 @@ public class SelfControlManager {
           }
         }
         prefs.edit().putStringSet(KEY_ACCESSIBILITY_TAMPER_SUSPENDED, suspendedByTamper).apply();
+        AccountabilityAlertManager.notifyTamperAttempt(
+            context,
+            "a11y_tamper_lockout",
+            "Accessibility Guard disabled or unbound — tamper lockout engaged");
       }
     }
   }
@@ -6322,6 +6343,14 @@ public class SelfControlManager {
    * Returns all installed browsers on the device that are NOT in our managed Chromium browser list
    * (combining {@link #KNOWN_UNMANAGED_OR_PROXY_BROWSERS} and dynamic HTTP/HTTPS intent resolvers).
    */
+  public static Set<String> getDefaultBrowserPackagesForLockdown(Context context) {
+    Set<String> defaults = new HashSet<>(Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES));
+    defaults.remove("com.google.android.webview");
+    defaults.remove("com.android.webview");
+    defaults.addAll(getInstalledUnmanagedBrowsers(context));
+    return defaults;
+  }
+
   public static Set<String> getInstalledUnmanagedBrowsers(Context context) {
     Set<String> managedSet = new HashSet<>(Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES));
     managedSet.add(context.getPackageName());
@@ -6660,42 +6689,15 @@ public class SelfControlManager {
   // --- Daily Screen-Time Quotas ("Max X Minutes/Day" Auto-Suspend) ---
 
   public static Map<String, Integer> getDailyQuotasMap(Context context) {
-    String raw = getPrefs(context).getString(KEY_DAILY_QUOTAS_JSON, "{}");
-    Map<String, Integer> map = new HashMap<>();
-    try {
-      JSONObject obj = new JSONObject(raw);
-      Iterator<String> keys = obj.keys();
-      while (keys.hasNext()) {
-        String pkg = keys.next();
-        int mins = obj.optInt(pkg, 0);
-        if (mins > 0) {
-          map.put(pkg, mins);
-        }
-      }
-    } catch (JSONException e) {
-      Log.w(TAG, "Failed parsing daily quotas JSON", e);
-    }
-    return map;
+    return AppQuotaManager.getEffectiveDailyQuotasMap(context);
   }
 
   public static String serializeDailyQuotasMap(Map<String, Integer> map) {
-    JSONObject obj = new JSONObject();
-    for (Map.Entry<String, Integer> e : map.entrySet()) {
-      if (e.getValue() != null && e.getValue() > 0) {
-        try {
-          obj.put(e.getKey(), e.getValue());
-        } catch (JSONException err) {
-          Log.w(TAG, "Failed serializing daily quota for " + e.getKey(), err);
-        }
-      }
-    }
-    return obj.toString();
+    return AppQuotaManager.serializeLegacyDailyQuotasMap(map);
   }
 
   public static void setDailyQuotasDirect(Context context, String rawJson) {
-    getPrefs(context).edit().putString(KEY_DAILY_QUOTAS_JSON, rawJson).apply();
-    removePendingChange(context, ACTION_TYPE_SET_DAILY_QUOTAS);
-    reconcileDailyQuotas(context);
+    AppQuotaManager.setDailyQuotasDirect(context, rawJson);
   }
 
   public static boolean hasUsageStatsPermission(Context context) {
@@ -6845,122 +6847,30 @@ public class SelfControlManager {
   }
 
   public static long getTodayForegroundMinutes(Context context, String packageName) {
-    UsageStatsManager usm =
-        (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
-    if (usm == null) {
-      return 0L;
-    }
-    Calendar cal = Calendar.getInstance();
-    cal.set(Calendar.HOUR_OF_DAY, 0);
-    cal.set(Calendar.MINUTE, 0);
-    cal.set(Calendar.SECOND, 0);
-    cal.set(Calendar.MILLISECOND, 0);
-    long startOfDay = cal.getTimeInMillis();
-    long now = System.currentTimeMillis();
-    Map<String, UsageStats> stats = usm.queryAndAggregateUsageStats(startOfDay, now);
-    if (stats == null) {
-      return 0L;
-    }
-    UsageStats us = stats.get(packageName);
-    if (us == null) {
-      return 0L;
-    }
-    return TimeUnit.MILLISECONDS.toMinutes(us.getTotalTimeInForeground());
+    return AppQuotaManager.getTodayForegroundMinutes(context, packageName);
   }
 
   @TargetApi(VERSION_CODES.N)
   public static void reconcileDailyQuotas(Context context) {
-    if (Util.SDK_INT < VERSION_CODES.N) {
-      return;
-    }
-    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
-      return;
-    }
-    SharedPreferences prefs = getPrefs(context);
-    Map<String, Integer> quotas = getDailyQuotasMap(context);
-    Set<String> suspendedByQuota =
-        new HashSet<>(prefs.getStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()));
-    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-
-    if (quotas.isEmpty()) {
-      if (!suspendedByQuota.isEmpty()) {
-        prefs.edit().putStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet()).apply();
-        unsuspendPackagesIfUnheld(context, suspendedByQuota);
-      }
-      return;
-    }
-
-    if (!hasUsageStatsPermission(context)) {
-      Log.w(
-          TAG,
-          "Daily Quotas active but Usage Access permission is missing! "
-              + "Retaining suspensions to prevent quota bypass.");
-      return;
-    }
-
-    for (Map.Entry<String, Integer> entry : quotas.entrySet()) {
-      String pkg = entry.getKey();
-      int limitMin = entry.getValue();
-      long usedMin = getTodayForegroundMinutes(context, pkg);
-      if (usedMin >= limitMin) {
-        try {
-          if (!dpm.isPackageSuspended(admin, pkg)) {
-            dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
-          }
-          suspendedByQuota.add(pkg);
-        } catch (Exception e) {
-          Log.w(TAG, "Failed suspending quota-exceeded package: " + pkg, e);
-        }
-      }
-    }
-
-    List<String> toRelease = new ArrayList<>();
-    for (String prevPkg : new HashSet<>(suspendedByQuota)) {
-      Integer limitMin = quotas.get(prevPkg);
-      if (limitMin == null || getTodayForegroundMinutes(context, prevPkg) < limitMin) {
-        suspendedByQuota.remove(prevPkg);
-        toRelease.add(prevPkg);
-      }
-    }
-    prefs.edit().putStringSet(KEY_QUOTA_SUSPENDED_TODAY, suspendedByQuota).apply();
-    unsuspendPackagesIfUnheld(context, toRelease);
+    AppQuotaManager.reconcileDailyQuotas(context);
   }
 
   // --- One-Tap Immediate Device Lockdown ---
 
   public static long getPanicLockEndMillis(Context context) {
-    return getPrefs(context).getLong(KEY_PANIC_LOCK_END_MILLIS, 0L);
+    return PanicLockManager.getPanicLockEndMillis(context);
   }
 
   public static boolean isPanicLockActive(Context context) {
-    return getPanicLockEndMillis(context) > System.currentTimeMillis();
+    return PanicLockManager.isPanicLockActive(context);
   }
 
   public static Set<String> getPanicLockPackages(Context context) {
-    Set<String> saved =
-        getPrefs(context).getStringSet(KEY_PANIC_LOCK_PACKAGES, Collections.emptySet());
-    if (!saved.isEmpty()) {
-      return new HashSet<>(saved);
-    }
-    // Default Panic Lock targets: all installed browsers + common social/video apps
-    Set<String> defaults = new HashSet<>(Arrays.asList(BROWSER_AND_WEBVIEW_PACKAGES));
-    defaults.remove("com.google.android.webview");
-    defaults.remove("com.android.webview");
-    defaults.addAll(getInstalledUnmanagedBrowsers(context));
-    defaults.add("com.google.android.youtube");
-    defaults.add("com.instagram.android");
-    defaults.add("com.zhiliaoapp.musically");
-    defaults.add("com.ss.android.ugc.trill");
-    defaults.add("com.twitter.android");
-    defaults.add("com.reddit.frontpage");
-    defaults.add("org.telegram.messenger");
-    defaults.add("org.telegram.messenger.web");
-    return defaults;
+    return PanicLockManager.getPanicLockPackages(context);
   }
 
   public static void setPanicLockPackagesDirect(Context context, Set<String> packages) {
-    getPrefs(context).edit().putStringSet(KEY_PANIC_LOCK_PACKAGES, new HashSet<>(packages)).apply();
+    PanicLockManager.setPanicLockPackagesDirect(context, packages);
   }
 
   /**
@@ -7163,9 +7073,7 @@ public class SelfControlManager {
   }
 
   public static int autoPopulatePanicLockTargets(Context context) {
-    Set<String> detected = autoDetectDistractionApps(context);
-    setPanicLockPackagesDirect(context, detected);
-    return detected.size();
+    return PanicLockManager.autoPopulatePanicLockTargets(context);
   }
 
   public static int autoPopulateKioskAllowedApps(Context context) {
@@ -7176,72 +7084,27 @@ public class SelfControlManager {
 
   @TargetApi(VERSION_CODES.N)
   public static void startPanicLockDirect(Context context, int durationMinutes) {
-    long endMillis =
-        System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(Math.max(1, durationMinutes));
-    getPrefs(context).edit().putLong(KEY_PANIC_LOCK_END_MILLIS, endMillis).apply();
-    reconcilePanicLock(context);
-    scheduleNextExactReconcileAlarm(context);
+    PanicLockManager.startPanicLockDirect(context, durationMinutes);
   }
 
   @TargetApi(VERSION_CODES.N)
   public static void extendPanicLockDirect(Context context, int durationMinutes) {
-    long currentEnd = Math.max(System.currentTimeMillis(), getPanicLockEndMillis(context));
-    long newEnd = currentEnd + TimeUnit.MINUTES.toMillis(Math.max(1, durationMinutes));
-    getPrefs(context).edit().putLong(KEY_PANIC_LOCK_END_MILLIS, newEnd).apply();
-    reconcilePanicLock(context);
-    scheduleNextExactReconcileAlarm(context);
+    PanicLockManager.extendPanicLockDirect(context, durationMinutes);
   }
 
   @TargetApi(VERSION_CODES.N)
   public static void setPanicLockEndMillisDirect(Context context, long endMillis) {
-    getPrefs(context).edit().putLong(KEY_PANIC_LOCK_END_MILLIS, Math.max(0L, endMillis)).apply();
-    reconcilePanicLock(context);
-    scheduleNextExactReconcileAlarm(context);
+    PanicLockManager.setPanicLockEndMillisDirect(context, endMillis);
   }
 
   @TargetApi(VERSION_CODES.N)
   public static void clearPanicLockDirect(Context context) {
-    getPrefs(context).edit().putLong(KEY_PANIC_LOCK_END_MILLIS, 0L).apply();
-    reconcilePanicLock(context);
+    PanicLockManager.clearPanicLockDirect(context);
   }
 
   @TargetApi(VERSION_CODES.N)
   public static void reconcilePanicLock(Context context) {
-    if (Util.SDK_INT < VERSION_CODES.N) {
-      return;
-    }
-    if (!Util.isDeviceOwner(context) && !Util.isProfileOwner(context)) {
-      return;
-    }
-    SharedPreferences prefs = getPrefs(context);
-    DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
-    ComponentName admin = DeviceAdminReceiver.getComponentName(context);
-    Set<String> suspendedByPanic =
-        new HashSet<>(prefs.getStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet()));
-
-    if (isPanicLockActive(context)) {
-      for (String pkg : getPanicLockPackages(context)) {
-        if (isExemptSystemPackage(context, pkg)) {
-          continue;
-        }
-        try {
-          if (!dpm.isPackageSuspended(admin, pkg)) {
-            dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
-          }
-          suspendedByPanic.add(pkg);
-        } catch (Exception e) {
-          Log.w(TAG, "Failed suspending panic target pkg: " + pkg, e);
-        }
-      }
-      prefs.edit().putStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, suspendedByPanic).apply();
-    } else if (!suspendedByPanic.isEmpty()) {
-      prefs
-          .edit()
-          .putStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet())
-          .putLong(KEY_PANIC_LOCK_END_MILLIS, 0L)
-          .apply();
-      unsuspendPackagesIfUnheld(context, suspendedByPanic);
-    }
+    PanicLockManager.reconcilePanicLock(context);
   }
 
   public static String getBlockedSettingsSectionsRaw(Context context) {
@@ -9852,6 +9715,12 @@ public class SelfControlManager {
 
   @TargetApi(VERSION_CODES.P)
   public static void startTimedKioskSession(Context context, int durationMinutes) {
+    startTimedKioskSession(context, durationMinutes, false);
+  }
+
+  @TargetApi(VERSION_CODES.P)
+  public static void startTimedKioskSession(
+      Context context, int durationMinutes, boolean allowNfcUnlock) {
     if (!Util.isDeviceOwner(context)) {
       return;
     }
@@ -9890,12 +9759,20 @@ public class SelfControlManager {
       return;
     }
     long endMillis = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(durationMinutes);
-    getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, endMillis).apply();
+    getPrefs(context)
+        .edit()
+        .putLong(KEY_KIOSK_END_MILLIS, endMillis)
+        .putBoolean(KEY_KIOSK_NFC_UNLOCK_ENABLED, allowNfcUnlock)
+        .apply();
     scheduleNextExactReconcileAlarm(context);
   }
 
   public static void clearKioskSession(Context context) {
-    getPrefs(context).edit().putLong(KEY_KIOSK_END_MILLIS, 0L).apply();
+    getPrefs(context)
+        .edit()
+        .putLong(KEY_KIOSK_END_MILLIS, 0L)
+        .putBoolean(KEY_KIOSK_NFC_UNLOCK_ENABLED, false)
+        .apply();
     if (Util.isDeviceOwner(context)) {
       DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
       ComponentName admin = DeviceAdminReceiver.getComponentName(context);
@@ -10530,6 +10407,7 @@ public class SelfControlManager {
     }
     clearKioskSession(context);
     removePendingChange(context, ACTION_TYPE_EMERGENCY_RESET);
+    AccountabilityAlertManager.notifyEmergencyResetBeforePrefsClear(context);
 
     // Reset preferences
     getPrefs(context).edit().clear().apply();
@@ -10999,6 +10877,7 @@ public class SelfControlManager {
       JSONObject root = new JSONObject(raw);
       root.put(id, change.toJson());
       prefs.edit().putString(KEY_PENDING_CHANGES_JSON, root.toString()).apply();
+      AccountabilityAlertManager.notifyCooldownRequested(context, displayTitle, customDelayMillis);
     } catch (JSONException e) {
       Log.e(TAG, "Failed to save pending change", e);
     }
@@ -11579,10 +11458,22 @@ public class SelfControlManager {
           success = true;
         }
         break;
+
+      case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+        AccountabilityAlertManager.setConfigDirect(context, change.targetValue);
+        success = true;
+        break;
     }
 
     if (success) {
       removePendingChange(context, change.id);
+      if (bypassTimerWithPasscode) {
+        AccountabilityAlertManager.notifyPasscodeUsed(
+            context, "Applied pending change: " + change.displayTitle);
+      } else if (!ACTION_TYPE_REMOVE_DEVICE_OWNER.equals(change.actionType)
+          && !ACTION_TYPE_EMERGENCY_RESET.equals(change.actionType)) {
+        AccountabilityAlertManager.notifyCooldownConfirmed(context, change.displayTitle);
+      }
       if (!ACTION_TYPE_REMOVE_DEVICE_OWNER.equals(change.actionType)
           && !ACTION_TYPE_EMERGENCY_RESET.equals(change.actionType)) {
         triggerAutoBackupSync(context);
@@ -12164,6 +12055,8 @@ public class SelfControlManager {
         return "Browser & WebView Policy";
       case ACTION_TYPE_SET_GITHUB_UPDATE_CONFIG:
         return "App Update Configuration";
+      case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+        return "Accountability Partner Alerts";
       default:
         return change.displayTitle != null ? change.displayTitle : change.actionType;
     }
@@ -12348,7 +12241,18 @@ public class SelfControlManager {
               "Removing");
         }
 
+        case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+          return AccountabilityAlertManager.formatConfigDiffSummary(
+              AccountabilityAlertManager.getConfig(context),
+              AccountabilityAlertManager.AlertConfig.fromJson(change.targetValue));
+
         case ACTION_TYPE_SET_DAILY_QUOTAS: {
+          if (change.targetValue != null && change.targetValue.trim().startsWith("[")) {
+            return AppQuotaManager.formatGroupsDiffInline(
+                AppQuotaManager.getQuotaGroups(context),
+                AppQuotaManager.parseGroupsJson(change.targetValue),
+                pkg -> getAppLabel(context, pkg));
+          }
           Map<String, Integer> cur = getDailyQuotasMap(context);
           Map<String, Integer> req = parseDailyQuotasJsonString(change.targetValue);
           Set<String> keys = new TreeSet<>(cur.keySet());
@@ -12631,6 +12535,12 @@ public class SelfControlManager {
     try {
       ItemLabelResolver fullAppResolver = pkg -> formatAppLabelWithPackage(context, pkg);
       switch (change.actionType != null ? change.actionType : "") {
+        case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+          body =
+              AccountabilityAlertManager.formatConfigDiffSummary(
+                  AccountabilityAlertManager.getConfig(context),
+                  AccountabilityAlertManager.AlertConfig.fromJson(change.targetValue));
+          break;
         case ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES:
           body =
               formatSetDiffDetailBlock(
@@ -12809,12 +12719,20 @@ public class SelfControlManager {
         }
 
         case ACTION_TYPE_SET_DAILY_QUOTAS:
-          body =
-              formatMapDiffDetailBlock(
-                  getDailyQuotasMap(context),
-                  parseDailyQuotasJsonString(change.targetValue),
-                  fullAppResolver,
-                  "min/day");
+          if (change.targetValue != null && change.targetValue.trim().startsWith("[")) {
+            body =
+                AppQuotaManager.formatGroupsDiffDetail(
+                    AppQuotaManager.getQuotaGroups(context),
+                    AppQuotaManager.parseGroupsJson(change.targetValue),
+                    pkg -> getAppLabel(context, pkg));
+          } else {
+            body =
+                formatMapDiffDetailBlock(
+                    getDailyQuotasMap(context),
+                    parseDailyQuotasJsonString(change.targetValue),
+                    fullAppResolver,
+                    "min/day");
+          }
           break;
 
         case ACTION_TYPE_SET_PACK_SUB_CATEGORIES: {
@@ -13065,6 +12983,9 @@ public class SelfControlManager {
       root.put(KEY_SCHEDULE_PACKAGES, new JSONArray(getScheduledPackages(context)));
       root.put(KEY_NAMED_SCHEDULES_JSON, prefs.getString(KEY_NAMED_SCHEDULES_JSON, "[]"));
       root.put(KEY_DAILY_QUOTAS_JSON, prefs.getString(KEY_DAILY_QUOTAS_JSON, "{}"));
+      root.put(
+          KEY_QUOTA_GROUPS_JSON,
+          AppQuotaManager.serializeGroups(AppQuotaManager.getQuotaGroups(context)));
 
       root.put(KEY_BROWSER_DISABLE_INCOGNITO, isBrowserIncognitoDisabled(context));
       root.put(KEY_BROWSER_SAFE_SEARCH, isBrowserSafeSearchForced(context));
@@ -13104,6 +13025,14 @@ public class SelfControlManager {
           new JSONArray(getAllowedUnmanagedBrowsers(context)));
       root.put(KEY_KIOSK_ALLOWED_PACKAGES, new JSONArray(getKioskAllowedPackages(context)));
       root.put(KEY_PANIC_LOCK_PACKAGES, new JSONArray(getPanicLockPackages(context)));
+      root.put(
+          KEY_PANIC_TILE_DURATION_MINUTES, PanicLockManager.getQuickTileDurationMinutes(context));
+      root.put(
+          KEY_NFC_REGISTERED_TAGS_JSON,
+          NfcTagLockManager.serializeTags(NfcTagLockManager.getRegisteredTags(context)));
+      root.put(
+          KEY_ACCOUNTABILITY_ALERTS_JSON,
+          AccountabilityAlertManager.getConfig(context).toJson(false));
       root.put(KEY_PROTECTED_COMPANION_APPS, new JSONArray(getProtectedCompanionApps(context)));
       root.put(KEY_PROTECTED_GUARD_BOX_ACTION, getProtectedGuardBoxAction(context));
       root.put(KEY_BLOCK_SHORTS_REELS, isShortsAndReelsBlocked(context));
@@ -13332,8 +13261,18 @@ public class SelfControlManager {
       if (root.has(KEY_NAMED_SCHEDULES_JSON)) {
         editor.putString(KEY_NAMED_SCHEDULES_JSON, root.optString(KEY_NAMED_SCHEDULES_JSON, "[]"));
       }
-      if (root.has(KEY_DAILY_QUOTAS_JSON)) {
+      if (root.has(KEY_QUOTA_GROUPS_JSON)) {
+        String importedGroupsRaw = root.optString(KEY_QUOTA_GROUPS_JSON, "[]");
+        List<AppQuotaManager.AppQuotaGroup> importedGroups =
+            AppQuotaManager.parseGroupsJson(importedGroupsRaw);
+        editor.putString(KEY_QUOTA_GROUPS_JSON, AppQuotaManager.serializeGroups(importedGroups));
+        editor.putString(
+            KEY_DAILY_QUOTAS_JSON,
+            AppQuotaManager.serializeLegacyDailyQuotasMap(
+                AppQuotaManager.buildSingleAppMirrorMap(importedGroups)));
+      } else if (root.has(KEY_DAILY_QUOTAS_JSON)) {
         editor.putString(KEY_DAILY_QUOTAS_JSON, root.optString(KEY_DAILY_QUOTAS_JSON, "{}"));
+        editor.remove(KEY_QUOTA_GROUPS_JSON);
       }
 
       if (root.has(KEY_BROWSER_DISABLE_INCOGNITO)) {
@@ -13683,6 +13622,43 @@ public class SelfControlManager {
         editor.putStringSet(
             KEY_PANIC_LOCK_PACKAGES, jsonArrayToSet(root.optJSONArray(KEY_PANIC_LOCK_PACKAGES)));
       }
+      if (root.has(KEY_PANIC_TILE_DURATION_MINUTES)) {
+        editor.putInt(
+            KEY_PANIC_TILE_DURATION_MINUTES,
+            PanicLockManager.clampQuickTileDurationMinutes(
+                root.optInt(
+                    KEY_PANIC_TILE_DURATION_MINUTES,
+                    PanicLockManager.DEFAULT_QUICK_TILE_DURATION_MINUTES)));
+      }
+      if (root.has(KEY_NFC_REGISTERED_TAGS_JSON)) {
+        List<NfcTagLockManager.RegisteredNfcTag> importedTags =
+            NfcTagLockManager.parseTagsJson(root.optString(KEY_NFC_REGISTERED_TAGS_JSON, "[]"));
+        editor.putString(KEY_NFC_REGISTERED_TAGS_JSON, NfcTagLockManager.serializeTags(importedTags));
+      }
+      if (root.has(KEY_ACCOUNTABILITY_ALERTS_JSON)) {
+        AccountabilityAlertManager.AlertConfig currentAlertCfg =
+            AccountabilityAlertManager.getConfig(context);
+        AccountabilityAlertManager.AlertConfig importedAlertCfg =
+            AccountabilityAlertManager.AlertConfig.fromJson(
+                root.optString(KEY_ACCOUNTABILITY_ALERTS_JSON, ""));
+        String preservedToken =
+            importedAlertCfg.bearerToken.isEmpty()
+                    && currentAlertCfg.endpointUrl.equals(importedAlertCfg.endpointUrl)
+                ? currentAlertCfg.bearerToken
+                : importedAlertCfg.bearerToken;
+        AccountabilityAlertManager.AlertConfig mergedAlertCfg =
+            new AccountabilityAlertManager.AlertConfig(
+                importedAlertCfg.enabled,
+                importedAlertCfg.endpointUrl,
+                preservedToken,
+                importedAlertCfg.payloadFormat,
+                importedAlertCfg.deviceLabel,
+                importedAlertCfg.notifyCooldownRequested,
+                importedAlertCfg.notifyCooldownConfirmed,
+                importedAlertCfg.notifyPasscodeUsed,
+                importedAlertCfg.notifyTamperAttempt);
+        editor.putString(KEY_ACCOUNTABILITY_ALERTS_JSON, mergedAlertCfg.toJson(true));
+      }
       if (root.has(KEY_PROTECTED_COMPANION_APPS)) {
         editor.putStringSet(
             KEY_PROTECTED_COMPANION_APPS,
@@ -13834,6 +13810,8 @@ public class SelfControlManager {
         reconcileUnmanagedBrowsers(context);
         reconcileExclusiveBrowserMode(context);
         reconcileDailyQuotas(context);
+        scheduleNextExactReconcileAlarm(context);
+        PanicLockManager.notifyQuickTileStateChanged(context);
       }
 
       checkAndNotifyZeroDelay(context);
@@ -14011,6 +13989,17 @@ public class SelfControlManager {
         if (nsMin > now && nsMin < earliestWakeupMillis) {
           earliestWakeupMillis = nsMin;
         }
+      }
+    }
+
+    // 3. Midnight (00:00) reset boundary for Daily App & Group Quotas
+    if (!AppQuotaManager.getQuotaGroups(context).isEmpty()
+        || !getPrefs(context)
+            .getStringSet(KEY_QUOTA_SUSPENDED_TODAY, Collections.emptySet())
+            .isEmpty()) {
+      long nextMidnight = computeNextMinuteOfDayMillis(now, 0);
+      if (nextMidnight > now && nextMidnight < earliestWakeupMillis) {
+        earliestWakeupMillis = nextMidnight;
       }
     }
 
@@ -14434,9 +14423,15 @@ public class SelfControlManager {
       locks.put(KEY_ACTIVE_LEASES_JSON, prefs.getString(KEY_ACTIVE_LEASES_JSON, "{}"));
       locks.put(KEY_PANIC_LOCK_END_MILLIS, prefs.getLong(KEY_PANIC_LOCK_END_MILLIS, 0L));
       locks.put(
+          KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED,
+          prefs.getBoolean(KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED, false));
+      locks.put(
           KEY_PANIC_CURRENTLY_SUSPENDED,
           new JSONArray(prefs.getStringSet(KEY_PANIC_CURRENTLY_SUSPENDED, Collections.emptySet())));
       locks.put(KEY_KIOSK_END_MILLIS, prefs.getLong(KEY_KIOSK_END_MILLIS, 0L));
+      locks.put(
+          KEY_KIOSK_NFC_UNLOCK_ENABLED,
+          prefs.getBoolean(KEY_KIOSK_NFC_UNLOCK_ENABLED, false));
       locks.put(KEY_PARTNER_PASSCODE_HASH, prefs.getString(KEY_PARTNER_PASSCODE_HASH, ""));
       locks.put(KEY_MONOTONIC_ANCHORS_JSON, prefs.getString(KEY_MONOTONIC_ANCHORS_JSON, "{}"));
       locks.put(
@@ -14508,6 +14503,11 @@ public class SelfControlManager {
           editor.putLong(
               KEY_PANIC_LOCK_END_MILLIS, locks.optLong(KEY_PANIC_LOCK_END_MILLIS, 0L));
         }
+        if (locks.has(KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED)) {
+          editor.putBoolean(
+              KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED,
+              locks.optBoolean(KEY_PANIC_LOCK_NFC_UNLOCK_ENABLED, false));
+        }
         if (locks.has(KEY_PANIC_CURRENTLY_SUSPENDED)) {
           editor.putStringSet(
               KEY_PANIC_CURRENTLY_SUSPENDED,
@@ -14515,6 +14515,11 @@ public class SelfControlManager {
         }
         if (locks.has(KEY_KIOSK_END_MILLIS)) {
           editor.putLong(KEY_KIOSK_END_MILLIS, locks.optLong(KEY_KIOSK_END_MILLIS, 0L));
+        }
+        if (locks.has(KEY_KIOSK_NFC_UNLOCK_ENABLED)) {
+          editor.putBoolean(
+              KEY_KIOSK_NFC_UNLOCK_ENABLED,
+              locks.optBoolean(KEY_KIOSK_NFC_UNLOCK_ENABLED, false));
         }
         if (locks.has(KEY_PARTNER_PASSCODE_HASH)) {
           editor.putString(

@@ -53,6 +53,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -2451,6 +2452,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         root.getPackageName() != null ? root.getPackageName().toString() : "com.android.systemui",
         "Safe Mode reboot prompt blocked by Accessibility Guard",
         "safe_mode_prompt");
+    AccountabilityAlertManager.notifyTamperAttempt(
+        this,
+        "safe_mode_prompt",
+        "Safe Mode reboot prompt blocked by Accessibility Guard");
     performGlobalAction(GLOBAL_ACTION_BACK);
     getLockoutHandler().postDelayed(() -> performGlobalAction(GLOBAL_ACTION_BACK), 120L);
     return true;

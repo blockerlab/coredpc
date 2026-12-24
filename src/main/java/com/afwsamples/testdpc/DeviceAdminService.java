@@ -40,6 +40,7 @@ import android.provider.Settings;
 import android.util.Log;
 import androidx.annotation.RequiresApi;
 import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 
@@ -146,6 +147,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
             SelfControlManager.reconcileSmartInstallPackages(appContext);
             SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
             SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
+            AccountabilityAlertManager.flushPendingAlertsAsync(appContext);
             if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
                     .isServiceConnected()
                 && !SelfControlManager.isBankingA11yPauseActive(appContext)) {

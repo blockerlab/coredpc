@@ -22,6 +22,7 @@ public class SelfControlSettingsIndexableFragment extends BaseIndexableFragment 
     indices.add(new PreferenceIndex("baseline_policies", context.getString(R.string.self_control_baseline_policies_title), fragmentName));
     indices.add(new PreferenceIndex("google_drive_link", "Backup, Export & Import Configuration (Auto-Sync & Drive)", fragmentName));
     indices.add(new PreferenceIndex("partner_passcode", context.getString(R.string.self_control_passcode_title), fragmentName));
+    indices.add(new PreferenceIndex("accountability_alerts", "Accountability Partner Alerts (ntfy / Webhook)", fragmentName));
     indices.add(new PreferenceIndex("emergency_reset", "Reset, Unenroll & Transfer Ownership", fragmentName));
     indices.add(new PreferenceIndex("no_debugging_features", context.getString(R.string.self_control_disallow_debugging_title), fragmentName));
     indices.add(new PreferenceIndex("no_factory_reset", context.getString(R.string.self_control_disallow_factory_reset_title), fragmentName));

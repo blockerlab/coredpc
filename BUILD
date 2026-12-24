@@ -433,3 +433,43 @@ java_test(
         ":testdpc_lib",
     ],
 )
+
+java_test(
+    name = "AppQuotaManagerTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/quota/AppQuotaManagerTest.java"],
+    deps = [
+        ":unit_test_deps",
+        ":testdpc_lib",
+    ],
+)
+
+java_test(
+    name = "PanicLockManagerTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/panic/PanicLockManagerTest.java"],
+    deps = [
+        ":unit_test_deps",
+        ":testdpc_lib",
+    ],
+)
+
+java_test(
+    name = "NfcTagLockManagerTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/nfc/NfcTagLockManagerTest.java"],
+    deps = [
+        ":unit_test_deps",
+        ":testdpc_lib",
+    ],
+)
+
+java_test(
+    name = "AccountabilityAlertManagerTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/alerts/AccountabilityAlertManagerTest.java"],
+    deps = [
+        ":unit_test_deps",
+        ":testdpc_lib",
+    ],
+)

@@ -78,7 +78,7 @@ test_and_build:
         --jobs=2
       )
       echo "==> Running Bazel unit tests..."
-      bazel "${BAZEL_STARTUP[@]}" test "${BAZEL_COMMON[@]}" //:PendingChangeTest //:BooleanParserTest //:StringParserTest --test_output=errors
+      bazel "${BAZEL_STARTUP[@]}" test "${BAZEL_COMMON[@]}" //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
       echo "==> Building release APK flavors (direct + legacy bridge)..."
       bazel "${BAZEL_STARTUP[@]}" build "${BAZEL_COMMON[@]}" //:coredpc_direct //:coredpc_legacy_bridge
 

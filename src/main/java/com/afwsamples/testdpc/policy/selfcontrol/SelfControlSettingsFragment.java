@@ -23,6 +23,8 @@ import android.app.ProgressDialog;
 import android.app.admin.DevicePolicyManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -38,9 +40,15 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.Switch;
+import android.widget.TextView;
 import android.widget.Toast;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
@@ -52,6 +60,8 @@ import com.afwsamples.testdpc.R;
 import com.afwsamples.testdpc.common.BaseSearchablePolicyPreferenceFragment;
 import com.afwsamples.testdpc.common.Util;
 import com.afwsamples.testdpc.policy.FactoryResetProtectionPolicyFragment;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
+import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager.AlertConfig;
 import com.afwsamples.testdpc.transferownership.PickTransferComponentFragment;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -129,7 +139,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
 
   private InfoPreference mEmergencyResetPreference;
   private InfoPreference mPartnerPasscodePreference;
+  private InfoPreference mAccountabilityAlertsPreference;
 
+  private PreferenceCategory mAdvancedHardeningCategory;
   private InfoSwitchPreference mDisallowDebuggingPreference;
   private InfoSwitchPreference mDisallowFactoryResetPreference;
   private InfoPreference mFrpPolicyPreference;
@@ -267,10 +279,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     screen.addPreference(mPendingBannerPreference);
 
-    // 1. Management Authority & Permissions
-    PreferenceCategory statusCategory = new PreferenceCategory(prefContext);
-    statusCategory.setTitle("🔑 Management Authority & Permissions");
-    screen.addPreference(statusCategory);
+    // 1. Authority, Backups & Updates
+    PreferenceCategory setupBackupCategory = new PreferenceCategory(prefContext);
+    setupBackupCategory.setKey("settings_setup_backup_category");
+    setupBackupCategory.setTitle("🛡️ Authority, Backups & Updates");
+    screen.addPreference(setupBackupCategory);
 
     mManagementStatusPreference =
         new InfoPreference(
@@ -284,12 +297,48 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           showSystemPermissionsHubDialog();
           return true;
         });
-    statusCategory.addPreference(mManagementStatusPreference);
+    setupBackupCategory.addPreference(mManagementStatusPreference);
 
-    // 2. Protection Delay & Minimum Delays for Critical Protections
-    PreferenceCategory delayCategory = new PreferenceCategory(prefContext);
-    delayCategory.setTitle("⏱️ Protection Delay & Minimum Delays");
-    screen.addPreference(delayCategory);
+    mGoogleDriveLinkPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_gdrive_link_title,
+                    R.string.self_control_gdrive_link_info));
+    mGoogleDriveLinkPreference.setTitle("Backup, Export & Import Configuration");
+    mGoogleDriveLinkPreference.setKey("google_drive_link");
+    mGoogleDriveLinkPreference.setOnPreferenceClickListener(
+        pref -> {
+          showUnifiedBackupHubDialog();
+          return true;
+        });
+    setupBackupCategory.addPreference(mGoogleDriveLinkPreference);
+
+    mGithubRepoPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_github_repo_title,
+                    R.string.self_control_github_repo_info));
+    mGithubRepoPreference.setTitle("App Updates & GitLab Releases");
+    mGithubRepoPreference.setKey("pref_github_repo_slug");
+    mGithubRepoPreference.setOnPreferenceClickListener(
+        pref -> {
+          showGitHubUpdatesHubDialog();
+          return true;
+        });
+    setupBackupCategory.addPreference(mGithubRepoPreference);
+
+    // 2. Delays & Block Feedback (Feedback options folded under Advanced)
+    PreferenceCategory delayFeedbackCategory = new PreferenceCategory(prefContext);
+    delayFeedbackCategory.setKey("settings_delay_feedback_category");
+    delayFeedbackCategory.setTitle("⏱️ Delays & Block Feedback");
+    delayFeedbackCategory.setInitialExpandedChildrenCount(2);
+    screen.addPreference(delayFeedbackCategory);
 
     mInstantTighteningPreference =
         new InfoSwitchPreference(
@@ -307,7 +356,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           handleInstantTighteningToggle((Boolean) newValue);
           return false;
         });
-    delayCategory.addPreference(mInstantTighteningPreference);
+    delayFeedbackCategory.addPreference(mInstantTighteningPreference);
 
     mBaselineFloorPreference =
         new InfoPreference(
@@ -324,11 +373,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           showCoreRedLineVaultHubDialog();
           return true;
         });
-    delayCategory.addPreference(mBaselineFloorPreference);
-
-    PreferenceCategory feedbackCategory = new PreferenceCategory(prefContext);
-    feedbackCategory.setTitle("🎛️ Block Action Feedback & Mandatory Delay");
-    screen.addPreference(feedbackCategory);
+    delayFeedbackCategory.addPreference(mBaselineFloorPreference);
 
     mToastModePreference =
         new InfoPreference(
@@ -345,7 +390,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           SelfControlFragment.showToastModeDialog(getActivity(), this::refreshUi);
           return true;
         });
-    feedbackCategory.addPreference(mToastModePreference);
+    delayFeedbackCategory.addPreference(mToastModePreference);
 
     mBlockPageDelayPreference =
         new InfoPreference(
@@ -362,34 +407,13 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           SelfControlFragment.showBlockPageDelayConfigDialog(getActivity(), this::refreshUi);
           return true;
         });
-    feedbackCategory.addPreference(mBlockPageDelayPreference);
+    delayFeedbackCategory.addPreference(mBlockPageDelayPreference);
 
-    // 3. Configuration Backup, Export & Import
-    PreferenceCategory backupCategory = new PreferenceCategory(prefContext);
-    backupCategory.setTitle("💾 Configuration Backup, Export & Import");
-    screen.addPreference(backupCategory);
-
-    mGoogleDriveLinkPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_gdrive_link_title,
-                    R.string.self_control_gdrive_link_info));
-    mGoogleDriveLinkPreference.setTitle("Backup, Export & Import Configuration");
-    mGoogleDriveLinkPreference.setKey("google_drive_link");
-    mGoogleDriveLinkPreference.setOnPreferenceClickListener(
-        pref -> {
-          showUnifiedBackupHubDialog();
-          return true;
-        });
-    backupCategory.addPreference(mGoogleDriveLinkPreference);
-
-    // 4. Recovery, Ownership & Admin Controls
-    PreferenceCategory adminCategory = new PreferenceCategory(prefContext);
-    adminCategory.setTitle("🛡️ Recovery, Ownership & Admin Controls");
-    screen.addPreference(adminCategory);
+    // 3. Recovery & Ownership
+    PreferenceCategory recoveryCategory = new PreferenceCategory(prefContext);
+    recoveryCategory.setKey("settings_recovery_category");
+    recoveryCategory.setTitle("🔑 Recovery & Ownership");
+    screen.addPreference(recoveryCategory);
 
     mPartnerPasscodePreference =
         new InfoPreference(
@@ -405,7 +429,23 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           showPartnerPasscodeDialog();
           return true;
         });
-    adminCategory.addPreference(mPartnerPasscodePreference);
+    recoveryCategory.addPreference(mPartnerPasscodePreference);
+
+    mAccountabilityAlertsPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_alerts_title, R.string.self_control_alerts_info));
+    mAccountabilityAlertsPreference.setTitle(R.string.self_control_alerts_title);
+    mAccountabilityAlertsPreference.setKey("accountability_alerts");
+    mAccountabilityAlertsPreference.setOnPreferenceClickListener(
+        pref -> {
+          showAccountabilityAlertsDialog();
+          return true;
+        });
+    recoveryCategory.addPreference(mAccountabilityAlertsPreference);
 
     mEmergencyResetPreference =
         new InfoPreference(
@@ -424,12 +464,14 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           showResetOrUnenrollHubDialog();
           return true;
         });
-    adminCategory.addPreference(mEmergencyResetPreference);
+    recoveryCategory.addPreference(mEmergencyResetPreference);
 
-    // 5. Advanced Hardening — USB Debugging & Factory Reset (Enable After Comfortable With Setup)
-    PreferenceCategory advancedHardeningCategory = new PreferenceCategory(prefContext);
-    advancedHardeningCategory.setTitle(R.string.self_control_advanced_hardening_category);
-    screen.addPreference(advancedHardeningCategory);
+    // 4. Advanced Hardening & Danger Zone (collapsed by default)
+    mAdvancedHardeningCategory = new PreferenceCategory(prefContext);
+    mAdvancedHardeningCategory.setKey("settings_advanced_hardening_category");
+    mAdvancedHardeningCategory.setTitle("🔒 Advanced Hardening & Danger Zone");
+    mAdvancedHardeningCategory.setInitialExpandedChildrenCount(0);
+    screen.addPreference(mAdvancedHardeningCategory);
 
     mDisallowDebuggingPreference =
         createRestrictionSwitch(
@@ -439,7 +481,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             R.string.self_control_disallow_debugging_summary,
             R.string.self_control_disallow_debugging_info,
             true);
-    advancedHardeningCategory.addPreference(mDisallowDebuggingPreference);
+    mAdvancedHardeningCategory.addPreference(mDisallowDebuggingPreference);
 
     mDisallowFactoryResetPreference =
         createRestrictionSwitch(
@@ -449,14 +491,9 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             R.string.self_control_disallow_factory_reset_summary,
             R.string.self_control_disallow_factory_reset_info,
             true);
-    advancedHardeningCategory.addPreference(mDisallowFactoryResetPreference);
+    mAdvancedHardeningCategory.addPreference(mDisallowFactoryResetPreference);
 
-    // 6. EXTREME DANGER — Enterprise Factory Reset Protection (FRP) Hardware Lockout
     if (Util.isDeviceOwner(prefContext)) {
-      PreferenceCategory dangerCategory = new PreferenceCategory(prefContext);
-      dangerCategory.setTitle(R.string.self_control_danger_category);
-      screen.addPreference(dangerCategory);
-
       mFrpPolicyPreference =
           new InfoPreference(
               prefContext,
@@ -507,30 +544,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                 });
             return true;
           });
-      dangerCategory.addPreference(mFrpPolicyPreference);
+      mAdvancedHardeningCategory.addPreference(mFrpPolicyPreference);
     }
-
-    // 7. App Updates & Maintenance
-    PreferenceCategory updateCategory = new PreferenceCategory(prefContext);
-    updateCategory.setTitle("🚀 App Updates & GitLab Maintenance");
-    screen.addPreference(updateCategory);
-
-    mGithubRepoPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_github_repo_title,
-                    R.string.self_control_github_repo_info));
-    mGithubRepoPreference.setTitle("App Updates & GitLab Releases");
-    mGithubRepoPreference.setKey("pref_github_repo_slug");
-    mGithubRepoPreference.setOnPreferenceClickListener(
-        pref -> {
-          showGitHubUpdatesHubDialog();
-          return true;
-        });
-    updateCategory.addPreference(mGithubRepoPreference);
   }
 
   @Override
@@ -693,6 +708,23 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               ? R.string.self_control_passcode_set
               : R.string.self_control_passcode_not_set);
     }
+    if (mAccountabilityAlertsPreference != null) {
+      AlertConfig alertCfg = AccountabilityAlertManager.getConfig(context);
+      if (!alertCfg.enabled) {
+        mAccountabilityAlertsPreference.setSummary(R.string.self_control_alerts_summary_off);
+      } else {
+        int queued = AccountabilityAlertManager.getPendingOutboxCount(context);
+        String fmt =
+            AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(alertCfg.payloadFormat)
+                ? "JSON"
+                : "ntfy";
+        String summary =
+            "Active (" + fmt + " • " + alertCfg.countEnabledTriggers() + " triggers"
+                + (queued > 0 ? " • " + queued + " queued" : "")
+                + ")";
+        mAccountabilityAlertsPreference.setSummary(summary);
+      }
+    }
     if (mGoogleDriveLinkPreference != null) {
       String linkedUri = SelfControlManager.getLinkedGoogleDriveBackupUri(context);
       if (TextUtils.isEmpty(linkedUri)) {
@@ -756,6 +788,19 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
       } else {
         mFrpPolicyPreference.setSummary(R.string.self_control_frp_policy_summary);
       }
+    }
+    if (mAdvancedHardeningCategory != null) {
+      int activeCount = 0;
+      if (mDisallowDebuggingPreference != null && mDisallowDebuggingPreference.isChecked()) {
+        activeCount++;
+      }
+      if (mDisallowFactoryResetPreference != null && mDisallowFactoryResetPreference.isChecked()) {
+        activeCount++;
+      }
+      mAdvancedHardeningCategory.setTitle(
+          activeCount > 0
+              ? "🔒 Advanced Hardening & Danger Zone (" + activeCount + " active)"
+              : "🔒 Advanced Hardening & Danger Zone");
     }
     if (mGithubRepoPreference != null) {
       String ver =
@@ -932,6 +977,195 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             getString(R.string.self_control_pending_disable_restriction, displayTitle));
       }
     }
+  }
+
+  private void showAccountabilityAlertsDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final AlertConfig current = AccountabilityAlertManager.getConfig(activity);
+    float density = activity.getResources().getDisplayMetrics().density;
+    int pad = (int) (16 * density);
+
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout layout = new LinearLayout(activity);
+    layout.setOrientation(LinearLayout.VERTICAL);
+    layout.setPadding(pad, pad, pad, pad);
+    scroll.addView(layout);
+
+    final Switch enableSwitch = new Switch(activity);
+    enableSwitch.setText("Enable Accountability Alerts (opt-in)");
+    enableSwitch.setChecked(current.enabled);
+    layout.addView(enableSwitch);
+
+    TextView urlLabel = new TextView(activity);
+    urlLabel.setText("HTTPS Endpoint URL (ntfy.sh or Webhook):");
+    urlLabel.setPadding(0, (int) (10 * density), 0, 0);
+    layout.addView(urlLabel);
+
+    final EditText urlInput = new EditText(activity);
+    urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    urlInput.setHint("https://ntfy.sh/coredpc-...");
+    urlInput.setText(current.endpointUrl);
+    layout.addView(urlInput);
+
+    Button genBtn = new Button(activity);
+    genBtn.setAllCaps(false);
+    genBtn.setText("Generate Private ntfy.sh URL & Copy");
+    genBtn.setOnClickListener(
+        v -> {
+          String generated = AccountabilityAlertManager.generatePrivateNtfyUrl();
+          urlInput.setText(generated);
+          try {
+            ClipboardManager cm =
+                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+              cm.setPrimaryClip(ClipData.newPlainText("CoreDPC ntfy URL", generated));
+            }
+          } catch (Exception ignored) {
+          }
+          Toast.makeText(
+                  activity,
+                  "Generated private topic URL (copied for your partner)",
+                  Toast.LENGTH_LONG)
+              .show();
+        });
+    layout.addView(genBtn);
+
+    final String[] formatLabels = {
+      "ntfy.sh / Self-Hosted ntfy (Recommended)",
+      "JSON Webhook (Discord / Slack / Custom)"
+    };
+    final Spinner formatSpinner = new Spinner(activity);
+    formatSpinner.setAdapter(
+        new ArrayAdapter<>(
+            activity, android.R.layout.simple_spinner_dropdown_item, formatLabels));
+    formatSpinner.setSelection(
+        AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(current.payloadFormat) ? 1 : 0);
+    layout.addView(formatSpinner);
+
+    final EditText tokenInput = new EditText(activity);
+    tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    tokenInput.setHint("Optional Bearer Token (self-hosted ntfy / auth)");
+    tokenInput.setText(current.bearerToken);
+    layout.addView(tokenInput);
+
+    final EditText deviceInput = new EditText(activity);
+    deviceInput.setInputType(InputType.TYPE_CLASS_TEXT);
+    deviceInput.setHint("Device Label (e.g. Pixel 9)");
+    deviceInput.setText(
+        current.deviceLabel.equals("CoreDPC Device")
+            ? AccountabilityAlertManager.getDefaultDeviceLabel()
+            : current.deviceLabel);
+    layout.addView(deviceInput);
+
+    final CheckBox cbRequested = new CheckBox(activity);
+    cbRequested.setText("Notify when a Cooldown unlock is requested");
+    cbRequested.setChecked(current.notifyCooldownRequested);
+    layout.addView(cbRequested);
+
+    final CheckBox cbConfirmed = new CheckBox(activity);
+    cbConfirmed.setText("Notify when a Cooldown change is applied");
+    cbConfirmed.setChecked(current.notifyCooldownConfirmed);
+    layout.addView(cbConfirmed);
+
+    final CheckBox cbPasscode = new CheckBox(activity);
+    cbPasscode.setText("Notify when Emergency Override Passcode is used");
+    cbPasscode.setChecked(current.notifyPasscodeUsed);
+    layout.addView(cbPasscode);
+
+    final CheckBox cbTamper = new CheckBox(activity);
+    cbTamper.setText("Notify on tamper attempts (throttled 5m)");
+    cbTamper.setChecked(current.notifyTamperAttempt);
+    layout.addView(cbTamper);
+
+    Button testBtn = new Button(activity);
+    testBtn.setAllCaps(false);
+    testBtn.setText("Send Test Alert");
+    testBtn.setOnClickListener(
+        v -> {
+          AlertConfig draft =
+              new AlertConfig(
+                  true,
+                  urlInput.getText().toString(),
+                  tokenInput.getText().toString(),
+                  formatSpinner.getSelectedItemPosition() == 1
+                      ? AccountabilityAlertManager.FORMAT_JSON_WEBHOOK
+                      : AccountabilityAlertManager.FORMAT_NTFY,
+                  deviceInput.getText().toString(),
+                  cbRequested.isChecked(),
+                  cbConfirmed.isChecked(),
+                  cbPasscode.isChecked(),
+                  cbTamper.isChecked());
+          Toast.makeText(activity, "Sending test alert…", Toast.LENGTH_SHORT).show();
+          AccountabilityAlertManager.sendTestAlertAsync(
+              activity,
+              draft,
+              (ok, detail) ->
+                  Toast.makeText(
+                          activity,
+                          (ok ? "✅ " : "⚠️ ") + detail,
+                          Toast.LENGTH_LONG)
+                      .show());
+        });
+    layout.addView(testBtn);
+
+    new AlertDialog.Builder(activity)
+        .setTitle(R.string.self_control_alerts_title)
+        .setView(scroll)
+        .setPositiveButton(
+            "Save",
+            (dialog, which) -> {
+              boolean enabled = enableSwitch.isChecked();
+              String url = urlInput.getText().toString().trim();
+              if (enabled && !AccountabilityAlertManager.isValidHttpsEndpointUrl(url)) {
+                Toast.makeText(
+                        activity,
+                        "Enter a valid https:// endpoint URL before enabling alerts",
+                        Toast.LENGTH_LONG)
+                    .show();
+                return;
+              }
+              AlertConfig updated =
+                  new AlertConfig(
+                      enabled,
+                      url,
+                      tokenInput.getText().toString(),
+                      formatSpinner.getSelectedItemPosition() == 1
+                          ? AccountabilityAlertManager.FORMAT_JSON_WEBHOOK
+                          : AccountabilityAlertManager.FORMAT_NTFY,
+                      deviceInput.getText().toString(),
+                      cbRequested.isChecked(),
+                      cbConfirmed.isChecked(),
+                      cbPasscode.isChecked(),
+                      cbTamper.isChecked());
+              boolean isTighter =
+                  AccountabilityAlertManager.isConfigUpdateStrictlyTighter(current, updated);
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS, "");
+              String serialized = updated.toJson(true);
+              if ((isTighter && instantAllowed) || delayMin == 0) {
+                AccountabilityAlertManager.setConfigDirect(activity, serialized);
+                Toast.makeText(activity, "Accountability alerts updated", Toast.LENGTH_SHORT)
+                    .show();
+                refreshUi();
+              } else {
+                String diff =
+                    AccountabilityAlertManager.formatConfigDiffSummary(current, updated);
+                String pendingTitle =
+                    getString(R.string.self_control_pending_alerts) + ": " + diff;
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS,
+                    "",
+                    serialized,
+                    pendingTitle);
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
   }
 
   private void showPartnerPasscodeDialog() {
