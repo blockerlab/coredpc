@@ -199,8 +199,8 @@ def main():
         local_ip = get_local_ip()
         download_url = f"http://{local_ip}:{args.port}/{apk_filename}"
     else:
-        # Default placeholder pointing to standard GitLab release permalink pattern
-        download_url = f"https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/{apk_filename}"
+        # Use versionless permalink alias so QR codes remain valid across future releases.
+        download_url = f"https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-{args.flavor}.apk"
 
     is_permalink_latest = "/permalink/latest/" in download_url
     apk_exists = os.path.exists(apk_path)

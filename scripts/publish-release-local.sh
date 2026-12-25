@@ -70,6 +70,7 @@ fi
 
 # 1. Locate signed release artifacts (repo root from build_release_apk.sh, or dist/)
 DIRECT_NAME="CoreDPC-v${VERSION}-direct.apk"
+DIRECT_ALIAS_NAME="CoreDPC-direct.apk"
 BRIDGE_NAME="TestDPC-Policy-Release.apk"
 BRIDGE_SHA_NAME="TestDPC-Policy-Release.apk.sha256"
 SUMS_NAME="SHA256SUMS.txt"
@@ -173,23 +174,61 @@ if [[ -z "$TOKEN" ]]; then
   echo "Saved token to macOS Keychain (${KEYCHAIN_SERVICE})."
 fi
 
-# 4. Upload the 4 signed artifacts to GitLab Generic Package Registry
+# 4. Ensure SHA256SUMS.txt includes the versionless CoreDPC-direct.apk alias and upload artifacts
+DIRECT_SHA="$(shasum -a 256 "$DIRECT_APK" | awk '{print $1}')"
+UPLOAD_SUMS_FILE="$SUMS_FILE"
+TMP_SUMS_FILE=""
+cleanup_tmp_sums() {
+  if [[ -n "$TMP_SUMS_FILE" && -f "$TMP_SUMS_FILE" ]]; then
+    rm -f "$TMP_SUMS_FILE"
+  fi
+}
+trap cleanup_tmp_sums EXIT
+
+if ! grep -Eq "[[:space:]\*]${DIRECT_ALIAS_NAME}$" "$SUMS_FILE"; then
+  TMP_SUMS_FILE="$(mktemp -t coredpc-sums.XXXXXX)"
+  awk -v alias_line="${DIRECT_SHA}  ${DIRECT_ALIAS_NAME}" -v direct_name="$DIRECT_NAME" '
+    { print }
+    $NF == direct_name && !added { print alias_line; added = 1 }
+    END { if (!added) print alias_line }
+  ' "$SUMS_FILE" > "$TMP_SUMS_FILE"
+  UPLOAD_SUMS_FILE="$TMP_SUMS_FILE"
+fi
+
 PKG_BASE="${API}/packages/generic/coredpc/${VERSION}"
-UPLOAD_FILES=("$BRIDGE_NAME" "$BRIDGE_SHA_NAME" "$DIRECT_NAME" "$SUMS_NAME")
-TOTAL="${#UPLOAD_FILES[@]}"
-INDEX=0
-for f in "${UPLOAD_FILES[@]}"; do
-  INDEX=$((INDEX + 1))
-  echo "[${INDEX}/${TOTAL}] Uploading ${ARTIFACT_DIR}/${f}..."
-  curl --fail-with-body -sS \
-    --header "PRIVATE-TOKEN: ${TOKEN}" \
-    --upload-file "${ARTIFACT_DIR}/${f}" \
-    "${PKG_BASE}/${f}" >/dev/null
-done
+echo "[1/5] Uploading ${ARTIFACT_DIR}/${BRIDGE_NAME}..."
+curl --fail-with-body -sS \
+  --header "PRIVATE-TOKEN: ${TOKEN}" \
+  --upload-file "${ARTIFACT_DIR}/${BRIDGE_NAME}" \
+  "${PKG_BASE}/${BRIDGE_NAME}" >/dev/null
+
+echo "[2/5] Uploading ${ARTIFACT_DIR}/${BRIDGE_SHA_NAME}..."
+curl --fail-with-body -sS \
+  --header "PRIVATE-TOKEN: ${TOKEN}" \
+  --upload-file "${ARTIFACT_DIR}/${BRIDGE_SHA_NAME}" \
+  "${PKG_BASE}/${BRIDGE_SHA_NAME}" >/dev/null
+
+echo "[3/5] Uploading ${ARTIFACT_DIR}/${DIRECT_NAME} as ${DIRECT_ALIAS_NAME}..."
+curl --fail-with-body -sS \
+  --header "PRIVATE-TOKEN: ${TOKEN}" \
+  --upload-file "${DIRECT_APK}" \
+  "${PKG_BASE}/${DIRECT_ALIAS_NAME}" >/dev/null
+
+echo "[4/5] Uploading ${ARTIFACT_DIR}/${DIRECT_NAME}..."
+curl --fail-with-body -sS \
+  --header "PRIVATE-TOKEN: ${TOKEN}" \
+  --upload-file "${DIRECT_APK}" \
+  "${PKG_BASE}/${DIRECT_NAME}" >/dev/null
+
+echo "[5/5] Uploading ${SUMS_NAME}..."
+curl --fail-with-body -sS \
+  --header "PRIVATE-TOKEN: ${TOKEN}" \
+  --upload-file "${UPLOAD_SUMS_FILE}" \
+  "${PKG_BASE}/${SUMS_NAME}" >/dev/null
 
 # 5. Create/update release and attach links in exact order (matches .gitlab-ci.yml)
 echo "Publishing GitLab Release ${TAG}..."
-GITLAB_TOKEN="$TOKEN" "$PYTHON_BIN" - "$TAG" "$VERSION" "$PKG_BASE" "$API" "$SUMS_FILE" << 'PYEOF'
+GITLAB_TOKEN="$TOKEN" "$PYTHON_BIN" - "$TAG" "$VERSION" "$PKG_BASE" "$API" "$UPLOAD_SUMS_FILE" << 'PYEOF'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 
 tag, ver, pkg_base, api_project, sums_file = sys.argv[1:6]
@@ -227,6 +266,7 @@ def api_req(method, url, payload=None):
 links = [
     {"name": "TestDPC-Policy-Release.apk", "url": f"{pkg_base}/TestDPC-Policy-Release.apk", "filepath": "/TestDPC-Policy-Release.apk", "link_type": "other"},
     {"name": "TestDPC-Policy-Release.apk.sha256", "url": f"{pkg_base}/TestDPC-Policy-Release.apk.sha256", "filepath": "/TestDPC-Policy-Release.apk.sha256", "link_type": "other"},
+    {"name": "CoreDPC-direct.apk", "url": f"{pkg_base}/CoreDPC-direct.apk", "filepath": "/CoreDPC-direct.apk", "link_type": "other"},
     {"name": f"CoreDPC-v{ver}-direct.apk", "url": f"{pkg_base}/CoreDPC-v{ver}-direct.apk", "filepath": f"/CoreDPC-v{ver}-direct.apk", "link_type": "package"},
     {"name": "SHA256SUMS.txt", "url": f"{pkg_base}/SHA256SUMS.txt", "filepath": "/SHA256SUMS.txt", "link_type": "other"},
     {"name": "install_coredpc.bat", "url": f"https://gitlab.com/blockerlab/coredpc/-/raw/{tag}/scripts/install_coredpc.bat", "filepath": "/install_coredpc.bat", "link_type": "other"},
@@ -263,6 +303,8 @@ apks = [n for n in names if n.lower().endswith(".apk")]
 shas = [n for n in names if n.lower().endswith(".sha256")]
 assert pkgs == [f"CoreDPC-v{ver}-direct.apk"], f"Expected only direct APK under Packages, got {pkgs}"
 assert not any("-fdroid.apk" in n.lower() for n in names), f"Unexpected -fdroid.apk in release links: {names}"
+assert apks[0] == f"CoreDPC-v{ver}-direct.apk", f"Expected versioned direct APK first: {apks}"
+assert "CoreDPC-direct.apk" in apks, f"Missing versionless CoreDPC-direct.apk alias: {apks}"
 assert apks[-1] == "TestDPC-Policy-Release.apk", f"Unexpected APK order: {apks}"
 assert shas == ["TestDPC-Policy-Release.apk.sha256"], f"Unexpected .sha256 links: {shas}"
 print("VERIFIED live GitLab release link order:", names)

@@ -163,7 +163,7 @@ On a brand-new or factory-reset device running Android 7.0+:
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "1QzUl9NPvtSaygXhpmULonpyGlSnB8GvDiZabN41ErU",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-v9.2.0-direct.apk",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://gitlab.com/blockerlab/coredpc/-/releases/permalink/latest/downloads/CoreDPC-direct.apk",
   "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED": true
 }
 ```

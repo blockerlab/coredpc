@@ -87,9 +87,13 @@ if [ -f "$SIGNING_ENV" ]; then
   [ -n "$_CALLER_ALIAS" ] && KEYSTORE_ALIAS="$_CALLER_ALIAS"
 fi
 
-KEYSTORE="${COREDPC_KEYSTORE:-$PROJECT_ROOT/keystore/release.keystore}"
-if [ ! -f "$KEYSTORE" ] && [ -f "$HOME/.coredpc/release.keystore" ]; then
-  KEYSTORE="$HOME/.coredpc/release.keystore"
+KEYSTORE="${COREDPC_KEYSTORE:-}"
+if [ -z "$KEYSTORE" ]; then
+  if [ -f "$HOME/.coredpc/release.keystore" ]; then
+    KEYSTORE="$HOME/.coredpc/release.keystore"
+  else
+    KEYSTORE="$PROJECT_ROOT/keystore/release.keystore"
+  fi
 fi
 KEYSTORE_ALIAS="${KEYSTORE_ALIAS:-testdpc}"
 
@@ -110,9 +114,20 @@ sha256_file() {
   fi
 }
 
+# Run native macOS Bazel outside /private/var/tmp (which CoreVeto blocks as a transient drop zone).
+BAZEL_STARTUP_ARGS=()
+if [ "$(uname -s)" = "Darwin" ]; then
+  BAZEL_OUTPUT_USER_ROOT="${COREDPC_BAZEL_OUTPUT_USER_ROOT:-$HOME/Library/Caches/bazel-out}"
+  mkdir -p "$BAZEL_OUTPUT_USER_ROOT"
+  BAZEL_STARTUP_ARGS+=(--output_user_root="$BAZEL_OUTPUT_USER_ROOT")
+elif [ -n "${COREDPC_BAZEL_OUTPUT_USER_ROOT:-}" ]; then
+  mkdir -p "$COREDPC_BAZEL_OUTPUT_USER_ROOT"
+  BAZEL_STARTUP_ARGS+=(--output_user_root="$COREDPC_BAZEL_OUTPUT_USER_ROOT")
+fi
+
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> Running automated test suite..."
-  bazel test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
+  bazel ${BAZEL_STARTUP_ARGS[@]+"${BAZEL_STARTUP_ARGS[@]}"} test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
 fi
 
 build_and_sign_flavor() {
@@ -121,7 +136,7 @@ build_and_sign_flavor() {
   local output_apk="$3"
 
   echo "==> Building $bazel_target ..."
-  bazel build "$bazel_target"
+  bazel ${BAZEL_STARTUP_ARGS[@]+"${BAZEL_STARTUP_ARGS[@]}"} build "$bazel_target"
 
   local unsigned_apk="$PROJECT_ROOT/$unsigned_rel"
   if [ ! -f "$unsigned_apk" ]; then
@@ -173,7 +188,12 @@ fi
 SHA256SUMS_FILE="$PROJECT_ROOT/SHA256SUMS.txt"
 : > "$SHA256SUMS_FILE"
 for candidate in "${BUILT_APKS[@]}"; do
-  sha256_file "$candidate" >> "$SHA256SUMS_FILE"
+  LINE="$(sha256_file "$candidate")"
+  echo "$LINE" >> "$SHA256SUMS_FILE"
+  if [ "$candidate" = "$DIRECT_APK" ]; then
+    DIRECT_HASH="$(printf '%s' "$LINE" | awk '{print $1}')"
+    echo "${DIRECT_HASH}  CoreDPC-direct.apk" >> "$SHA256SUMS_FILE"
+  fi
 done
 echo "==> Wrote unified checksum manifest: $SHA256SUMS_FILE"
 

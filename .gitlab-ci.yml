@@ -147,7 +147,13 @@ test_and_build:
         done
 
         (cd "$CI_PROJECT_DIR/dist" && sha256sum "TestDPC-Policy-Release.apk" > "TestDPC-Policy-Release.apk.sha256")
-        (cd "$CI_PROJECT_DIR/dist" && sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk" "TestDPC-Policy-Release.apk" > "SHA256SUMS.txt")
+        (
+          cd "$CI_PROJECT_DIR/dist"
+          DIRECT_SHA="$(sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk" | awk '{print $1}')"
+          sha256sum "CoreDPC-v${VERSION_NAME}-direct.apk"
+          echo "${DIRECT_SHA}  CoreDPC-direct.apk"
+          sha256sum "TestDPC-Policy-Release.apk"
+        ) > "$CI_PROJECT_DIR/dist/SHA256SUMS.txt"
         cat "$CI_PROJECT_DIR/dist/SHA256SUMS.txt"
       else
         echo "Note: COREDPC_KEYSTORE_B64 / passes not set on this runner; skipping release signing (unsigned verified APKs published in dist/)."
@@ -189,7 +195,13 @@ publish_release:
       PKG_BASE="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/coredpc/${VERSION_NAME}"
       for f in \
         "TestDPC-Policy-Release.apk" \
-        "TestDPC-Policy-Release.apk.sha256" \
+        "TestDPC-Policy-Release.apk.sha256"; do
+        echo "Uploading ${f}..."
+        curl --fail-with-body -sS --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "dist/${f}" "${PKG_BASE}/${f}"
+      done
+      echo "Uploading CoreDPC-v${VERSION_NAME}-direct.apk as CoreDPC-direct.apk..."
+      curl --fail-with-body -sS --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "dist/CoreDPC-v${VERSION_NAME}-direct.apk" "${PKG_BASE}/CoreDPC-direct.apk"
+      for f in \
         "CoreDPC-v${VERSION_NAME}-direct.apk" \
         "SHA256SUMS.txt"; do
         echo "Uploading ${f}..."
@@ -233,6 +245,7 @@ publish_release:
       links = [
           {"name": "TestDPC-Policy-Release.apk", "url": f"{pkg_base}/TestDPC-Policy-Release.apk", "filepath": "/TestDPC-Policy-Release.apk", "link_type": "other"},
           {"name": "TestDPC-Policy-Release.apk.sha256", "url": f"{pkg_base}/TestDPC-Policy-Release.apk.sha256", "filepath": "/TestDPC-Policy-Release.apk.sha256", "link_type": "other"},
+          {"name": "CoreDPC-direct.apk", "url": f"{pkg_base}/CoreDPC-direct.apk", "filepath": "/CoreDPC-direct.apk", "link_type": "other"},
           {"name": f"CoreDPC-v{ver}-direct.apk", "url": f"{pkg_base}/CoreDPC-v{ver}-direct.apk", "filepath": f"/CoreDPC-v{ver}-direct.apk", "link_type": "package"},
           {"name": "SHA256SUMS.txt", "url": f"{pkg_base}/SHA256SUMS.txt", "filepath": "/SHA256SUMS.txt", "link_type": "other"},
           {"name": "install_coredpc.bat", "url": f"https://gitlab.com/blockerlab/coredpc/-/raw/{tag}/scripts/install_coredpc.bat", "filepath": "/install_coredpc.bat", "link_type": "other"},
@@ -266,6 +279,8 @@ publish_release:
       shas = [n for n in names if n.lower().endswith(".sha256")]
       assert pkgs == [f"CoreDPC-v{ver}-direct.apk"], f"Expected only direct APK under Packages, got {pkgs}"
       assert not any("-fdroid.apk" in n.lower() for n in names), f"Unexpected -fdroid.apk in release links: {names}"
+      assert apks[0] == f"CoreDPC-v{ver}-direct.apk", f"Expected versioned direct APK first: {apks}"
+      assert "CoreDPC-direct.apk" in apks, f"Missing versionless CoreDPC-direct.apk alias: {apks}"
       assert apks[-1] == "TestDPC-Policy-Release.apk", f"Unexpected APK order: {apks}"
       assert shas == ["TestDPC-Policy-Release.apk.sha256"], f"Unexpected .sha256 links: {shas}"
       print("VERIFIED live GitLab release link order:", names)

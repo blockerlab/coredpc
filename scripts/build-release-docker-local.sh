@@ -248,7 +248,10 @@ done
 
 sha256_file "$BRIDGE_APK" > "${BRIDGE_APK}.sha256"
 {
-  sha256_file "$DIRECT_APK"
+  DIRECT_LINE="$(sha256_file "$DIRECT_APK")"
+  DIRECT_HASH="$(printf '%s' "$DIRECT_LINE" | awk '{print $1}')"
+  echo "$DIRECT_LINE"
+  echo "${DIRECT_HASH}  CoreDPC-direct.apk"
   sha256_file "$BRIDGE_APK"
 } > "$PROJECT_ROOT/SHA256SUMS.txt"
 
