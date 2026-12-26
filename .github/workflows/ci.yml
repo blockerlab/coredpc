@@ -56,6 +56,8 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p libs
+          cp -f "$SDK_ROOT/platforms/android-35/android.jar" libs/android.jar
 
       - name: Run Python installer unit tests & shell syntax checks
         run: |
