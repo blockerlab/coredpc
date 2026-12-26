@@ -387,6 +387,76 @@ public final class AccountabilityAlertManager {
     return nowMs >= lastSent && (nowMs - lastSent) < windowMs;
   }
 
+  /**
+   * Extracts the single-segment topic name from an HTTPS {@code ntfy} endpoint URL (for example
+   * {@code https://ntfy.sh/coredpc-abc123} → {@code coredpc-abc123}). Returns {@code null} for
+   * non-HTTPS, non-ntfy, empty-path, or multi-segment URLs.
+   */
+  public static String extractNtfyTopic(String endpointUrl) {
+    if (endpointUrl == null) {
+      return null;
+    }
+    String trimmed = endpointUrl.trim();
+    if (trimmed.isEmpty()) {
+      return null;
+    }
+    try {
+      java.net.URI uri = new java.net.URI(trimmed);
+      String scheme = uri.getScheme();
+      String host = uri.getHost();
+      if (scheme == null || !"https".equalsIgnoreCase(scheme) || host == null) {
+        return null;
+      }
+      if (!host.toLowerCase(Locale.US).contains("ntfy")) {
+        return null;
+      }
+      String path = uri.getPath();
+      if (path == null) {
+        return null;
+      }
+      while (path.startsWith("/")) {
+        path = path.substring(1);
+      }
+      while (path.endsWith("/")) {
+        path = path.substring(0, path.length() - 1);
+      }
+      if (path.isEmpty() || path.contains("/")) {
+        return null;
+      }
+      for (int i = 0; i < path.length(); i++) {
+        if (Character.isWhitespace(path.charAt(i))) {
+          return null;
+        }
+      }
+      return path;
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /**
+   * Infers payload format from well-known webhook URLs (Discord, Slack, ntfy). Returns
+   * {@code null} when unknown so custom self-hosted URLs keep the user's explicit selection.
+   */
+  public static String inferPayloadFormatForUrl(String endpointUrl) {
+    if (endpointUrl == null) {
+      return null;
+    }
+    String lower = endpointUrl.trim().toLowerCase(Locale.US);
+    if (lower.isEmpty()) {
+      return null;
+    }
+    if (lower.contains("discord.com/api/webhooks")
+        || lower.contains("discordapp.com/api/webhooks")
+        || lower.contains("hooks.slack.com")) {
+      return FORMAT_JSON_WEBHOOK;
+    }
+    if (extractNtfyTopic(endpointUrl) != null) {
+      return FORMAT_NTFY;
+    }
+    return null;
+  }
+
   public static String buildJsonWebhookPayload(AlertConfig cfg, QueuedAlert alert) {
     AlertConfig safeCfg = cfg == null ? AlertConfig.defaults() : cfg;
     JSONObject obj = new JSONObject();
@@ -401,6 +471,7 @@ public final class AccountabilityAlertManager {
       obj.put("title", alert.title);
       obj.put("message", alert.body);
       obj.put("content", fullContent);
+      obj.put("text", fullContent);
       obj.put("createdAtMillis", alert.createdAtMillis);
     } catch (JSONException ignored) {
     }

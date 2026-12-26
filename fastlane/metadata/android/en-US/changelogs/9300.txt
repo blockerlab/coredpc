@@ -1,0 +1,4 @@
+* Added uBlock Origin Lite preset, fixed Edge extension IDs for AdGuard & BlockSite, added auto-migration and smart Store URL/ID paste.
+* Added configurable 0s–60s Unlock Pause with Critical-Only scope and optional local reminder note.
+* Upgraded ntfy.sh / Discord / Slack alert setup with 1-tap private topic generation, Copy Topic, and collapsible 30-second guide.
+* Streamlined Home into a Live Triage dashboard with Recent Activity and unified Cooldown & Unlock Protection in Settings.

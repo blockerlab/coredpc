@@ -518,6 +518,16 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_PANIC_LOCK_PACKAGES = "set_panic_lock_packages";
   public static final String ACTION_TYPE_SET_GUARDIAN_APP_OPTIONS = "set_guardian_app_options";
   public static final String ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS = "set_accountability_alerts";
+  public static final String ACTION_TYPE_SET_UNLOCK_PAUSE = "set_unlock_pause";
+
+  private static final String KEY_UNLOCK_PAUSE_SECONDS = "unlock_pause_seconds";
+  private static final String KEY_UNLOCK_PAUSE_CRITICAL_ONLY = "unlock_pause_critical_only";
+  private static final String KEY_COMMITMENT_NOTE = "unlock_commitment_note";
+  public static final int DEFAULT_UNLOCK_PAUSE_SECONDS = 0;
+  public static final int MIN_UNLOCK_PAUSE_SECONDS = 0;
+  public static final int MAX_UNLOCK_PAUSE_SECONDS = 60;
+  public static final int UNLOCK_PAUSE_STEP_SECONDS = 5;
+  public static final int MAX_COMMITMENT_NOTE_LENGTH = 280;
 
   private static final String KEY_MONOTONIC_ANCHORS_JSON = "monotonic_anchors_json";
 
@@ -1253,6 +1263,7 @@ public class SelfControlManager {
       case ACTION_TYPE_TRANSFER_OWNERSHIP:
       case ACTION_TYPE_CLEAR_PASSCODE:
       case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+      case ACTION_TYPE_SET_UNLOCK_PAUSE:
         return "baseline_vault_self";
 
       default:
@@ -2436,14 +2447,11 @@ public class SelfControlManager {
 
   public static String getCustomBrowserExtensionsRaw(Context context) {
     String raw = getPrefs(context).getString(KEY_CUSTOM_BROWSER_EXTENSIONS, "");
-    if (raw.contains("nemgienpeebhleeegccbofplfafcbbhl")
-        || raw.contains("mbiehjpzjnckjbpegnahbjgeddpmeigj")) {
-      raw =
-          raw.replace("nemgienpeebhleeegccbofplfafcbbhl", "mbiehjpcjnckjbpegnahbjgeddpmeigj")
-              .replace("mbiehjpzjnckjbpegnahbjgeddpmeigj", "mbiehjpcjnckjbpegnahbjgeddpmeigj");
-      getPrefs(context).edit().putString(KEY_CUSTOM_BROWSER_EXTENSIONS, raw).apply();
+    String migrated = BrowserExtensionHelper.migrateLegacyExtensionRaw(raw);
+    if (!migrated.equals(raw)) {
+      getPrefs(context).edit().putString(KEY_CUSTOM_BROWSER_EXTENSIONS, migrated).apply();
     }
-    return raw;
+    return migrated;
   }
 
   public static void setCustomBrowserExtensionsDirect(Context context, String raw) {
@@ -5489,6 +5497,130 @@ public class SelfControlManager {
   public static void setLockoutOverlayEnabledDirect(Context context, boolean enabled) {
     getPrefs(context).edit().putBoolean(KEY_LOCKOUT_OVERLAY_ENABLED, enabled).apply();
     removePendingChange(context, ACTION_TYPE_SET_LOCKOUT_OVERLAY);
+  }
+
+  // --- Configurable Unlock Pause (0s..60s) & Reminder Note ---
+
+  /** Clamps pause duration to [0..60] seconds and rounds to the nearest 5-second step. */
+  public static int normalizeUnlockPauseSeconds(int rawSeconds) {
+    int clamped = Math.max(MIN_UNLOCK_PAUSE_SECONDS, Math.min(MAX_UNLOCK_PAUSE_SECONDS, rawSeconds));
+    return ((clamped + 2) / UNLOCK_PAUSE_STEP_SECONDS) * UNLOCK_PAUSE_STEP_SECONDS;
+  }
+
+  /** Strips control characters, collapses whitespace, trims, and caps at 280 chars. */
+  public static String sanitizeCommitmentNote(String raw) {
+    if (raw == null) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(raw.length());
+    boolean prevSpace = false;
+    for (int i = 0; i < raw.length(); i++) {
+      char c = raw.charAt(i);
+      if (c == '\r' || c == '\n' || c == '\t' || c < 0x20 || c == 0x7F || Character.isWhitespace(c)) {
+        if (!prevSpace && sb.length() > 0) {
+          sb.append(' ');
+          prevSpace = true;
+        }
+      } else {
+        sb.append(c);
+        prevSpace = false;
+      }
+    }
+    String cleaned = sb.toString().trim();
+    if (cleaned.length() > MAX_COMMITMENT_NOTE_LENGTH) {
+      cleaned = cleaned.substring(0, MAX_COMMITMENT_NOTE_LENGTH).trim();
+    }
+    return cleaned;
+  }
+
+  public static boolean isUnlockPauseConfigTighter(
+      int oldSeconds, boolean oldCriticalOnly, int newSeconds, boolean newCriticalOnly) {
+    int oldSec = normalizeUnlockPauseSeconds(oldSeconds);
+    int newSec = normalizeUnlockPauseSeconds(newSeconds);
+    if (oldSec == 0) {
+      return true;
+    }
+    if (newSec < oldSec) {
+      return false;
+    }
+    if (!oldCriticalOnly && newCriticalOnly) {
+      return false;
+    }
+    return true;
+  }
+
+  public static boolean shouldRequireUnlockPause(
+      int pauseSeconds, boolean criticalOnly, boolean isActionCritical) {
+    int sec = normalizeUnlockPauseSeconds(pauseSeconds);
+    return sec > 0 && (!criticalOnly || isActionCritical);
+  }
+
+  public static boolean isActionCriticalForUnlockPause(String actionType, String targetKey) {
+    if (actionType == null) {
+      return false;
+    }
+    switch (actionType) {
+      case ACTION_TYPE_EMERGENCY_RESET:
+      case ACTION_TYPE_REMOVE_DEVICE_OWNER:
+      case ACTION_TYPE_TRANSFER_OWNERSHIP:
+      case ACTION_TYPE_RESTORE_BACKUP:
+      case ACTION_TYPE_SET_DELAY:
+      case ACTION_TYPE_SET_INSTANT_TIGHTENING:
+      case ACTION_TYPE_SET_BASELINE_FLOOR:
+      case ACTION_TYPE_SET_BASELINE_POLICIES:
+      case ACTION_TYPE_SET_UNLOCK_PAUSE:
+      case ACTION_TYPE_CLEAR_PASSCODE:
+      case ACTION_TYPE_SET_ACCOUNTABILITY_ALERTS:
+      case ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE:
+      case ACTION_TYPE_SET_BUILTIN_ADULT_PACK:
+      case ACTION_TYPE_SET_PRIVATE_DNS:
+      case ACTION_TYPE_SET_BROWSER_DOH:
+      case ACTION_TYPE_SET_VPN_GUARD:
+      case ACTION_TYPE_SET_USER_RESTRICTION:
+      case ACTION_TYPE_SET_INSTALL_MODE:
+      case ACTION_TYPE_SET_BLOCK_UNMANAGED_BROWSERS:
+      case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
+      case ACTION_TYPE_SET_LOCK_A11Y_INSTALLED_APPS:
+      case ACTION_TYPE_SET_LOCK_SPECIAL_ACCESS_SETTINGS:
+      case ACTION_TYPE_SET_A11Y_SAFE_MODE_GUARD:
+      case ACTION_TYPE_SET_A11Y_FACTORY_RESET_GUARD:
+      case ACTION_TYPE_SET_PROTECTED_COMPANIONS:
+      case ACTION_TYPE_SET_LOCKOUT_OVERLAY:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  public static boolean isPendingChangeCriticalForUnlockPause(PendingChange change) {
+    return change != null && isActionCriticalForUnlockPause(change.actionType, change.targetKey);
+  }
+
+  public static int getUnlockPauseSeconds(Context context) {
+    return normalizeUnlockPauseSeconds(
+        getPrefs(context).getInt(KEY_UNLOCK_PAUSE_SECONDS, DEFAULT_UNLOCK_PAUSE_SECONDS));
+  }
+
+  public static boolean isUnlockPauseCriticalOnly(Context context) {
+    return getPrefs(context).getBoolean(KEY_UNLOCK_PAUSE_CRITICAL_ONLY, true);
+  }
+
+  public static String getCommitmentNote(Context context) {
+    return sanitizeCommitmentNote(getPrefs(context).getString(KEY_COMMITMENT_NOTE, ""));
+  }
+
+  public static void setUnlockPauseConfigDirect(
+      Context context, int seconds, boolean criticalOnly) {
+    getPrefs(context)
+        .edit()
+        .putInt(KEY_UNLOCK_PAUSE_SECONDS, normalizeUnlockPauseSeconds(seconds))
+        .putBoolean(KEY_UNLOCK_PAUSE_CRITICAL_ONLY, criticalOnly)
+        .apply();
+    removePendingChange(context, ACTION_TYPE_SET_UNLOCK_PAUSE);
+  }
+
+  public static void setCommitmentNoteDirect(Context context, String note) {
+    getPrefs(context).edit().putString(KEY_COMMITMENT_NOTE, sanitizeCommitmentNote(note)).apply();
   }
 
   /** Clamps the base Block Page penalty wait time to safe bounds [1s..120s]. */
@@ -11463,6 +11595,17 @@ public class SelfControlManager {
         AccountabilityAlertManager.setConfigDirect(context, change.targetValue);
         success = true;
         break;
+
+      case ACTION_TYPE_SET_UNLOCK_PAUSE:
+        try {
+          JSONObject obj = new JSONObject(change.targetValue);
+          int sec = obj.optInt("seconds", DEFAULT_UNLOCK_PAUSE_SECONDS);
+          boolean criticalOnly = obj.optBoolean("criticalOnly", true);
+          setUnlockPauseConfigDirect(context, sec, criticalOnly);
+          success = true;
+        } catch (JSONException ignored) {
+        }
+        break;
     }
 
     if (success) {
@@ -12370,6 +12513,24 @@ public class SelfControlManager {
           return getUnlockLeaseMinutes(context) + " min → " + change.targetValue + " min";
         case ACTION_TYPE_SET_BLOCK_PAGE_DELAY_SECONDS:
           return getBlockPageBaseDelaySeconds(context) + "s → " + change.targetValue + "s";
+        case ACTION_TYPE_SET_UNLOCK_PAUSE: {
+          int curSec = getUnlockPauseSeconds(context);
+          boolean curCrit = isUnlockPauseCriticalOnly(context);
+          String curLabel =
+              curSec == 0 ? "0s (Off)" : (curSec + "s (" + (curCrit ? "Critical only" : "All unlocks") + ")");
+          try {
+            JSONObject obj = new JSONObject(change.targetValue);
+            int nextSec = normalizeUnlockPauseSeconds(obj.optInt("seconds", 0));
+            boolean nextCrit = obj.optBoolean("criticalOnly", true);
+            String nextLabel =
+                nextSec == 0
+                    ? "0s (Off)"
+                    : (nextSec + "s (" + (nextCrit ? "Critical only" : "All unlocks") + ")");
+            return curLabel + " → " + nextLabel;
+          } catch (JSONException ignored) {
+            return curLabel;
+          }
+        }
         case ACTION_TYPE_SET_INSTALL_MODE:
           return formatInstallModeName(getInstallMode(context))
               + " → "
@@ -13046,6 +13207,9 @@ public class SelfControlManager {
       root.put(KEY_SCRUB_EDITABLE_TEXT, isScrubEditableTextEnabled(context));
       root.put(KEY_LOCKOUT_OVERLAY_ENABLED, isLockoutOverlayEnabled(context));
       root.put(KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, getBlockPageBaseDelaySeconds(context));
+      root.put(KEY_UNLOCK_PAUSE_SECONDS, getUnlockPauseSeconds(context));
+      root.put(KEY_UNLOCK_PAUSE_CRITICAL_ONLY, isUnlockPauseCriticalOnly(context));
+      root.put(KEY_COMMITMENT_NOTE, getCommitmentNote(context));
       root.put(KEY_BROWSER_SCROLL_SYNC_LOCK, isBrowserScrollSyncLockEnabled(context));
       root.put(KEY_SMART_APP_SHIELD_ENABLED, isSmartAppShieldEnabled(context));
       root.put(KEY_APP_SHIELD_MODE, getAppShieldMode(context));
@@ -13434,6 +13598,22 @@ public class SelfControlManager {
             clampBlockPageBaseDelaySeconds(
                 root.optInt(
                     KEY_BLOCK_PAGE_BASE_DELAY_SECONDS, DEFAULT_BLOCK_PAGE_BASE_DELAY_SECONDS)));
+      }
+      if (root.has(KEY_UNLOCK_PAUSE_SECONDS)) {
+        editor.putInt(
+            KEY_UNLOCK_PAUSE_SECONDS,
+            normalizeUnlockPauseSeconds(
+                root.optInt(KEY_UNLOCK_PAUSE_SECONDS, DEFAULT_UNLOCK_PAUSE_SECONDS)));
+      }
+      if (root.has(KEY_UNLOCK_PAUSE_CRITICAL_ONLY)) {
+        editor.putBoolean(
+            KEY_UNLOCK_PAUSE_CRITICAL_ONLY,
+            root.optBoolean(KEY_UNLOCK_PAUSE_CRITICAL_ONLY, true));
+      }
+      if (root.has(KEY_COMMITMENT_NOTE)) {
+        editor.putString(
+            KEY_COMMITMENT_NOTE,
+            sanitizeCommitmentNote(root.optString(KEY_COMMITMENT_NOTE, "")));
       }
       if (root.has(KEY_BROWSER_SCROLL_SYNC_LOCK)) {
         editor.putBoolean(

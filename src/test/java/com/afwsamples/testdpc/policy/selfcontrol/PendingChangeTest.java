@@ -4016,4 +4016,225 @@ public class PendingChangeTest {
                 oldShort + ":" + alarmy + ":" + newFull, oldFull, oldShort, newFull))
         .isEqualTo(newFull + ":" + alarmy);
   }
+
+  @Test
+  public void browserExtensionHelper_presetsSmartParsingAndMigration_areAccurate() {
+    // Canonical preset IDs & store URLs
+    assertThat(BrowserExtensionHelper.EXT_ID_UBLOCK_LITE_EDGE)
+        .isEqualTo("cimighlppcgcoapaliogpjjdehbnofhn");
+    assertThat(BrowserExtensionHelper.EXT_ID_ADGUARD_EDGE)
+        .isEqualTo("pdffkfellgipmhklpdmokmckkkfcopbh");
+    assertThat(BrowserExtensionHelper.EXT_ID_BLOCKSITE_CHROME)
+        .isEqualTo("eiimnmioipafcokbfikbljfdeojpcgbh");
+    assertThat(BrowserExtensionHelper.EXT_ID_BLOCKSI_CHROME)
+        .isEqualTo("celjchjgliegnlalhjegfcaacphgdkij");
+
+    // Preset name resolution
+    BrowserExtensionHelper.ParsedExtension uboLite =
+        BrowserExtensionHelper.parseForEdge("uBlock Origin Lite", null);
+    assertThat(uboLite).isNotNull();
+    assertThat(uboLite.forceListEntry)
+        .isEqualTo(
+            "cimighlppcgcoapaliogpjjdehbnofhn;" + BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(uboLite.mappedFromPreset).isTrue();
+
+    // Chrome Web Store URL for known preset auto-maps to Edge ID
+    BrowserExtensionHelper.ParsedExtension fromCws =
+        BrowserExtensionHelper.parseForEdge(
+            "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh",
+            null);
+    assertThat(fromCws).isNotNull();
+    assertThat(fromCws.extensionId).isEqualTo("cimighlppcgcoapaliogpjjdehbnofhn");
+    assertThat(fromCws.updateUrl).isEqualTo(BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(fromCws.mappedFromPreset).isTrue();
+
+    // BlockSite resolves to Chrome Web Store update URL on Edge
+    BrowserExtensionHelper.ParsedExtension blocksite =
+        BrowserExtensionHelper.parseForEdge("BlockSite", null);
+    assertThat(blocksite).isNotNull();
+    assertThat(blocksite.forceListEntry)
+        .isEqualTo(
+            "eiimnmioipafcokbfikbljfdeojpcgbh;" + BrowserExtensionHelper.EXT_STORE_URL_CHROME);
+
+    // Arbitrary Chrome Web Store URL extracts ID, CWS URL, and friendly display name
+    BrowserExtensionHelper.ParsedExtension customCws =
+        BrowserExtensionHelper.parseForEdge(
+            "https://chromewebstore.google.com/detail/focus-helper/abcdefghijklmnopabcdefghijklmnop",
+            null);
+    assertThat(customCws).isNotNull();
+    assertThat(customCws.extensionId).isEqualTo("abcdefghijklmnopabcdefghijklmnop");
+    assertThat(customCws.updateUrl).isEqualTo(BrowserExtensionHelper.EXT_STORE_URL_CHROME);
+    assertThat(customCws.displayName).isEqualTo("Focus Helper");
+    assertThat(customCws.mappedFromPreset).isFalse();
+
+    // Edge Add-ons URL
+    BrowserExtensionHelper.ParsedExtension customEdge =
+        BrowserExtensionHelper.parseForEdge(
+            "https://microsoftedge.microsoft.com/addons/detail/calm-reader/ponmlkjihgfedcbaponmlkjihgfedcba",
+            null);
+    assertThat(customEdge).isNotNull();
+    assertThat(customEdge.extensionId).isEqualTo("ponmlkjihgfedcbaponmlkjihgfedcba");
+    assertThat(customEdge.updateUrl).isEqualTo(BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(customEdge.displayName).isEqualTo("Calm Reader");
+
+    // Bare 32-char ID & id;url pair
+    BrowserExtensionHelper.ParsedExtension bare =
+        BrowserExtensionHelper.parseForEdge("abcdefghijklmnopabcdefghijklmnop", null);
+    assertThat(bare).isNotNull();
+    assertThat(bare.updateUrl).isEqualTo(BrowserExtensionHelper.EXT_STORE_URL_CHROME);
+
+    BrowserExtensionHelper.ParsedExtension pair =
+        BrowserExtensionHelper.parseForEdge(
+            "abcdefghijklmnopabcdefghijklmnop;https://example.com/update.xml", null);
+    assertThat(pair).isNotNull();
+    assertThat(pair.updateUrl).isEqualTo("https://example.com/update.xml");
+
+    // Invalid inputs return null
+    assertThat(BrowserExtensionHelper.parseForEdge("", null)).isNull();
+    assertThat(BrowserExtensionHelper.parseForEdge("not-an-extension", null)).isNull();
+    assertThat(BrowserExtensionHelper.parseForEdge("https://example.com/foo/bar", null)).isNull();
+
+    // Legacy migration heals Plucky typos, broken AdGuard, broken BlockSite, and Edge-URL BlockSite
+    String legacy =
+        "nemgienpeebhleeegccbofplfafcbbhl;"
+            + BrowserExtensionHelper.EXT_STORE_URL_EDGE
+            + "\n"
+            + BrowserExtensionHelper.LEGACY_BROKEN_ADGUARD_ID
+            + ";"
+            + BrowserExtensionHelper.EXT_STORE_URL_EDGE
+            + "\n"
+            + BrowserExtensionHelper.LEGACY_BROKEN_BLOCKSITE_ID
+            + ";"
+            + BrowserExtensionHelper.EXT_STORE_URL_EDGE
+            + "\n"
+            + BrowserExtensionHelper.EXT_ID_BLOCKSITE_CHROME
+            + ";"
+            + BrowserExtensionHelper.EXT_STORE_URL_EDGE
+            + "\nabcdefghijklmnopabcdefghijklmnop;https://example.com/custom.xml";
+    String migrated = BrowserExtensionHelper.migrateLegacyExtensionRaw(legacy);
+    assertThat(migrated)
+        .contains(
+            BrowserExtensionHelper.EXT_ID_PLUCKY_EDGE
+                + ";"
+                + BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(migrated)
+        .contains(
+            BrowserExtensionHelper.EXT_ID_ADGUARD_EDGE
+                + ";"
+                + BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(migrated)
+        .contains(
+            BrowserExtensionHelper.EXT_ID_BLOCKSITE_CHROME
+                + ";"
+                + BrowserExtensionHelper.EXT_STORE_URL_CHROME);
+    assertThat(migrated).doesNotContain(BrowserExtensionHelper.LEGACY_BROKEN_ADGUARD_ID);
+    assertThat(migrated).doesNotContain(BrowserExtensionHelper.LEGACY_BROKEN_BLOCKSITE_ID);
+    assertThat(migrated)
+        .doesNotContain(
+            BrowserExtensionHelper.EXT_ID_BLOCKSITE_CHROME
+                + ";"
+                + BrowserExtensionHelper.EXT_STORE_URL_EDGE);
+    assertThat(migrated)
+        .contains("abcdefghijklmnopabcdefghijklmnop;https://example.com/custom.xml");
+
+    // Clean config stays untouched
+    String clean =
+        BrowserExtensionHelper.EXT_ID_COREVETO_EDGE
+            + ";"
+            + BrowserExtensionHelper.EXT_STORE_URL_EDGE;
+    assertThat(BrowserExtensionHelper.migrateLegacyExtensionRaw(clean)).isEqualTo(clean);
+  }
+
+  @Test
+  public void unlockPauseHelpers_normalizeSanitizeTighteningAndScope_areAccurate() {
+    // Clamping & 5-second rounding
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(-10)).isEqualTo(0);
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(0)).isEqualTo(0);
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(7)).isEqualTo(5);
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(8)).isEqualTo(10);
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(15)).isEqualTo(15);
+    assertThat(SelfControlManager.normalizeUnlockPauseSeconds(95)).isEqualTo(60);
+
+    // Note sanitization
+    assertThat(SelfControlManager.sanitizeCommitmentNote("  Stay\nfocused\t\ton goals  "))
+        .isEqualTo("Stay focused on goals");
+    StringBuilder longNote = new StringBuilder();
+    for (int i = 0; i < 320; i++) {
+      longNote.append('a');
+    }
+    assertThat(SelfControlManager.sanitizeCommitmentNote(longNote.toString()).length())
+        .isEqualTo(SelfControlManager.MAX_COMMITMENT_NOTE_LENGTH);
+
+    // Tightening vs loosening rules
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(0, true, 15, true)).isTrue();
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(15, true, 30, true)).isTrue();
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(15, true, 15, false)).isTrue();
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(15, true, 10, true)).isFalse();
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(15, true, 0, true)).isFalse();
+    assertThat(SelfControlManager.isUnlockPauseConfigTighter(15, false, 15, true)).isFalse();
+
+    // Critical vs everyday scope gating
+    assertThat(SelfControlManager.shouldRequireUnlockPause(0, false, true)).isFalse();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_REMOVE_DEVICE_OWNER, "")))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_EMERGENCY_RESET, "")))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_SET_BUILTIN_ADULT_PACK, "")))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_SET_PRIVATE_DNS, "")))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE, "")))
+        .isTrue();
+    assertThat(
+            SelfControlManager.shouldRequireUnlockPause(
+                15,
+                true,
+                SelfControlManager.isActionCriticalForUnlockPause(
+                    SelfControlManager.ACTION_TYPE_SET_DELAY, "")))
+        .isTrue();
+
+    // Everyday tweaks / false-positive allowlists skipped when criticalOnly=true, paused when false
+    String[] nonCriticalActions = {
+      SelfControlManager.ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS,
+      SelfControlManager.ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES,
+      SelfControlManager.ACTION_TYPE_SET_BLOCKED_KEYWORDS,
+      SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST
+    };
+    for (String action : nonCriticalActions) {
+      boolean isCritical = SelfControlManager.isActionCriticalForUnlockPause(action, "");
+      assertThat(SelfControlManager.shouldRequireUnlockPause(15, true, isCritical)).isFalse();
+      assertThat(SelfControlManager.shouldRequireUnlockPause(15, false, isCritical)).isTrue();
+    }
+
+    // Baseline Vault floor protects Unlock Pause itself
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE, ""))
+        .isEqualTo("baseline_vault_self");
+  }
 }

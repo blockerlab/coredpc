@@ -65,6 +65,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -134,7 +135,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private PreferenceCategory mDelayCategory;
   private PreferenceCategory mPendingCategory;
   private PreferenceCategory mHardeningCategory;
-  private InfoPreference mCooldownDelayPreference;
   private InfoPreference mInstallModePreference;
   private InfoPreference mManageSuspendedAppsPreference;
   private InfoPreference mManageHiddenAppsPreference;
@@ -403,27 +403,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     setPreferenceScreen(screen);
 
     // =========================================================================
-    // PILLAR 1: ⏱️ GOVERNOR & TIMERS
+    // PILLAR 1: ⚡ QUICK SETUP
     // =========================================================================
     mDelayCategory = new PreferenceCategory(prefContext);
-    mDelayCategory.setTitle("⏱️ Cooldown Delay & Presets");
+    mDelayCategory.setTitle("⚡ Quick Setup");
     screen.addPreference(mDelayCategory);
-
-    mCooldownDelayPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_delay_title, R.string.self_control_delay_info));
-    mCooldownDelayPreference.setTitle(R.string.self_control_delay_title);
-    mCooldownDelayPreference.setKey("cooldown_delay_card");
-    mCooldownDelayPreference.setOnPreferenceClickListener(
-        pref -> {
-          showDelaySelectionDialog();
-          return true;
-        });
-    mDelayCategory.addPreference(mCooldownDelayPreference);
 
     mProtectionPresetPreference =
         new InfoPreference(
@@ -464,12 +448,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 showInfoDialog(
                     "App Shield & Trusted Apps",
                     "Controls how each app on your phone is checked:\n\n"
-                        + "1. Screen Scanning per App:\n"
                         + "• Full Scan: Social media & browsers get full screen keyword/website scanning.\n"
                         + "• Links & Mini-Browsers Only (Default): Notes, Email & Banking stay untouched unless they open links or a mini-browser.\n"
-                        + "• Trusted Exempt: Skips 100% of text scanning inside chosen work, PDF, or study apps.\n\n"
-                        + "2. Blocking Only Parts Inside an App:\n"
-                        + "Keep browsers or Settings open while blocking only specific web sections, Settings panes, or UI buttons."));
+                        + "• Trusted Exempt: Skips 100% of text scanning inside chosen work, PDF, or study apps."));
     mAppShieldPreference.setTitle("📱 App Shield & Trusted Apps");
     mAppShieldPreference.setKey("app_shield_hub");
     mAppShieldPreference.setOnPreferenceClickListener(
@@ -627,6 +608,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     // =========================================================================
     PreferenceCategory networkCategory = new PreferenceCategory(prefContext);
     networkCategory.setTitle("🌐 DNS, Browser & Network");
+    networkCategory.setInitialExpandedChildrenCount(4);
     screen.addPreference(networkCategory);
 
     mPrivateDnsPreference =
@@ -1119,48 +1101,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     Context context = getActivity();
     if (context == null) {
       return;
-    }
-
-    if (mCooldownDelayPreference != null) {
-      int delayMin = SelfControlManager.getDelayMinutes(context);
-      if (delayMin == 0) {
-        boolean hasPolicies = SelfControlManager.hasAnyActiveSelfControlPolicies(context);
-        if (mDelayCategory != null) {
-          mDelayCategory.setTitle(
-              hasPolicies ? "⏱️ Instant Edit Mode" : "⏱️ Cooldown Delay & Profiles");
-        }
-        mCooldownDelayPreference.setTitle(
-            hasPolicies
-                ? "⏱️ Cooldown Delay: 0m (Instant Edit)"
-                : "⏱️ Cooldown Delay: 0m (Setup Mode)");
-        mCooldownDelayPreference.setSummary(
-            hasPolicies
-                ? "Protections are active, and changes apply immediately with 0m wait. Tap to add a comfort cooldown (e.g., 15m, 1h, 24h)."
-                : "Configure your shields freely first, then tap here to choose a cooldown delay when you're ready.");
-        mCooldownDelayPreference.setIcon(
-            hasPolicies
-                ? android.R.drawable.ic_dialog_info
-                : android.R.drawable.ic_lock_idle_lock);
-        mCooldownDelayPreference.setHighlightColors(
-            0xFFFFF7ED, 0xFFF59E0B, 0xFFB45309,
-            0xFF2B1C06, 0xFFD97706, 0xFFFCD34D);
-      } else {
-        if (mDelayCategory != null) {
-          mDelayCategory.setTitle("🛡️ Self-Control Protection Status");
-        }
-        mCooldownDelayPreference.setTitle("🛡️ Cooldown Delay: " + formatMinutesLabel(delayMin) + " (Active)");
-        int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
-        String floorText = floorMin > 0 ? (" • Floor: " + formatMinutesLabel(floorMin)) : "";
-        mCooldownDelayPreference.setSummary(
-            "ENFORCED: Any reduction in protection strictly requires waiting out "
-                + formatMinutesLabel(delayMin)
-                + floorText
-                + ". Tap to adjust.");
-        mCooldownDelayPreference.setIcon(android.R.drawable.ic_lock_lock);
-        mCooldownDelayPreference.setHighlightColors(
-            0xFFECFDF5, 0xFF10B981, 0xFF047857,
-            0xFF062920, 0xFF059669, 0xFF6EE7B7);
-      }
     }
 
     int installMode = SelfControlManager.getInstallMode(context);
@@ -1670,6 +1610,13 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(change.displayTitle);
     if (ready) {
+      int pauseSec = SelfControlManager.getUnlockPauseSeconds(activity);
+      boolean criticalOnly = SelfControlManager.isUnlockPauseCriticalOnly(activity);
+      boolean isCritical = SelfControlManager.isPendingChangeCriticalForUnlockPause(change);
+      if (SelfControlManager.shouldRequireUnlockPause(pauseSec, criticalOnly, isCritical)) {
+        showUnlockPauseConfirmationDialog(activity, change, detailReport, pauseSec, onChanged);
+        return;
+      }
       String msg = activity.getString(R.string.self_control_dialog_ready_message);
       if (!TextUtils.isEmpty(detailReport)) {
         msg = msg + "\n\n" + detailReport;
@@ -1717,6 +1664,122 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             })
         .setNegativeButton(android.R.string.cancel, null)
         .show();
+  }
+
+  private static void showUnlockPauseConfirmationDialog(
+      Activity activity,
+      PendingChange change,
+      String detailReport,
+      int pauseSeconds,
+      Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+      return;
+    }
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    float density = activity.getResources().getDisplayMetrics().density;
+
+    TextView subtitle = new TextView(activity);
+    String bodyText = "About to confirm: " + change.displayTitle;
+    if (!TextUtils.isEmpty(detailReport)) {
+      bodyText = bodyText + "\n\n" + detailReport;
+    }
+    subtitle.setText(bodyText);
+    subtitle.setTextSize(13.5f);
+    subtitle.setPadding(0, 0, 0, (int) (10 * density));
+    sc.body.addView(subtitle);
+
+    String note = SelfControlManager.getCommitmentNote(activity);
+    if (!TextUtils.isEmpty(note)) {
+      sc.body.addView(SelfControlDialogUi.createInfoBanner(activity, "Your Reminder Note", note));
+    }
+
+    final ProgressBar progressBar =
+        new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+    progressBar.setMax(pauseSeconds);
+    progressBar.setProgress(0);
+    LinearLayout.LayoutParams pbLp =
+        new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    pbLp.topMargin = (int) (8 * density);
+    sc.body.addView(progressBar, pbLp);
+
+    final TextView statusTv = new TextView(activity);
+    statusTv.setText("Please wait " + pauseSeconds + "s before confirming…");
+    statusTv.setTextSize(12.5f);
+    statusTv.setPadding(0, (int) (6 * density), 0, 0);
+    sc.body.addView(statusTv);
+
+    final AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("Take a Moment Before Unlocking")
+            .setView(sc.scrollView)
+            .setPositiveButton(
+                "Wait " + pauseSeconds + "s…",
+                (dialog, which) -> {
+                  if (SelfControlManager.applyPendingChange(activity, change, false)) {
+                    Toast.makeText(
+                            activity,
+                            activity.getString(
+                                R.string.self_control_applied_toast, change.displayTitle),
+                            Toast.LENGTH_SHORT)
+                        .show();
+                  } else {
+                    Toast.makeText(
+                            activity, R.string.self_control_apply_failed_toast, Toast.LENGTH_SHORT)
+                        .show();
+                  }
+                  if (onChanged != null) onChanged.run();
+                })
+            .setNeutralButton(
+                R.string.self_control_cancel_request_button,
+                (dialog, which) -> {
+                  SelfControlManager.removePendingChange(activity, change.id);
+                  Toast.makeText(
+                          activity,
+                          R.string.self_control_request_cancelled_toast,
+                          Toast.LENGTH_SHORT)
+                      .show();
+                  if (onChanged != null) onChanged.run();
+                })
+            .setNegativeButton("Keep Protection", null)
+            .create();
+
+    final Handler handler = new Handler(Looper.getMainLooper());
+    final int[] remaining = {pauseSeconds};
+    dlg.setOnDismissListener(d -> handler.removeCallbacksAndMessages(null));
+    dlg.show();
+
+    final android.widget.Button positiveBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+    if (positiveBtn != null) {
+      positiveBtn.setEnabled(false);
+    }
+
+    final Runnable[] tickRef = new Runnable[1];
+    tickRef[0] =
+        () -> {
+          if (activity.isFinishing() || activity.isDestroyed() || !dlg.isShowing()) {
+            return;
+          }
+          remaining[0]--;
+          int elapsed = pauseSeconds - Math.max(0, remaining[0]);
+          progressBar.setProgress(elapsed);
+          android.widget.Button btn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+          if (remaining[0] > 0) {
+            statusTv.setText("Please wait " + remaining[0] + "s before confirming…");
+            if (btn != null) {
+              btn.setText("Wait " + remaining[0] + "s…");
+              btn.setEnabled(false);
+            }
+            handler.postDelayed(tickRef[0], 1000L);
+          } else {
+            statusTv.setText("Ready — tap Confirm Change to apply.");
+            if (btn != null) {
+              btn.setText("Confirm Change");
+              btn.setEnabled(true);
+            }
+          }
+        };
+    handler.postDelayed(tickRef[0], 1000L);
   }
 
   private static void promptPartnerPasscodeDialog(
@@ -2726,16 +2789,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
-  private static final String EXT_ID_COREVETO = SelfControlManager.COREVETO_EDGE_EXTENSION_ID;
-  private static final String EXT_ID_UBLOCK = "odfafepnkmbhccpbejgmiehpchacaeak";
-  private static final String EXT_ID_PLUCKY = "mbiehjpcjnckjbpegnahbjgeddpmeigj";
-  private static final String EXT_ID_BLOCKSI = "celjchjgliegnlalhjegfcaacphgdkij";
-  private static final String EXT_ID_ADGUARD = "pdffkfellgipmehijdggdmepdgocfagm";
-  private static final String EXT_ID_BLOCKSITE = "eiimnmioipafhlfdhaibofhlflcfnmim";
-  private static final String EXT_STORE_URL_EDGE =
-      "https://edge.microsoft.com/extensionwebstorebase/v1/crx";
-  private static final String EXT_STORE_URL_CHROME =
-      "https://clients2.google.com/service/update2/crx";
+  private static final String EXT_ID_COREVETO = BrowserExtensionHelper.EXT_ID_COREVETO_EDGE;
+  private static final String EXT_ID_UBLOCK = BrowserExtensionHelper.EXT_ID_UBLOCK_EDGE;
+  private static final String EXT_ID_UBLOCK_LITE = BrowserExtensionHelper.EXT_ID_UBLOCK_LITE_EDGE;
+  private static final String EXT_ID_PLUCKY = BrowserExtensionHelper.EXT_ID_PLUCKY_EDGE;
+  private static final String EXT_ID_BLOCKSI = BrowserExtensionHelper.EXT_ID_BLOCKSI_CHROME;
+  private static final String EXT_ID_ADGUARD = BrowserExtensionHelper.EXT_ID_ADGUARD_EDGE;
+  private static final String EXT_ID_BLOCKSITE = BrowserExtensionHelper.EXT_ID_BLOCKSITE_CHROME;
+  private static final String EXT_STORE_URL_EDGE = BrowserExtensionHelper.EXT_STORE_URL_EDGE;
+  private static final String EXT_STORE_URL_CHROME = BrowserExtensionHelper.EXT_STORE_URL_CHROME;
 
   private void showBrowserExtensionsDialog() {
     Activity activity = getActivity();
@@ -2745,6 +2807,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String[] curatedNames = {
       "CoreVeto (Recommended)",
       "uBlock Origin",
+      "uBlock Origin Lite",
       "AdGuard AdBlocker",
       "BlockSite",
       "Blocksi AI Web Filter",
@@ -2753,15 +2816,17 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     String[] curatedSubs = {
       "Official Blocker Lab companion: distraction removal, per-site media rules, element hiding & Keyword Guard",
       "Ultra-fast ad, script & cosmetic distraction blocker",
+      "Manifest V3 lightweight ad & distraction blocker",
       "Ad & sensitive content filter",
-      "Website & keyword blocker",
-      "Real-time AI web & YouTube filter",
+      "Website & keyword blocker (via Chrome Web Store)",
+      "Real-time AI web & YouTube filter (via Chrome Web Store)",
       "Strict image/multimedia accountability filter (Optional)"
     };
 
     String currentRaw = SelfControlManager.getCustomBrowserExtensionsRaw(activity);
     boolean coreVetoActive = currentRaw.contains(EXT_ID_COREVETO);
     boolean ublockActive = currentRaw.contains(EXT_ID_UBLOCK);
+    boolean ublockLiteActive = currentRaw.contains(EXT_ID_UBLOCK_LITE);
     boolean adguardActive = currentRaw.contains(EXT_ID_ADGUARD);
     boolean blocksiteActive = currentRaw.contains(EXT_ID_BLOCKSITE);
     boolean blocksiActive = currentRaw.contains(EXT_ID_BLOCKSI);
@@ -2772,6 +2837,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     boolean[] initialChecked = {
       coreVetoActive,
       ublockActive,
+      ublockLiteActive,
       adguardActive,
       blocksiteActive,
       blocksiActive,
@@ -2787,7 +2853,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     SelfControlDialogUi.showChecklistDialog(
         activity,
         getString(R.string.self_control_browser_extensions_title),
-        "Force-install curated extensions into Microsoft Edge (CoreVeto & uBlock Origin recommended):",
+        "Force-install curated extensions into Microsoft Edge (CoreVeto & uBlock Origin / Lite recommended):",
         false,
         entries,
         "Save & Apply",
@@ -2799,13 +2865,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           }
           List<String> newExts = new ArrayList<>();
           for (String line : SelfControlManager.getCustomBrowserExtensions(activity)) {
-            if (!line.contains(EXT_ID_COREVETO)
-                && !line.contains(EXT_ID_UBLOCK)
-                && !line.contains(EXT_ID_PLUCKY)
-                && !line.contains("nemgienpeebhleeegccbofplfafcbbhl")
-                && !line.contains(EXT_ID_BLOCKSI)
-                && !line.contains(EXT_ID_ADGUARD)
-                && !line.contains(EXT_ID_BLOCKSITE)) {
+            if (!BrowserExtensionHelper.isCuratedExtensionEntry(line)) {
               newExts.add(line);
             }
           }
@@ -2817,25 +2877,28 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             newExts.add(EXT_ID_UBLOCK + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[2]) {
-            newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
+            newExts.add(EXT_ID_UBLOCK_LITE + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[3]) {
-            newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_EDGE);
+            newExts.add(EXT_ID_ADGUARD + ";" + EXT_STORE_URL_EDGE);
           }
           if (checked[4]) {
+            newExts.add(EXT_ID_BLOCKSITE + ";" + EXT_STORE_URL_CHROME);
+          }
+          if (checked[5]) {
             newExts.add(EXT_ID_BLOCKSI + ";" + EXT_STORE_URL_CHROME);
           }
           boolean wasPlucky = SelfControlManager.isEdgePluckyEnforced(activity);
-          if (checked[5]) {
+          if (checked[6]) {
             newExts.add(EXT_ID_PLUCKY + ";" + EXT_STORE_URL_EDGE);
           }
 
           final String newRaw = TextUtils.join("\n", newExts);
-          if (checked[5] != wasPlucky) {
+          if (checked[6] != wasPlucky) {
             handleBrowserPolicyToggle(
                 SelfControlManager.getEdgePluckyKey(),
                 "Force Plucky Lite Extension (Edge)",
-                checked[5],
+                checked[6],
                 () -> requestUpdateCustomExtensions(newRaw));
           } else {
             requestUpdateCustomExtensions(newRaw);
@@ -2852,8 +2915,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "Custom Forced Extensions (Per-Row Manager)",
-            "Add each extension individually using its 32-character Store ID and Update URL so you never have to format multi-line text manually."));
+            "Custom Forced Extensions (Smart Add)",
+            "Paste a Chrome Web Store link, Microsoft Edge Add-ons link, preset name, 32-character ID, or id;url. Known Chrome Store extensions automatically map to their Microsoft Edge Add-ons ID."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
     List<String> currentList = SelfControlManager.getCustomBrowserExtensions(activity);
@@ -2862,7 +2925,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           SelfControlDialogUi.createWarnBanner(
               activity,
               "No Custom Extensions Added",
-              "Enter an Extension ID below and tap '+ Add Extension' to enforce it inside Microsoft Edge."));
+              "Paste a Store URL, preset name, or Extension ID below and tap '+ Add Extension' to enforce it inside Microsoft Edge."));
     } else {
       for (String entry : currentList) {
         String[] parts = entry.split(";", 2);
@@ -2870,10 +2933,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         String storeUrl = parts.length > 1 ? parts[1].trim() : EXT_STORE_URL_EDGE;
         String storeName =
             storeUrl.contains("clients2.google.com") ? "Chrome Web Store" : "Microsoft Edge Store";
+        String label = BrowserExtensionHelper.displayLabelForEntry(entry);
+        String rowTitle = label != null ? ("🧩 " + label + " (" + extId + ")") : ("🧩 " + extId);
         sc.body.addView(
             SelfControlDialogUi.createActionCard(
                 activity,
-                "🧩 " + extId,
+                rowTitle,
                 "Source: " + storeName + " (" + storeUrl + ") — Tap to remove",
                 false,
                 () -> {
@@ -2895,12 +2960,12 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     final EditText idInput =
         SelfControlDialogUi.createStyledInput(
-            activity, "Extension ID (e.g. odfafepnkmbhccpbejgmiehpchacaeak)", "");
+            activity, "Store URL, preset name, or 32-char ID", "");
     idInput.setSingleLine(true);
     sc.body.addView(idInput);
 
     final EditText urlInput =
-        SelfControlDialogUi.createStyledInput(activity, "Store Update URL", EXT_STORE_URL_EDGE);
+        SelfControlDialogUi.createStyledInput(activity, "Store Update URL (fallback)", EXT_STORE_URL_EDGE);
     urlInput.setSingleLine(true);
     sc.body.addView(urlInput);
 
@@ -2908,31 +2973,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         SelfControlDialogUi.createActionCard(
             activity,
             "➕ Add Extension to Edge Force-List",
-            "Appends this Extension ID + Store URL immediately and pushes policy to Edge.",
+            "Auto-detects Store URLs and known Edge IDs, then pushes policy to Edge.",
             false,
             () -> {
-              String extId = idInput.getText().toString().trim();
-              String updateUrl = urlInput.getText().toString().trim();
-              if (extId.contains(";") && updateUrl.equals(EXT_STORE_URL_EDGE)) {
-                String[] sp = extId.split(";", 2);
-                extId = sp[0].trim();
-                updateUrl = sp[1].trim();
-              }
-              if (extId.isEmpty() || extId.contains(" ")) {
+              BrowserExtensionHelper.ParsedExtension parsed =
+                  BrowserExtensionHelper.parseForEdge(
+                      idInput.getText().toString(), urlInput.getText().toString().trim());
+              if (parsed == null) {
                 Toast.makeText(
                         activity,
-                        "Enter a valid Extension ID without spaces",
-                        Toast.LENGTH_SHORT)
+                        "Paste a Chrome/Edge Store URL, valid 32-character Extension ID, or id;url",
+                        Toast.LENGTH_LONG)
                     .show();
                 return;
               }
-              if (updateUrl.isEmpty()) {
-                updateUrl = EXT_STORE_URL_EDGE;
+              List<String> updated = new ArrayList<>();
+              for (String existing : currentList) {
+                String existingId = BrowserExtensionHelper.extractExtensionIdLower(existing);
+                if (!parsed.extensionId.equals(existingId)) {
+                  updated.add(existing);
+                }
               }
-              String line = extId + ";" + updateUrl;
-              List<String> updated = new ArrayList<>(currentList);
-              if (!updated.contains(line)) {
-                updated.add(line);
+              updated.add(parsed.forceListEntry);
+              if (parsed.mappedFromPreset && parsed.displayName != null) {
+                Toast.makeText(
+                        activity,
+                        "Added " + parsed.displayName + " (auto-mapped for Edge)",
+                        Toast.LENGTH_SHORT)
+                    .show();
               }
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               requestUpdateCustomExtensions(TextUtils.join("\n", updated));
@@ -5604,14 +5672,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             false,
             () -> handleBrowserScrollSyncLockToggle(!scrollSyncLockOn)));
 
-    int baseDelaySec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
-    items.add(
-        new SelfControlDialogUi.ActionItem(
-            "⏱️ Mandatory Block Page Wait: " + baseDelaySec + "s",
-            "Escalating cooldown wait when tapping a Red/Orange trap or trigger.",
-            false,
-            this::showBlockPageDelayConfigDialog));
-
     items.add(
         new SelfControlDialogUi.ActionItem(
             "🧩 Hide Webpage Elements Completely (uBlock Origin / Plucky)",
@@ -6859,28 +6919,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               showKeywordExemptAppsPicker();
             }));
 
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🏦 Banking / Sensitive Apps (Auto-Pause A11y)",
-            getBankingA11yPauseCardSubtitle(activity),
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showBankingA11yPauseHubDialog();
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🧩 Keep App Allowed, Block Parts Inside It",
-            "Keep browsers or Settings open while blocking only specific web sections, risky Settings panes, or specific UI tabs/buttons.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showInAppFeatureShieldsMenuDialog();
-            }));
-
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("📱 App Shield & Trusted Apps")
@@ -6893,65 +6931,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private void showWhitelistAndExceptionsHubDialog() {
     showBuiltinPackExceptionsDialog();
-  }
-
-  private void showInAppFeatureShieldsMenuDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-
-    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
-    sc.body.addView(
-        SelfControlDialogUi.createInfoBanner(
-            activity,
-            "🧩 Block Parts Inside an App",
-            "Keep your apps usable in App Blocker and choose only the specific sections, buttons, or pages you want to block:"));
-
-    final AlertDialog[] dlgRef = new AlertDialog[1];
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🎯 Smart UI Element / Screen-Text Blocker",
-            "Keep any app allowed and block specific tabs, buttons, menus, or pages matching on-screen text (with per-app scope).",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showCustomElementBlockerHubDialog();
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🛡️ Block Specific Android Settings Pages",
-            "Keep Android Settings open for Wi-Fi & Bluetooth while blocking Developer Options, Apps, DNS, or Accessibility panes.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showBlockedSettingsSectionsDialog();
-            }));
-
-    sc.body.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "🌐 Block Specific Website Sections / Subpages",
-            "Keep sites like reddit.com or youtube.com allowed while blocking only paths like reddit.com/r/shorts or youtube.com/shorts.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showUrlBlocklistDialog();
-            }));
-
-    AlertDialog dlg =
-        new AlertDialog.Builder(activity)
-            .setTitle("🧩 Allow App, Block Distracting Tabs")
-            .setView(sc.scrollView)
-            .setNeutralButton("← Back", (d, w) -> showAppProtectionTiersHubDialog())
-            .setPositiveButton("Done", null)
-            .create();
-    dlgRef[0] = dlg;
-    dlg.show();
   }
 
   private void showInAppWebViewShieldDialog() {
@@ -7024,47 +7003,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   }
 
   public void showBlockActionFeedbackAndAuditLogDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    List<SelfControlManager.BlockedEvent> logs = SelfControlManager.getBlockedEventsLog(activity);
-    int toastMode = SelfControlManager.getScreenBlockToastMode(activity);
-    String modeLabel = "Standard";
-    if (toastMode == SelfControlManager.TOAST_MODE_CUSTOM) modeLabel = "Custom";
-    else if (toastMode == SelfControlManager.TOAST_MODE_DIAGNOSTIC) modeLabel = "Diagnostic Masked";
-    else if (toastMode == SelfControlManager.TOAST_MODE_DISCREET) modeLabel = "Discreet";
-    else if (toastMode == SelfControlManager.TOAST_MODE_SILENT) modeLabel = "Silent";
-
-    int baseDelaySec = SelfControlManager.getBlockPageBaseDelaySeconds(activity);
-    List<SelfControlDialogUi.ActionItem> items = new ArrayList<>();
-    items.add(
-        new SelfControlDialogUi.ActionItem(
-            "📋 View Recent Blocked Events Audit Log",
-            logs.size() + " event(s) recorded — inspect & 1-tap allowlist false positives.",
-            false,
-            this::showBlockedEventsLogDialog));
-    items.add(
-        new SelfControlDialogUi.ActionItem(
-            "🔔 Bottom Popup Hint (Toast) Style",
-            "Current: " + modeLabel + " — shown on 1st-hit app back-outs & cleared search text.",
-            false,
-            this::showToastModeDialog));
-    items.add(
-        new SelfControlDialogUi.ActionItem(
-            "⏱️ Mandatory Block Page Wait Delay",
-            "Current: " + baseDelaySec + "s base (escalates on repeat attempts & Orange traps).",
-            false,
-            this::showBlockPageDelayConfigDialog));
-
-    SelfControlDialogUi.showActionMenuDialog(
-        activity,
-        "Block Action Feedback & Audit Log",
-        null,
-        null,
-        false,
-        items,
-        getString(android.R.string.cancel));
+    showBlockedEventsLogDialog();
   }
 
   private void showBlockPageDelayConfigDialog() {
@@ -9608,17 +9547,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     final AlertDialog[] logDialogRef = new AlertDialog[1];
 
-    listLayout.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "⚙️ Block Feedback Mode & Wait Delay Settings",
-            "Customize Bottom Popup Hint style & escalating block page wait delay.",
-            false,
-            () -> {
-              if (logDialogRef[0] != null) logDialogRef[0].dismiss();
-              showBlockActionFeedbackAndAuditLogDialog();
-            }));
-
     for (SelfControlManager.BlockedEvent ev : logs) {
       String appName = ev.packageName;
       try {
@@ -9794,9 +9722,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
   }
 
-  private void showDelaySelectionDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+  static void showDelaySelectionDialog(Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
       return;
     }
     int currentMinutes = SelfControlManager.getDelayMinutes(activity);
@@ -9808,37 +9735,42 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       if (min == currentMinutes) {
         selectedIdx = i;
       }
-      titles[i] = formatDelayOptionLabel(min);
+      titles[i] = formatDelayOptionLabel(activity, min);
       subtitles[i] =
           min == 0
               ? "Testing mode — changes apply immediately without cooldown."
-              : ("Weakening shields waits " + formatMinutesLabel(min) + " before applying.");
+              : ("Weakening shields waits "
+                  + formatMinutesLabel(activity, min)
+                  + " before applying.");
     }
-    titles[PRESET_DELAY_MINUTES.length] = getString(R.string.self_control_delay_custom_option);
+    titles[PRESET_DELAY_MINUTES.length] =
+        activity.getString(R.string.self_control_delay_custom_option);
     subtitles[PRESET_DELAY_MINUTES.length] =
-        "Current: " + formatMinutesLabel(currentMinutes) + " — set any duration up to 48 hours.";
+        "Current: "
+            + formatMinutesLabel(activity, currentMinutes)
+            + " — set any duration up to 48 hours.";
 
     SelfControlDialogUi.showSingleChoiceDialog(
         activity,
-        getString(R.string.self_control_delay_title),
+        activity.getString(R.string.self_control_delay_title),
         "Tightening protection applies right away; loosening protection waits out this cooldown:",
         titles,
         subtitles,
         selectedIdx,
         "💡 Delay Guide",
-        this::showDelayRecommendationsGuideDialog,
+        () -> showDelayRecommendationsGuideDialog(activity, onChanged),
         which -> {
           if (which < PRESET_DELAY_MINUTES.length) {
-            requestSetDelayMinutes(PRESET_DELAY_MINUTES[which]);
+            requestSetDelayMinutes(activity, PRESET_DELAY_MINUTES[which], onChanged);
           } else {
-            showCustomDelayPrompt();
+            showCustomDelayPrompt(activity, onChanged);
           }
         });
   }
 
-  private void showDelayRecommendationsGuideDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+  private static void showDelayRecommendationsGuideDialog(
+      Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
       return;
     }
     SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
@@ -9847,25 +9779,24 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
             activity,
             "How Cooldown Delay Works",
             "• Tightening protection takes effect immediately.\n"
-                + "• Loosening protection starts a countdown timer with a 30-minute confirmation window once ready."));
+                + "• Loosening protection waits out the cooldown timer; once ready, confirm it whenever you're ready (or cancel to keep protection)."));
     sc.body.addView(
         SelfControlDialogUi.createWarnBanner(
             activity,
             "Recommended Progression",
             "• Setup / Testing (0m–5m): Tune your rules until confident.\n"
                 + "• Everyday Sweet Spot (1h–6h): Stops impulses while allowing thoughtful adjustments.\n"
-                + "• Two-Tier Lock: Use Admin Settings → Minimum Delay for Critical Protections to guard core filters even if everyday delay is short."));
+                + "• Two-Tier Lock: Use Settings → Minimum Delay for Critical Protections to guard core filters even if everyday delay is short."));
     new AlertDialog.Builder(activity)
         .setTitle("💡 Cooldown Delay Guide")
         .setView(sc.scrollView)
-        .setPositiveButton("Choose Delay…", (d, w) -> showDelaySelectionDialog())
+        .setPositiveButton("Choose Delay…", (d, w) -> showDelaySelectionDialog(activity, onChanged))
         .setNegativeButton(android.R.string.ok, null)
         .show();
   }
 
-  private void showCustomDelayPrompt() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
+  private static void showCustomDelayPrompt(Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
       return;
     }
     SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
@@ -9878,7 +9809,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + "• Safety cap: 2,880 minutes (48 hours)"));
     final EditText input =
         SelfControlDialogUi.createStyledInput(
-            activity, getString(R.string.self_control_delay_custom_hint), "");
+            activity, activity.getString(R.string.self_control_delay_custom_hint), "");
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
     sc.body.addView(input);
 
@@ -9899,7 +9830,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                   minutes = SelfControlManager.MAX_DELAY_MINUTES;
                 }
                 if (minutes >= 0) {
-                  requestSetDelayMinutes(minutes);
+                  requestSetDelayMinutes(activity, minutes, onChanged);
                 }
               } catch (NumberFormatException ignored) {
               }
@@ -9908,37 +9839,76 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private void requestSetDelayMinutes(int newMinutes) {
-    Context context = getActivity();
-    if (context == null) {
+  private static void requestSetDelayMinutes(
+      Activity activity, int newMinutes, Runnable onChanged) {
+    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
       return;
     }
-    int currentMinutes = SelfControlManager.getDelayMinutes(context);
+    int currentMinutes = SelfControlManager.getDelayMinutes(activity);
     boolean isTightening = newMinutes > currentMinutes;
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(context);
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
 
     if ((isTightening && instantAllowed) || currentMinutes == 0) {
-      SelfControlManager.setDelayMinutesDirect(context, newMinutes);
+      SelfControlManager.setDelayMinutesDirect(activity, newMinutes);
       Toast.makeText(
-              context,
-              getString(R.string.self_control_delay_updated_toast, formatMinutesLabel(newMinutes)),
+              activity,
+              activity.getString(
+                  R.string.self_control_delay_updated_toast,
+                  formatMinutesLabel(activity, newMinutes)),
               Toast.LENGTH_SHORT)
           .show();
-      refreshAllUi();
+      if (onChanged != null) {
+        onChanged.run();
+      }
     } else {
       String title =
-          getString(R.string.self_control_pending_set_delay_title, formatMinutesLabel(newMinutes));
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_DELAY,
-          "",
-          String.valueOf(newMinutes),
-          title);
+          activity.getString(
+              R.string.self_control_pending_set_delay_title,
+              formatMinutesLabel(activity, newMinutes));
+      int delayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_DELAY, "");
+      new AlertDialog.Builder(activity)
+          .setTitle("Queue Policy Change?")
+          .setMessage(
+              "Are you sure you want to queue this policy change with your "
+                  + delayMin
+                  + "-minute cooldown delay?\n\n• "
+                  + title)
+          .setPositiveButton(
+              "Queue Change",
+              (d, w) -> {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                  return;
+                }
+                SelfControlManager.queuePendingChange(
+                    activity,
+                    SelfControlManager.ACTION_TYPE_SET_DELAY,
+                    SelfControlManager.ACTION_TYPE_SET_DELAY,
+                    "",
+                    String.valueOf(newMinutes),
+                    title);
+                Toast.makeText(
+                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
+                    .show();
+                if (onChanged != null) {
+                  onChanged.run();
+                }
+              })
+          .setNegativeButton(
+              android.R.string.cancel,
+              (d, w) -> {
+                if (onChanged != null) {
+                  onChanged.run();
+                }
+              })
+          .show();
     }
   }
 
-  private String formatDelayOptionLabel(int minutes) {
+  private static String formatDelayOptionLabel(Context context, int minutes) {
     if (minutes == 0) {
-      return getString(R.string.self_control_delay_zero);
+      return context.getString(R.string.self_control_delay_zero);
     } else if (minutes == 5) {
       return "5 minutes (Quick friction against accidental taps)";
     } else if (minutes == 15) {
@@ -9958,13 +9928,21 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     } else if (minutes == 2880) {
       return "48 hours (2 Days — Maximum safety cap)";
     } else {
-      return formatMinutesLabel(minutes);
+      return formatMinutesLabel(context, minutes);
     }
   }
 
   private String formatMinutesLabel(int minutes) {
+    Context context = getActivity();
+    if (context == null) {
+      return minutes + " minutes";
+    }
+    return formatMinutesLabel(context, minutes);
+  }
+
+  private static String formatMinutesLabel(Context context, int minutes) {
     if (minutes == 0) {
-      return getString(R.string.self_control_delay_zero);
+      return context.getString(R.string.self_control_delay_zero);
     } else if (minutes % 1440 == 0) {
       int days = minutes / 1440;
       return days == 1 ? "24 hours (1 day)" : (days * 24) + " hours (" + days + " days)";

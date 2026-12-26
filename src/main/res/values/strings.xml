@@ -1714,10 +1714,10 @@
     <string name="self_control_panic_tile_started_toast">Panic Lock active (%1$s)</string>
     <string name="self_control_nfc_lock_title">Physical NFC Tag Lock</string>
     <string name="self_control_nfc_tap_prompt">Hold your NFC sticker or card against the back of your phone…</string>
-    <string name="self_control_alerts_title">Accountability Partner Alerts (ntfy / Webhook)</string>
+    <string name="self_control_alerts_title">Alert Notifications (ntfy / Webhook)</string>
     <string name="self_control_alerts_summary_off">Off (100% local — Tap to configure ntfy.sh or webhook)</string>
-    <string name="self_control_alerts_info">Strictly opt-in, zero-cloud accountability alerts sent via ntfy.sh or any HTTPS JSON webhook.\n\n• Metadata only: CoreDPC ONLY sends event notices (cooldown requests/confirmations, Emergency Override Passcode use, or tamper attempts) — NEVER browsing URLs, keywords, or app content.\n• Offline retry queue: Events wait safely in Device-Protected storage if connectivity is turned off.\n• Tamper-resistant: Once enabled, disabling alerts, changing the endpoint/token, or turning off triggers requires waiting out your Cooldown Delay (and Minimum Delay).</string>
-    <string name="self_control_pending_alerts">Modify or Disable Accountability Partner Alerts</string>
+    <string name="self_control_alerts_info">Strictly opt-in, zero-cloud alerts sent via ntfy.sh, Discord, Slack, or any HTTPS JSON webhook.\n\n• Metadata only: CoreDPC ONLY sends event notices (cooldown requests/confirmations, Emergency Override Passcode use, or tamper attempts) — NEVER browsing URLs, keywords, or app content.\n• Offline retry queue: Events wait safely in Device-Protected storage if connectivity is turned off.\n• Tamper-resistant: Once enabled, disabling alerts, changing the endpoint/token, or turning off triggers requires waiting out your Cooldown Delay (and Minimum Delay).</string>
+    <string name="self_control_pending_alerts">Modify or Disable Alert Notifications</string>
     <string name="self_control_shortcut_pick_short">Pick Element</string>
     <string name="self_control_shortcut_pick_long">Pick UI Button or Section to Block</string>
     <string name="self_control_shortcut_focus_short">Focus Mode</string>

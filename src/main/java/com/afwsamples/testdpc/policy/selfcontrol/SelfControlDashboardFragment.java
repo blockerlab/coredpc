@@ -98,6 +98,10 @@ public class SelfControlDashboardFragment extends Fragment {
   private LinearLayout mFocusMiniCard;
   private TextView mFocusMiniText;
 
+  private LinearLayout mRecentActivityCard;
+  private TextView mRecentActivityTitle;
+  private TextView mRecentActivityDetails;
+
   private final Runnable mTickRunnable =
       new Runnable() {
         @Override
@@ -237,10 +241,25 @@ public class SelfControlDashboardFragment extends Fragment {
         });
     root.addView(mFocusMiniCard, cardParams());
 
-    // 5. Quick Actions 2x2 Grid
+    // 5. Recent Activity (Live Triage card -> 1-tap drill-down to Blocked Events Log)
+    mRecentActivityCard = createCardContainer(activity);
+    mRecentActivityTitle = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
+    mRecentActivityDetails = createBodyTv(activity, 12.5f, mIsDarkTheme ? 0xFFCBD5E1 : 0xFF475569);
+    mRecentActivityDetails.setPadding(0, dp(4), 0, 0);
+    mRecentActivityCard.addView(mRecentActivityTitle);
+    mRecentActivityCard.addView(mRecentActivityDetails);
+    mRecentActivityCard.setOnClickListener(
+        v -> {
+          if (getActivity() instanceof PolicyManagementActivity) {
+            ((PolicyManagementActivity) getActivity()).openBlockedLogFromAnywhere();
+          }
+        });
+    root.addView(mRecentActivityCard, cardParams());
+
+    // 6. Quick Tools (single sleek row — Focus is already a top-level tab; Log is above)
     LinearLayout actionsCard = createCardContainer(activity);
     TextView actionsHeader = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
-    actionsHeader.setText("Quick Actions");
+    actionsHeader.setText("Quick Tools");
     actionsHeader.setPadding(0, 0, 0, dp(8));
     actionsCard.addView(actionsHeader);
 
@@ -262,33 +281,6 @@ public class SelfControlDashboardFragment extends Fragment {
         "Walkthrough & presets",
         v -> SelfControlOnboardingDialog.show(getActivity(), this::refreshAllCards));
     actionsCard.addView(qaRow1);
-
-    LinearLayout qaRow2 = createHorizontalRow(activity);
-    LinearLayout.LayoutParams qa2Lp =
-        new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    qa2Lp.topMargin = dp(8);
-    addQuickActionTile(
-        activity,
-        qaRow2,
-        "📋 Blocked Log",
-        "Inspect & whitelist",
-        v -> {
-          if (getActivity() instanceof PolicyManagementActivity) {
-            ((PolicyManagementActivity) getActivity()).openBlockedLogFromAnywhere();
-          }
-        });
-    addQuickActionTile(
-        activity,
-        qaRow2,
-        "⏱️ Focus Now",
-        "Panic Lock, Kiosk & Quotas",
-        v -> {
-          if (getActivity() instanceof PolicyManagementActivity) {
-            ((PolicyManagementActivity) getActivity()).switchToFocusTab();
-          }
-        });
-    actionsCard.addView(qaRow2, qa2Lp);
     root.addView(actionsCard, cardParams());
 
     return scroll;
@@ -397,7 +389,7 @@ public class SelfControlDashboardFragment extends Fragment {
       }
       String cooldownStr =
           delayMin == 0
-              ? "0m Testing Mode — Tap Cooldown on Shields to lock"
+              ? "0m Testing Mode — Open ⚙ Settings → Cooldown Delay to lock"
               : (delayMin >= 60 ? (delayMin / 60) + "h Cooldown" : delayMin + "m Cooldown");
       String dnsStr =
           isDo ? (TextUtils.isEmpty(dnsHost) ? "Unlocked" : dnsHost) : "Set in Android Settings (PO Mode)";
@@ -489,7 +481,63 @@ public class SelfControlDashboardFragment extends Fragment {
       }
     }
 
+    refreshRecentActivityCard(activity);
     refreshLiveCards();
+  }
+
+  private void refreshRecentActivityCard(Activity activity) {
+    if (mRecentActivityCard == null || mRecentActivityTitle == null || mRecentActivityDetails == null) {
+      return;
+    }
+    int todayCount = SelfControlManager.getTodayBlockedCount(activity);
+    mRecentActivityTitle.setText(
+        todayCount > 0
+            ? ("📋 Recent Activity (" + todayCount + " blocked today)")
+            : "📋 Recent Activity");
+
+    List<SelfControlManager.BlockedEvent> logs = SelfControlManager.getBlockedEventsLog(activity);
+    if (logs == null || logs.isEmpty()) {
+      mRecentActivityDetails.setText(
+          "No recent blocks recorded. Tap to open Blocked Events Audit Log.");
+      return;
+    }
+    long now = System.currentTimeMillis();
+    StringBuilder sb = new StringBuilder();
+    int count = Math.min(3, logs.size());
+    for (int i = 0; i < count; i++) {
+      SelfControlManager.BlockedEvent ev = logs.get(i);
+      if (i > 0) {
+        sb.append('\n');
+      }
+      String relTime = formatRelativeAge(Math.max(0L, now - ev.timestamp));
+      String reason = TextUtils.isEmpty(ev.reason) ? "Blocked" : ev.reason.trim();
+      String detail = ev.detail == null ? "" : ev.detail.replace('\n', ' ').trim();
+      if (detail.length() > 48) {
+        detail = detail.substring(0, 47) + "…";
+      }
+      sb.append("• ").append(relTime).append(" — ").append(reason);
+      if (!detail.isEmpty()) {
+        sb.append(": ").append(detail);
+      }
+    }
+    sb.append("\nTap to inspect full log & allowlist false positives →");
+    mRecentActivityDetails.setText(sb.toString());
+  }
+
+  private static String formatRelativeAge(long ageMillis) {
+    long secs = ageMillis / 1000L;
+    if (secs < 60L) {
+      return "just now";
+    }
+    long mins = secs / 60L;
+    if (mins < 60L) {
+      return mins + "m ago";
+    }
+    long hrs = mins / 60L;
+    if (hrs < 24L) {
+      return hrs + "h ago";
+    }
+    return (hrs / 24L) + "d ago";
   }
 
   public void openMigrationWizardFromIntent() {

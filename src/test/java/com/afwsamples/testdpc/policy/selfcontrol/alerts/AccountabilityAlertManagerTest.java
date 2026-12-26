@@ -273,6 +273,7 @@ public class AccountabilityAlertManagerTest {
     assertThat(json.getString("device")).isEqualTo("Pixel 9");
     assertThat(json.getString("title")).isEqualTo("Cooldown Requested");
     assertThat(json.getString("content")).contains("[CoreDPC · Pixel 9] Cooldown Requested");
+    assertThat(json.getString("text")).isEqualTo(json.getString("content"));
 
     AlertConfig req =
         new AlertConfig(
@@ -291,5 +292,30 @@ public class AccountabilityAlertManagerTest {
     assertThat(diff).contains("Disable tamper alerts");
     assertThat(diff).doesNotContain("super-secret-value");
     assertThat(diff).doesNotContain("another-secret-value");
+  }
+
+  @Test
+  public void extractNtfyTopicAndInferFormat_handleSupportedAndInvalidUrls() {
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("https://ntfy.sh/coredpc-abc123"))
+        .isEqualTo("coredpc-abc123");
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("https://ntfy.example.com/my-topic/"))
+        .isEqualTo("my-topic");
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("http://ntfy.sh/insecure")).isNull();
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("https://ntfy.sh/")).isNull();
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("https://ntfy.sh/a/b")).isNull();
+    assertThat(AccountabilityAlertManager.extractNtfyTopic("https://example.com/topic")).isNull();
+
+    assertThat(
+            AccountabilityAlertManager.inferPayloadFormatForUrl(
+                "https://discord.com/api/webhooks/123/abc"))
+        .isEqualTo(AccountabilityAlertManager.FORMAT_JSON_WEBHOOK);
+    assertThat(
+            AccountabilityAlertManager.inferPayloadFormatForUrl(
+                "https://hooks.slack.com/services/T00/B00/XXX"))
+        .isEqualTo(AccountabilityAlertManager.FORMAT_JSON_WEBHOOK);
+    assertThat(AccountabilityAlertManager.inferPayloadFormatForUrl("https://ntfy.sh/coredpc-xyz"))
+        .isEqualTo(AccountabilityAlertManager.FORMAT_NTFY);
+    assertThat(AccountabilityAlertManager.inferPayloadFormatForUrl("https://example.com/hook"))
+        .isNull();
   }
 }

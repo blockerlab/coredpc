@@ -34,8 +34,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -45,7 +47,10 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -130,6 +135,8 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   private ProgressDialog mActiveProgressDialog;
 
   private InfoPreference mManagementStatusPreference;
+  private InfoPreference mCooldownDelayPreference;
+  private InfoPreference mUnlockPausePreference;
   private InfoSwitchPreference mInstantTighteningPreference;
   private InfoPreference mBaselineFloorPreference;
   private InfoPreference mToastModePreference;
@@ -333,12 +340,63 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     setupBackupCategory.addPreference(mGithubRepoPreference);
 
-    // 2. Delays & Block Feedback (Feedback options folded under Advanced)
+    // 2. Cooldown & Unlock Protection (Primary 2 visible; power/feedback folded under Advanced)
     PreferenceCategory delayFeedbackCategory = new PreferenceCategory(prefContext);
     delayFeedbackCategory.setKey("settings_delay_feedback_category");
-    delayFeedbackCategory.setTitle("⏱️ Delays & Block Feedback");
+    delayFeedbackCategory.setTitle("⏱️ Cooldown & Unlock Protection");
     delayFeedbackCategory.setInitialExpandedChildrenCount(2);
     screen.addPreference(delayFeedbackCategory);
+
+    mCooldownDelayPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_delay_title, R.string.self_control_delay_info));
+    mCooldownDelayPreference.setTitle(R.string.self_control_delay_title);
+    mCooldownDelayPreference.setKey("cooldown_delay_card");
+    mCooldownDelayPreference.setOnPreferenceClickListener(
+        pref -> {
+          SelfControlFragment.showDelaySelectionDialog(getActivity(), this::refreshUi);
+          return true;
+        });
+    delayFeedbackCategory.addPreference(mCooldownDelayPreference);
+
+    mUnlockPausePreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "Unlock Pause & Reminder Note",
+                    "Shows an optional personal reminder note and adds a short 0s–60s pause before confirming ready unlocks.\n\n"
+                        + "Recommended scope skips the pause for accidental website, keyword, or app false positives while still pausing before disabling core shields or uninstalling."));
+    mUnlockPausePreference.setTitle("⏸️ Unlock Pause & Reminder Note");
+    mUnlockPausePreference.setKey("unlock_pause");
+    mUnlockPausePreference.setOnPreferenceClickListener(
+        pref -> {
+          showUnlockPauseConfigDialog();
+          return true;
+        });
+    delayFeedbackCategory.addPreference(mUnlockPausePreference);
+
+    mBaselineFloorPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    R.string.self_control_baseline_floor_title,
+                    R.string.self_control_baseline_floor_info));
+    mBaselineFloorPreference.setTitle("🔒 Minimum Delay for Critical Protections");
+    mBaselineFloorPreference.setKey("baseline_floor");
+    mBaselineFloorPreference.setOnPreferenceClickListener(
+        pref -> {
+          showCoreRedLineVaultHubDialog();
+          return true;
+        });
+    delayFeedbackCategory.addPreference(mBaselineFloorPreference);
 
     mInstantTighteningPreference =
         new InfoSwitchPreference(
@@ -357,23 +415,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return false;
         });
     delayFeedbackCategory.addPreference(mInstantTighteningPreference);
-
-    mBaselineFloorPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_baseline_floor_title,
-                    R.string.self_control_baseline_floor_info));
-    mBaselineFloorPreference.setTitle("🔒 Minimum Delay for Critical Protections");
-    mBaselineFloorPreference.setKey("baseline_floor");
-    mBaselineFloorPreference.setOnPreferenceClickListener(
-        pref -> {
-          showCoreRedLineVaultHubDialog();
-          return true;
-        });
-    delayFeedbackCategory.addPreference(mBaselineFloorPreference);
 
     mToastModePreference =
         new InfoPreference(
@@ -668,6 +709,32 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               + " | Battery: " + (hasBattery ? "✅" : "⚠️"));
     }
 
+    if (mCooldownDelayPreference != null) {
+      int delayMin = SelfControlManager.getDelayMinutes(context);
+      if (delayMin == 0) {
+        mCooldownDelayPreference.setSummary(
+            "0 minutes (Testing Mode — changes apply instantly)");
+      } else {
+        mCooldownDelayPreference.setSummary(
+            formatMinutesLabel(delayMin) + " — weakening shields waits out this cooldown");
+      }
+    }
+    if (mUnlockPausePreference != null) {
+      int pauseSec = SelfControlManager.getUnlockPauseSeconds(context);
+      boolean critOnly = SelfControlManager.isUnlockPauseCriticalOnly(context);
+      boolean hasNote = !TextUtils.isEmpty(SelfControlManager.getCommitmentNote(context));
+      String summary;
+      if (pauseSec <= 0) {
+        summary = "Off (0s) — Instant confirm after cooldown";
+      } else {
+        summary =
+            pauseSec + "s • " + (critOnly ? "Critical & Uninstall only" : "All pending unlocks");
+      }
+      if (hasNote) {
+        summary += " • Note set";
+      }
+      mUnlockPausePreference.setSummary(summary);
+    }
     if (mInstantTighteningPreference != null) {
       mInstantTighteningPreference.setChecked(
           SelfControlManager.isInstantTighteningAllowed(context));
@@ -979,6 +1046,140 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     }
   }
 
+  private void showUnlockPauseConfigDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    final int currentSec = SelfControlManager.getUnlockPauseSeconds(activity);
+    final boolean currentCritOnly = SelfControlManager.isUnlockPauseCriticalOnly(activity);
+    final String currentNote = SelfControlManager.getCommitmentNote(activity);
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    float density = activity.getResources().getDisplayMetrics().density;
+
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Short Pause & Reminder Before Unlocking",
+            "Adds an optional 0s–60s pause when confirming ready unlocks and shows your reminder note on the confirmation screen."));
+
+    final TextView durationLabel = new TextView(activity);
+    durationLabel.setTextSize(15f);
+    durationLabel.setPadding(0, (int) (10 * density), 0, (int) (4 * density));
+    durationLabel.setText(
+        "Unlock Pause Duration: " + (currentSec == 0 ? "Off (0s)" : (currentSec + "s")));
+    sc.body.addView(durationLabel);
+
+    final SeekBar seekBar = new SeekBar(activity);
+    seekBar.setMax(SelfControlManager.MAX_UNLOCK_PAUSE_SECONDS / SelfControlManager.UNLOCK_PAUSE_STEP_SECONDS);
+    seekBar.setProgress(currentSec / SelfControlManager.UNLOCK_PAUSE_STEP_SECONDS);
+    seekBar.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          @Override
+          public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+            int sec = progress * SelfControlManager.UNLOCK_PAUSE_STEP_SECONDS;
+            durationLabel.setText("Unlock Pause Duration: " + (sec == 0 ? "Off (0s)" : (sec + "s")));
+          }
+
+          @Override
+          public void onStartTrackingTouch(SeekBar bar) {}
+
+          @Override
+          public void onStopTrackingTouch(SeekBar bar) {}
+        });
+    sc.body.addView(seekBar);
+
+    TextView scopeHeading = new TextView(activity);
+    scopeHeading.setText("Unlock Pause Scope");
+    scopeHeading.setPadding(0, (int) (12 * density), 0, (int) (4 * density));
+    sc.body.addView(scopeHeading);
+
+    final RadioGroup scopeGroup = new RadioGroup(activity);
+    final RadioButton rbCritical = new RadioButton(activity);
+    rbCritical.setId(View.generateViewId());
+    rbCritical.setText("Critical & Uninstall Only (Recommended)");
+    final RadioButton rbAll = new RadioButton(activity);
+    rbAll.setId(View.generateViewId());
+    rbAll.setText("All Pending Unlocks");
+    scopeGroup.addView(rbCritical);
+    scopeGroup.addView(rbAll);
+    scopeGroup.check(currentCritOnly ? rbCritical.getId() : rbAll.getId());
+    sc.body.addView(scopeGroup);
+
+    TextView scopeHint = new TextView(activity);
+    scopeHint.setTextSize(12f);
+    scopeHint.setPadding(0, (int) (2 * density), 0, (int) (10 * density));
+    scopeHint.setText(
+        "Recommended: skips the pause on accidental website, keyword, or app false positives while still pausing before disabling core shields or uninstalling.");
+    sc.body.addView(scopeHint);
+
+    TextView noteLabel = new TextView(activity);
+    noteLabel.setText("Optional Reminder Note (saved locally):");
+    sc.body.addView(noteLabel);
+
+    final EditText noteInput =
+        SelfControlDialogUi.createStyledInput(
+            activity, "Why I locked this (shown before unlocking)", currentNote);
+    noteInput.setSingleLine(false);
+    noteInput.setMaxLines(3);
+    sc.body.addView(noteInput);
+
+    new AlertDialog.Builder(activity)
+        .setTitle("⏸️ Unlock Pause & Reminder Note")
+        .setView(sc.scrollView)
+        .setPositiveButton(
+            "Save",
+            (dialog, which) -> {
+              int newSec = seekBar.getProgress() * SelfControlManager.UNLOCK_PAUSE_STEP_SECONDS;
+              boolean newCritOnly = (scopeGroup.getCheckedRadioButtonId() == rbCritical.getId());
+              SelfControlManager.setCommitmentNoteDirect(activity, noteInput.getText().toString());
+
+              if (newSec == currentSec && newCritOnly == currentCritOnly) {
+                Toast.makeText(activity, "Reminder note saved", Toast.LENGTH_SHORT).show();
+                refreshUi();
+                return;
+              }
+              boolean isTighter =
+                  SelfControlManager.isUnlockPauseConfigTighter(
+                      currentSec, currentCritOnly, newSec, newCritOnly);
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE, "");
+              if ((isTighter && instantAllowed) || delayMin == 0) {
+                SelfControlManager.setUnlockPauseConfigDirect(activity, newSec, newCritOnly);
+                Toast.makeText(activity, "Unlock pause settings updated", Toast.LENGTH_SHORT)
+                    .show();
+                refreshUi();
+              } else {
+                try {
+                  org.json.JSONObject payload = new org.json.JSONObject();
+                  payload.put("seconds", newSec);
+                  payload.put("criticalOnly", newCritOnly);
+                  String label =
+                      newSec == 0
+                          ? "Disable Unlock Pause"
+                          : ("Set Unlock Pause to "
+                              + newSec
+                              + "s ("
+                              + (newCritOnly ? "Critical only" : "All unlocks")
+                              + ")");
+                  confirmAndQueuePendingChange(
+                      SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE,
+                      "",
+                      payload.toString(),
+                      label);
+                } catch (Exception e) {
+                  Toast.makeText(activity, "Failed to queue unlock pause change", Toast.LENGTH_SHORT)
+                      .show();
+                }
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
   private void showAccountabilityAlertsDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -994,71 +1195,76 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     layout.setPadding(pad, pad, pad, pad);
     scroll.addView(layout);
 
+    layout.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Zero Browsing History Sent",
+            "Sends instant push alerts to your phone or a trusted partner via ntfy, Discord, or Slack on cooldown, override, or tamper events. Zero websites or browsing history are ever sent."));
+
     final Switch enableSwitch = new Switch(activity);
-    enableSwitch.setText("Enable Accountability Alerts (opt-in)");
+    enableSwitch.setText("Enable Alert Notifications");
     enableSwitch.setChecked(current.enabled);
+    enableSwitch.setPadding(0, (int) (8 * density), 0, (int) (4 * density));
     layout.addView(enableSwitch);
 
     TextView urlLabel = new TextView(activity);
-    urlLabel.setText("HTTPS Endpoint URL (ntfy.sh or Webhook):");
-    urlLabel.setPadding(0, (int) (10 * density), 0, 0);
+    urlLabel.setText("HTTPS Endpoint URL (ntfy.sh, Discord, or Slack):");
+    urlLabel.setPadding(0, (int) (8 * density), 0, 0);
     layout.addView(urlLabel);
 
     final EditText urlInput = new EditText(activity);
     urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-    urlInput.setHint("https://ntfy.sh/coredpc-...");
+    urlInput.setHint("https://ntfy.sh/your-private-topic");
     urlInput.setText(current.endpointUrl);
     layout.addView(urlInput);
 
+    LinearLayout ntfyRow = new LinearLayout(activity);
+    ntfyRow.setOrientation(LinearLayout.HORIZONTAL);
+
     Button genBtn = new Button(activity);
     genBtn.setAllCaps(false);
-    genBtn.setText("Generate Private ntfy.sh URL & Copy");
-    genBtn.setOnClickListener(
+    genBtn.setText("⚡ Generate Private ntfy Topic");
+    LinearLayout.LayoutParams genLp =
+        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+    ntfyRow.addView(genBtn, genLp);
+
+    final Button copyTopicBtn = new Button(activity);
+    copyTopicBtn.setAllCaps(false);
+    copyTopicBtn.setText("📋 Copy Topic");
+    String initialTopic = AccountabilityAlertManager.extractNtfyTopic(current.endpointUrl);
+    copyTopicBtn.setVisibility(initialTopic != null ? View.VISIBLE : View.GONE);
+    ntfyRow.addView(copyTopicBtn);
+    layout.addView(ntfyRow);
+
+    // Collapsible 30-second setup guide
+    final TextView guideHeader = new TextView(activity);
+    guideHeader.setText("▸ ❓ How to set up alerts (30 seconds)");
+    guideHeader.setPadding(0, (int) (10 * density), 0, (int) (4 * density));
+    guideHeader.setTextColor(0xFF2563EB);
+    layout.addView(guideHeader);
+
+    final TextView guideBody = new TextView(activity);
+    guideBody.setVisibility(View.GONE);
+    guideBody.setTextSize(12.5f);
+    guideBody.setPadding(
+        (int) (10 * density), (int) (6 * density), (int) (10 * density), (int) (8 * density));
+    guideBody.setText(
+        "ntfy.sh (Easiest):\n"
+            + "1. Tap 'Generate Private ntfy Topic' above and tap Save.\n"
+            + "2. Install the free ntfy app (Android/iOS) — no account needed.\n"
+            + "3. Tap '+' in ntfy → paste the copied topic → tap 'Send Test Alert'.\n\n"
+            + "Discord:\n"
+            + "Server Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL → paste above.\n\n"
+            + "Slack:\n"
+            + "Incoming Webhooks → Add to channel → Copy Webhook URL → paste above.");
+    layout.addView(guideBody);
+    guideHeader.setOnClickListener(
         v -> {
-          String generated = AccountabilityAlertManager.generatePrivateNtfyUrl();
-          urlInput.setText(generated);
-          try {
-            ClipboardManager cm =
-                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-              cm.setPrimaryClip(ClipData.newPlainText("CoreDPC ntfy URL", generated));
-            }
-          } catch (Exception ignored) {
-          }
-          Toast.makeText(
-                  activity,
-                  "Generated private topic URL (copied for your partner)",
-                  Toast.LENGTH_LONG)
-              .show();
+          boolean show = guideBody.getVisibility() != View.VISIBLE;
+          guideBody.setVisibility(show ? View.VISIBLE : View.GONE);
+          guideHeader.setText(
+              (show ? "▾ " : "▸ ") + "❓ How to set up alerts (30 seconds)");
         });
-    layout.addView(genBtn);
-
-    final String[] formatLabels = {
-      "ntfy.sh / Self-Hosted ntfy (Recommended)",
-      "JSON Webhook (Discord / Slack / Custom)"
-    };
-    final Spinner formatSpinner = new Spinner(activity);
-    formatSpinner.setAdapter(
-        new ArrayAdapter<>(
-            activity, android.R.layout.simple_spinner_dropdown_item, formatLabels));
-    formatSpinner.setSelection(
-        AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(current.payloadFormat) ? 1 : 0);
-    layout.addView(formatSpinner);
-
-    final EditText tokenInput = new EditText(activity);
-    tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-    tokenInput.setHint("Optional Bearer Token (self-hosted ntfy / auth)");
-    tokenInput.setText(current.bearerToken);
-    layout.addView(tokenInput);
-
-    final EditText deviceInput = new EditText(activity);
-    deviceInput.setInputType(InputType.TYPE_CLASS_TEXT);
-    deviceInput.setHint("Device Label (e.g. Pixel 9)");
-    deviceInput.setText(
-        current.deviceLabel.equals("CoreDPC Device")
-            ? AccountabilityAlertManager.getDefaultDeviceLabel()
-            : current.deviceLabel);
-    layout.addView(deviceInput);
 
     final CheckBox cbRequested = new CheckBox(activity);
     cbRequested.setText("Notify when a Cooldown unlock is requested");
@@ -1079,6 +1285,119 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     cbTamper.setText("Notify on tamper attempts (throttled 5m)");
     cbTamper.setChecked(current.notifyTamperAttempt);
     layout.addView(cbTamper);
+
+    // Collapsible Advanced section (Format, Bearer Token, Device Name)
+    final boolean expandAdvByDefault =
+        AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(current.payloadFormat)
+            || !TextUtils.isEmpty(current.bearerToken);
+    final TextView advHeader = new TextView(activity);
+    advHeader.setPadding(0, (int) (10 * density), 0, (int) (4 * density));
+    advHeader.setTextColor(0xFF2563EB);
+    advHeader.setText(
+        (expandAdvByDefault ? "▾ " : "▸ ") + "⚙️ Advanced (Format, Auth Token, Device Name)");
+    layout.addView(advHeader);
+
+    final LinearLayout advContainer = new LinearLayout(activity);
+    advContainer.setOrientation(LinearLayout.VERTICAL);
+    advContainer.setVisibility(expandAdvByDefault ? View.VISIBLE : View.GONE);
+
+    final String[] formatLabels = {
+      "ntfy.sh / Self-Hosted ntfy (Recommended)",
+      "JSON Webhook (Discord / Slack / Custom)"
+    };
+    final Spinner formatSpinner = new Spinner(activity);
+    formatSpinner.setAdapter(
+        new ArrayAdapter<>(
+            activity, android.R.layout.simple_spinner_dropdown_item, formatLabels));
+    formatSpinner.setSelection(
+        AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(current.payloadFormat) ? 1 : 0);
+    advContainer.addView(formatSpinner);
+
+    final EditText tokenInput = new EditText(activity);
+    tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    tokenInput.setHint("Optional Bearer Token (self-hosted ntfy / auth)");
+    tokenInput.setText(current.bearerToken);
+    advContainer.addView(tokenInput);
+
+    final EditText deviceInput = new EditText(activity);
+    deviceInput.setInputType(InputType.TYPE_CLASS_TEXT);
+    deviceInput.setHint("Device Label (e.g. Pixel 9)");
+    deviceInput.setText(
+        current.deviceLabel.equals("CoreDPC Device")
+            ? AccountabilityAlertManager.getDefaultDeviceLabel()
+            : current.deviceLabel);
+    advContainer.addView(deviceInput);
+    layout.addView(advContainer);
+
+    advHeader.setOnClickListener(
+        v -> {
+          boolean show = advContainer.getVisibility() != View.VISIBLE;
+          advContainer.setVisibility(show ? View.VISIBLE : View.GONE);
+          advHeader.setText(
+              (show ? "▾ " : "▸ ") + "⚙️ Advanced (Format, Auth Token, Device Name)");
+        });
+
+    genBtn.setOnClickListener(
+        v -> {
+          String generated = AccountabilityAlertManager.generatePrivateNtfyUrl();
+          String topic = AccountabilityAlertManager.extractNtfyTopic(generated);
+          urlInput.setText(generated);
+          enableSwitch.setChecked(true);
+          formatSpinner.setSelection(0);
+          copyTopicBtn.setVisibility(topic != null ? View.VISIBLE : View.GONE);
+          try {
+            ClipboardManager cm =
+                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && topic != null) {
+              cm.setPrimaryClip(ClipData.newPlainText("CoreDPC ntfy topic", topic));
+            }
+          } catch (Exception ignored) {
+          }
+          Toast.makeText(
+                  activity,
+                  "Topic copied! Paste into the ntfy app, then tap Save.",
+                  Toast.LENGTH_LONG)
+              .show();
+        });
+
+    copyTopicBtn.setOnClickListener(
+        v -> {
+          String topic = AccountabilityAlertManager.extractNtfyTopic(urlInput.getText().toString());
+          if (topic == null) {
+            return;
+          }
+          try {
+            ClipboardManager cm =
+                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+              cm.setPrimaryClip(ClipData.newPlainText("CoreDPC ntfy topic", topic));
+            }
+          } catch (Exception ignored) {
+          }
+          Toast.makeText(activity, "Copied topic: " + topic, Toast.LENGTH_SHORT).show();
+        });
+
+    urlInput.addTextChangedListener(
+        new TextWatcher() {
+          @Override
+          public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+          @Override
+          public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+          @Override
+          public void afterTextChanged(Editable s) {
+            String val = s == null ? "" : s.toString();
+            String topic = AccountabilityAlertManager.extractNtfyTopic(val);
+            copyTopicBtn.setVisibility(topic != null ? View.VISIBLE : View.GONE);
+            String inferred = AccountabilityAlertManager.inferPayloadFormatForUrl(val);
+            if (AccountabilityAlertManager.FORMAT_NTFY.equals(inferred)) {
+              formatSpinner.setSelection(0);
+            } else if (AccountabilityAlertManager.FORMAT_JSON_WEBHOOK.equals(inferred)) {
+              formatSpinner.setSelection(1);
+            }
+          }
+        });
 
     Button testBtn = new Button(activity);
     testBtn.setAllCaps(false);
@@ -1149,7 +1468,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
               String serialized = updated.toJson(true);
               if ((isTighter && instantAllowed) || delayMin == 0) {
                 AccountabilityAlertManager.setConfigDirect(activity, serialized);
-                Toast.makeText(activity, "Accountability alerts updated", Toast.LENGTH_SHORT)
+                Toast.makeText(activity, "Alert notifications updated", Toast.LENGTH_SHORT)
                     .show();
                 refreshUi();
               } else {

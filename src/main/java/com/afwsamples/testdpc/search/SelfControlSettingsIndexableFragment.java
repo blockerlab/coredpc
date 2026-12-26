@@ -15,6 +15,8 @@ public class SelfControlSettingsIndexableFragment extends BaseIndexableFragment 
   public List<PreferenceIndex> index(Context context) {
     List<PreferenceIndex> indices = new ArrayList<>();
     indices.add(new PreferenceIndex("management_mode_status", "System Permissions & Authority Health", fragmentName));
+    indices.add(new PreferenceIndex("cooldown_delay_card", context.getString(R.string.self_control_delay_title), fragmentName));
+    indices.add(new PreferenceIndex("unlock_pause", "Unlock Pause & Reminder Note (0s–60s)", fragmentName));
     indices.add(new PreferenceIndex("instant_tightening", context.getString(R.string.self_control_instant_tightening_title), fragmentName));
     indices.add(new PreferenceIndex("baseline_floor", context.getString(R.string.self_control_baseline_floor_title), fragmentName));
     indices.add(new PreferenceIndex("toast_mode", context.getString(R.string.self_control_toast_mode_title), fragmentName));

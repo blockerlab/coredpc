@@ -14,7 +14,6 @@ public class SelfControlIndexableFragment extends BaseIndexableFragment {
   @Override
   public List<PreferenceIndex> index(Context context) {
     List<PreferenceIndex> indices = new ArrayList<>();
-    indices.add(new PreferenceIndex("cooldown_delay_card", context.getString(R.string.self_control_delay_title), fragmentName));
     indices.add(new PreferenceIndex("protection_preset", context.getString(R.string.self_control_preset_title), fragmentName));
     indices.add(new PreferenceIndex("private_dns", "Unified DNS Filtering (DoT & Browser DoH)", fragmentName));
     indices.add(new PreferenceIndex("builtin_content_filter", context.getString(R.string.self_control_builtin_pack_title), fragmentName));
