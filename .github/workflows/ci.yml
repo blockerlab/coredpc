@@ -64,7 +64,9 @@ jobs:
 
       - name: Run Bazel unit tests
         run: |
+          printf 'rewrite (?:repo1\.maven\.org|repo\.maven\.apache\.org)/maven2/(.*) maven-central.storage-download.googleapis.com/maven2/$1\n' > /tmp/bazel-downloader.cfg
           bazel test \
+            --experimental_downloader_config=/tmp/bazel-downloader.cfg \
             //:PendingChangeTest \
             //:AppQuotaManagerTest \
             //:PanicLockManagerTest \
@@ -75,4 +77,4 @@ jobs:
             --test_output=errors
 
       - name: Build Android library target (//:testdpc_lib)
-        run: bazel build //:testdpc_lib
+        run: bazel build --experimental_downloader_config=/tmp/bazel-downloader.cfg //:testdpc_lib
