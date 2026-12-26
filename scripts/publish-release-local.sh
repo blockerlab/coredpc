@@ -311,3 +311,11 @@ print("VERIFIED live GitLab release link order:", names)
 PYEOF
 
 echo "Live URL: https://gitlab.com/blockerlab/coredpc/-/releases/${TAG}"
+
+if [[ "${COREDPC_SKIP_GITHUB_MIRROR:-0}" != "1" && -f "${REPO_ROOT}/scripts/mirror-github-local.sh" ]]; then
+  if [[ -n "${GITHUB_TOKEN:-}" ]] || security find-generic-password -a "$USER" -s "com.blockerlab.coreveto.github-mirror-token" >/dev/null 2>&1; then
+    echo ""
+    echo "Mirroring release ${TAG} to GitHub..."
+    bash "${REPO_ROOT}/scripts/mirror-github-local.sh" "${TAG}"
+  fi
+fi

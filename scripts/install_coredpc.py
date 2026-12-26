@@ -823,9 +823,10 @@ def get_installer_package(adb_cmd, serial, pkg):
     return None
 
 
-class PlayProtectAdbBypass:
-    """Temporarily disables ADB install verification and restores the user's ORIGINAL values
-    afterwards (previously they were force-set to 1, overwriting whatever the user had)."""
+class AdbInstallVerificationGuard:
+    """Temporarily pauses ADB install verification on the user's own USB/wireless-debugging
+    device during voluntary Device Owner provisioning and restores the user's ORIGINAL values
+    immediately afterwards."""
     KEYS = ("verifier_verify_adb_installs", "package_verifier_enable")
 
     def __init__(self, adb_cmd, serial):
@@ -987,7 +988,7 @@ def restore_session(adb_cmd, serial, session):
     if not pending:
         return True
     log_step("Restoring Temporarily Removed Apps...")
-    with PlayProtectAdbBypass(adb_cmd, serial):
+    with AdbInstallVerificationGuard(adb_cmd, serial):
         for pkg in pending:
             if restore_backed_up_package(adb_cmd, serial, pkg, session.data["packages"][pkg]):
                 session.data["packages"][pkg]["restored"] = True
@@ -1391,7 +1392,7 @@ def install_apk_with_recovery(adb_cmd, serial, apk_path, sdk_int, is_do, is_po, 
     """Installs CoreDPC APK, handling API 21-22 `-g` fallback, signature mismatches, and OEM install blocks."""
     for _attempt in range(3):
         install_args = ["-s", serial, "install", "-r", "-d"] + (["-g"] if sdk_int >= 23 else []) + [apk_path]
-        with PlayProtectAdbBypass(adb_cmd, serial):
+        with AdbInstallVerificationGuard(adb_cmd, serial):
             out, err, code = run_adb(adb_cmd, install_args, timeout=120)
             if (code != 0 or "Success" not in out) and sdk_int >= 23:
                 low_check = (out + " " + err).lower()
