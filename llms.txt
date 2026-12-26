@@ -1,0 +1,37 @@
+# CoreDPC for Android
+
+> Open-source, Apache 2.0, zero-telemetry Android Device Owner self-control app, Private DNS (DoT) & Browser DoH enforcer, 22,300+ rule content/keyword filter, and tamper-resistant commitment locker for Android 7.0–16+.
+
+CoreDPC (`com.blockerlab.coredpc`) runs completely locally on-device with no root, no cloud account, no subscription, and no analytics. Tightening protections takes effect immediately; loosening waits out a single unified Cooldown Delay (0m–48h) with optional salted SHA-256 emergency override passcode.
+
+## Official Links
+- Primary repository & releases (GitLab): https://gitlab.com/blockerlab/coredpc
+- Mirror repository & CI (GitHub): https://github.com/blockerlab/coredpc
+- Website: https://blockerlab.com/
+- Security policy: https://github.com/blockerlab/coredpc/blob/main/SECURITY.md
+- Privacy statement: https://github.com/blockerlab/coredpc/blob/main/PRIVACY
+- License: Apache License 2.0
+
+## Key Capabilities
+- Device Owner anti-uninstall, anti-force-stop, and Settings sub-screen locks
+- Single unified Cooldown Delay (0m–48h) + optional 0s–60s Unlock Pause (Core Shields & Uninstall Only)
+- New-App Install Mode: **Smart: Browsers & In-App Browsers Only** suspends new standalone browsers while keeping normal new apps usable natively with embedded WebViews & Custom Tabs blocked; reviewed in **App Inbox**
+- Synchronized Android Private DNS (DoT) + Browser Secure DNS (DoH) with captive-portal assist
+- 22,300+ built-in adult/proxy/AI-NSFW/Shorts/Reels rules with word-boundary matching & safe dictionary
+- Forced Edge extensions (uBlock Origin, uBlock Origin Lite, Plucky Lite, AdGuard, BlockSite, Blocksi)
+- Portable Web-Rules JSON v1 (`format: "coreveto-web-rules"`, `schemaVersion: 1`) compatible with CoreVeto macOS and Windows
+- Automatic GitLab-to-GitHub mirror fallback for updates and installer scripts
+
+## Official Release Signing Certificate (SHA-256)
+`d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5`
+
+## Verification & Local Commands
+- Bazel unit tests: `bazel test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors`
+- Python installer tests: `python3 -m unittest -v scripts/test_install_coredpc.py`
+- Verify APK signature: `apksigner verify --verbose --print-certs CoreDPC-v9.3.0-direct.apk`
+
+## Ecosystem (Blocker Lab)
+- CoreVeto for macOS: https://github.com/blockerlab/coreveto-mac
+- CoreVeto for Windows: https://github.com/blockerlab/coreveto-windows
+- CoreVeto Extension (Edge): https://microsoftedge.microsoft.com/addons/detail/coreveto/ojggippnioiklpoieenpbgkndnnmobel
+- CoreVeto Extension (Firefox): https://addons.mozilla.org/en-US/firefox/addon/coreveto/

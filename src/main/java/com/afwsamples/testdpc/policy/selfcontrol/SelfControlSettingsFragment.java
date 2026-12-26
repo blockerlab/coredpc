@@ -340,11 +340,11 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         });
     setupBackupCategory.addPreference(mGithubRepoPreference);
 
-    // 2. Cooldown & Unlock Protection (Primary 2 visible; power/feedback folded under Advanced)
+    // 2. Cooldown & Unlock Protection (Single unified Cooldown Delay — no separate Critical Delay)
     PreferenceCategory delayFeedbackCategory = new PreferenceCategory(prefContext);
     delayFeedbackCategory.setKey("settings_delay_feedback_category");
     delayFeedbackCategory.setTitle("⏱️ Cooldown & Unlock Protection");
-    delayFeedbackCategory.setInitialExpandedChildrenCount(2);
+    delayFeedbackCategory.setInitialExpandedChildrenCount(3);
     screen.addPreference(delayFeedbackCategory);
 
     mCooldownDelayPreference =
@@ -380,23 +380,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           return true;
         });
     delayFeedbackCategory.addPreference(mUnlockPausePreference);
-
-    mBaselineFloorPreference =
-        new InfoPreference(
-            prefContext,
-            false,
-            () ->
-                showInfoDialog(
-                    R.string.self_control_baseline_floor_title,
-                    R.string.self_control_baseline_floor_info));
-    mBaselineFloorPreference.setTitle("🔒 Minimum Delay for Critical Protections");
-    mBaselineFloorPreference.setKey("baseline_floor");
-    mBaselineFloorPreference.setOnPreferenceClickListener(
-        pref -> {
-          showCoreRedLineVaultHubDialog();
-          return true;
-        });
-    delayFeedbackCategory.addPreference(mBaselineFloorPreference);
 
     mInstantTighteningPreference =
         new InfoSwitchPreference(
@@ -728,7 +711,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         summary = "Off (0s) — Instant confirm after cooldown";
       } else {
         summary =
-            pauseSec + "s • " + (critOnly ? "Critical & Uninstall only" : "All pending unlocks");
+            pauseSec + "s • " + (critOnly ? "Core Shields & Uninstall only" : "All pending unlocks");
       }
       if (hasNote) {
         summary += " • Note set";
@@ -738,21 +721,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (mInstantTighteningPreference != null) {
       mInstantTighteningPreference.setChecked(
           SelfControlManager.isInstantTighteningAllowed(context));
-    }
-    if (mBaselineFloorPreference != null) {
-      int floorMin = SelfControlManager.getBaselineFloorMinutes(context);
-      Set<String> policies = SelfControlManager.getBaselinePolicies(context);
-      if (floorMin <= 0 || policies.isEmpty()) {
-        mBaselineFloorPreference.setSummary(
-            "Off — All policies use your main Cooldown Delay");
-      } else {
-        mBaselineFloorPreference.setSummary(
-            "Enforces at least "
-                + formatMinutesLabel(floorMin)
-                + " delay on "
-                + policies.size()
-                + " critical protections (even when main delay is 0m)");
-      }
     }
     if (mToastModePreference != null) {
       int toastMode = SelfControlManager.getScreenBlockToastMode(context);
@@ -1098,7 +1066,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     final RadioGroup scopeGroup = new RadioGroup(activity);
     final RadioButton rbCritical = new RadioButton(activity);
     rbCritical.setId(View.generateViewId());
-    rbCritical.setText("Critical & Uninstall Only (Recommended)");
+    rbCritical.setText("Core Shields & Uninstall Only (Recommended)");
     final RadioButton rbAll = new RadioButton(activity);
     rbAll.setId(View.generateViewId());
     rbAll.setText("All Pending Unlocks");
@@ -1163,7 +1131,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
                           : ("Set Unlock Pause to "
                               + newSec
                               + "s ("
-                              + (newCritOnly ? "Critical only" : "All unlocks")
+                              + (newCritOnly ? "Core shields only" : "All unlocks")
                               + ")");
                   confirmAndQueuePendingChange(
                       SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE,
@@ -2557,6 +2525,42 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
         .show();
   }
 
+  private void showPortableWebRulesExportDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    String json = SelfControlManager.exportPortableWebRulesJson(activity);
+    TextView tv = new TextView(activity);
+    tv.setText(json);
+    tv.setTextIsSelectable(true);
+    tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+    tv.setTextSize(11f);
+    int pad = (int) (14 * activity.getResources().getDisplayMetrics().density);
+    tv.setPadding(pad, pad, pad, pad);
+    ScrollView sv = new ScrollView(activity);
+    sv.addView(tv);
+    new AlertDialog.Builder(activity)
+        .setTitle("🌐 Portable Web Rules (Mac / Windows)")
+        .setView(sv)
+        .setPositiveButton(
+            "Copy JSON",
+            (d, w) -> {
+              ClipboardManager cm =
+                  (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+              if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("CoreVeto Portable Web Rules", json));
+                Toast.makeText(
+                        activity,
+                        "Copied Portable Web Rules JSON — paste into Import on Mac or Windows.",
+                        Toast.LENGTH_LONG)
+                    .show();
+              }
+            })
+        .setNegativeButton(android.R.string.cancel, null)
+        .show();
+  }
+
   private void showCurrentJsonConfigDialog() {
     Activity activity = getActivity();
     if (activity == null || activity.isFinishing()) {
@@ -2971,6 +2975,12 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
             "Inspect or copy your current rules JSON (excludes optional off-device PIN sheets).",
             false,
             this::showCurrentJsonConfigDialog));
+    items.add(
+        new SelfControlDialogUi.ActionItem(
+            "🌐 Export Portable Web Rules (Mac / Windows JSON)",
+            "Copy universal web rules, keywords, category packs, SafeSearch, YouTube mode & DNS preset for CoreVeto on Mac or Windows.",
+            false,
+            this::showPortableWebRulesExportDialog));
     if (isLinked) {
       items.add(
           new SelfControlDialogUi.ActionItem(

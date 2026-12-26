@@ -245,6 +245,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       };
   private final Map<String, Long> mLastSwitchRevertMillis = new HashMap<>();
   private long mLastMicroShieldToastMillis = 0L;
+  private String mLastNonBrowserPackage = "";
+  private long mLastNonBrowserForegroundMillis = 0L;
+  private static final long CUSTOM_TAB_ATTRIBUTION_WINDOW_MS = 15_000L;
 
   // Ephemeral viewport curtain during browser scroll deceleration to block fling+tap races
   private View mScrollSyncCurtainView = null;
@@ -1937,6 +1940,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     dismissMicroShieldOverlays();
     mCurrentPackage = nextPkg;
     mCurrentActivity = sanitizedActivity;
+    if (!isBrowserPackage(nextPkg)
+        && !"com.android.systemui".equals(nextPkg)
+        && !isRegisteredImeOrLauncherPackage(nextPkg)
+        && !isSettingsPackage(nextPkg)) {
+      mLastNonBrowserPackage = nextPkg;
+      mLastNonBrowserForegroundMillis = System.currentTimeMillis();
+    }
     if (isExplicitActivityTransition && !sanitizedActivity.isEmpty()) {
       mPendingWindowTransitionPkg = nextPkg;
       mPendingWindowTransitionUntilMs = System.currentTimeMillis() + 300L;
@@ -2214,6 +2224,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         CharSequence clsSeq = event.getClassName();
         if (clsSeq != null) {
           String eventCls = clsSeq.toString();
+          if (AppInboxHelper.isCustomTabActivityClass(eventCls)
+              && !TextUtils.isEmpty(mLastNonBrowserPackage)
+              && (System.currentTimeMillis() - mLastNonBrowserForegroundMillis)
+                  <= CUSTOM_TAB_ATTRIBUTION_WINDOW_MS
+              && SelfControlManager.isPackageNewAppWebViewGuarded(this, mLastNonBrowserPackage)) {
+            String hostPkg = mLastNonBrowserPackage;
+            SelfControlManager.recordAppInboxWebViewBlock(this, hostPkg, "In-app Custom Tab");
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            SelfControlManager.logBlockedEvent(
+                this,
+                hostPkg,
+                "In-app browser blocked — native app stays usable (review in App Inbox)",
+                "new_app_custom_tab");
+            showBlockToast(
+                "In-app browser blocked — review in App Inbox", "new_app_custom_tab");
+            return;
+          }
           if (checkActivityBypassShield(eventPkg, eventCls, activeRoot)) {
             return;
           }
@@ -3370,7 +3397,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
 
     boolean blockAllInApp = SelfControlManager.isBlockInAppBrowsersEnabled(this);
     Set<String> targetedClosePkgs = SelfControlManager.getBlockedInAppWebViewPackages(this);
-    boolean shouldCloseThisAppMiniBrowser = blockAllInApp || targetedClosePkgs.contains(pkg);
+    boolean isNewAppWebViewGuarded = SelfControlManager.isPackageNewAppWebViewGuarded(this, pkg);
+    boolean shouldCloseThisAppMiniBrowser =
+        blockAllInApp || targetedClosePkgs.contains(pkg) || isNewAppWebViewGuarded;
     if (shouldCloseThisAppMiniBrowser && !isExcludedFromWebViewBlock(pkg)) {
       if (!DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
           && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
@@ -3381,7 +3410,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           if (webNode != root) {
             webNode.recycle();
           }
-          triggerSmartExit(pkg, "In-app browser restricted", "in_app_webview");
+          if (isNewAppWebViewGuarded) {
+            SelfControlManager.recordAppInboxWebViewBlock(this, pkg, "Embedded WebView");
+            triggerSmartExit(
+                pkg, "In-app browser blocked — review in App Inbox", "new_app_in_app_webview");
+          } else {
+            triggerSmartExit(pkg, "In-app browser restricted", "in_app_webview");
+          }
           return true;
         }
       }

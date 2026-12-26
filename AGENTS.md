@@ -7,7 +7,7 @@
   - Local GitLab release publishing (macOS Keychain token, zero CI): `bash ./scripts/publish-release-local.sh`
 - Keep `.gitlab-ci.yml` guarded by `workflow: rules:` so branch pushes, tag pushes, and merge requests never trigger GitLab pipelines automatically. Only allow explicit manual Web UI runs with `COREDPC_ALLOW_GITLAB_CI="true"`.
 - Never add automatic triggers, untagged jobs, or `saas-*` runner tags.
-- Always pass `-o ci.skip` when pushing branches or tags to GitLab (`git push -o ci.skip ...`) unless explicitly asked to trigger CI.
+- Do **not** pass `-o ci.skip` when pushing to GitLab (it creates grey "skipped" pipeline entries). GitLab CI/CD Pipelines are disabled at the project level (`builds_access_level: disabled`) and `.gitlab-ci.yml` already blocks automatic runs cleanly; continuous integration runs for free on GitHub Actions (`.github/workflows/ci.yml`).
 - Publish releases locally by building, signing, checksumming, and uploading assets via API/CLI directly.
 
 ## 2. CoreDPC UX & Information Architecture Anti-Bloat Law

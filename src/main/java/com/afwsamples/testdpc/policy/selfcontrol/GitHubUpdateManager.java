@@ -237,6 +237,7 @@ public class GitHubUpdateManager {
   }
 
   public static final String DEFAULT_REPO_SLUG = "blockerlab/coredpc";
+  public static final String GITHUB_MIRROR_REPO_SLUG = "blockerlab/coredpc";
 
   static final class RepoEndpoint {
     final String slug;
@@ -325,6 +326,22 @@ public class GitHubUpdateManager {
     String webBase = baseHost + "/" + pathSlug;
     String apiUrl = baseHost + "/api/v4/projects/" + encodedSlug + "/releases?per_page=5";
     return new RepoEndpoint(pathSlug, apiUrl, webBase, false);
+  }
+
+  /**
+   * Returns the official GitHub release mirror endpoint when the configured slug points at the
+   * default Blocker Lab GitLab repository; returns {@code null} for custom forks/mirrors.
+   */
+  public static RepoEndpoint resolveFallbackRepoEndpoint(String rawInput) {
+    RepoEndpoint primary = resolveRepoEndpoint(rawInput);
+    if (!primary.isGitHub && DEFAULT_REPO_SLUG.equalsIgnoreCase(primary.slug)) {
+      return new RepoEndpoint(
+          GITHUB_MIRROR_REPO_SLUG,
+          "https://api.github.com/repos/" + GITHUB_MIRROR_REPO_SLUG + "/releases/latest",
+          "https://github.com/" + GITHUB_MIRROR_REPO_SLUG,
+          true);
+    }
+    return null;
   }
 
   private static String extractHost(String urlStr) {
@@ -418,71 +435,81 @@ public class GitHubUpdateManager {
       return;
     }
     final Context appContext = context.getApplicationContext();
-    final RepoEndpoint endpoint = resolveRepoEndpoint(slug);
-    final String allowedCustomHost = extractHost(endpoint.webBaseUrl);
+    final RepoEndpoint primaryEndpoint = resolveRepoEndpoint(slug);
+    final RepoEndpoint fallbackEndpoint = resolveFallbackRepoEndpoint(slug);
 
     UPDATE_EXECUTOR.execute(
         () -> {
-          HttpURLConnection conn = null;
-          try {
-            Map<String, String> headers = new java.util.HashMap<>();
-            headers.put(
-                "Accept",
-                endpoint.isGitHub ? "application/vnd.github.v3+json" : "application/json");
-            conn = openConnectionWithRedirects(endpoint.apiUrl, headers, allowedCustomHost);
+          java.util.List<RepoEndpoint> endpoints = new java.util.ArrayList<>();
+          endpoints.add(primaryEndpoint);
+          if (fallbackEndpoint != null) {
+            endpoints.add(fallbackEndpoint);
+          }
 
-            int code = conn.getResponseCode();
-            String rateLimitMsg =
-                buildRateLimitErrorIfApplicable(
-                    conn, code, endpoint.isGitHub ? "GitHub" : "GitLab");
-            if (rateLimitMsg != null) {
-              postError(callback, rateLimitMsg);
+          String lastError = null;
+          for (int i = 0; i < endpoints.size(); i++) {
+            RepoEndpoint endpoint = endpoints.get(i);
+            String allowedCustomHost = extractHost(endpoint.webBaseUrl);
+            HttpURLConnection conn = null;
+            try {
+              Map<String, String> headers = new java.util.HashMap<>();
+              headers.put(
+                  "Accept",
+                  endpoint.isGitHub ? "application/vnd.github.v3+json" : "application/json");
+              conn = openConnectionWithRedirects(endpoint.apiUrl, headers, allowedCustomHost);
+
+              int code = conn.getResponseCode();
+              String rateLimitMsg =
+                  buildRateLimitErrorIfApplicable(
+                      conn, code, endpoint.isGitHub ? "GitHub" : "GitLab");
+              if (rateLimitMsg != null) {
+                lastError = rateLimitMsg;
+                continue;
+              }
+              if (code == 404 || code == 401 || code == 403) {
+                lastError =
+                    "Repository '"
+                        + endpoint.slug
+                        + "' was not accessible (HTTP "
+                        + code
+                        + "). Make sure the project is Public and has Releases enabled.";
+                continue;
+              } else if (code != 200) {
+                lastError =
+                    (endpoint.isGitHub ? "GitHub" : "GitLab")
+                        + " API returned HTTP "
+                        + code
+                        + ": "
+                        + conn.getResponseMessage();
+                continue;
+              }
+
+              String jsonStr = readStreamToString(conn.getInputStream());
+              ReleaseInfo info =
+                  parseReleaseJsonForFlavor(
+                      jsonStr,
+                      endpoint.webBaseUrl,
+                      baselineVersionForComparison,
+                      flavor,
+                      preferFdroidForMigration);
+
+              SelfControlManager.getPrefs(appContext)
+                  .edit()
+                  .putLong(KEY_LAST_UPDATE_CHECK_TIME, System.currentTimeMillis())
+                  .apply();
+
+              getMainHandler().post(() -> callback.onSuccess(info));
               return;
-            }
-            if (code == 404 || code == 401 || code == 403) {
-              postError(
-                  callback,
-                  "Repository '"
-                      + endpoint.slug
-                      + "' was not accessible (HTTP "
-                      + code
-                      + "). Make sure the project is Public and has Releases enabled.");
-              return;
-            } else if (code != 200) {
-              postError(
-                  callback,
-                  (endpoint.isGitHub ? "GitHub" : "GitLab")
-                      + " API returned HTTP "
-                      + code
-                      + ": "
-                      + conn.getResponseMessage());
-              return;
-            }
-
-            String jsonStr = readStreamToString(conn.getInputStream());
-            ReleaseInfo info =
-                parseReleaseJsonForFlavor(
-                    jsonStr,
-                    endpoint.webBaseUrl,
-                    baselineVersionForComparison,
-                    flavor,
-                    preferFdroidForMigration);
-
-            SelfControlManager.getPrefs(appContext)
-                .edit()
-                .putLong(KEY_LAST_UPDATE_CHECK_TIME, System.currentTimeMillis())
-                .apply();
-
-            getMainHandler().post(() -> callback.onSuccess(info));
-
-          } catch (Exception e) {
-            Log.e(TAG, "Update check failed", e);
-            postError(callback, "Update check failed: " + e.getMessage());
-          } finally {
-            if (conn != null) {
-              conn.disconnect();
+            } catch (Exception e) {
+              Log.w(TAG, "Update check failed on " + endpoint.apiUrl + ": " + e.getMessage());
+              lastError = "Update check failed: " + e.getMessage();
+            } finally {
+              if (conn != null) {
+                conn.disconnect();
+              }
             }
           }
+          postError(callback, lastError != null ? lastError : "Update check failed.");
         });
   }
 

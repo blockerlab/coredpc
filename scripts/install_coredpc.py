@@ -45,6 +45,7 @@ LEGACY_A11Y_FULL = (
 LEGACY_A11Y_SHORT = "com.afwsamples.testdpc/.policy.selfcontrol.SelfControlAccessibilityService"
 PERMISSION_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS"
 GITLAB_REPO = "blockerlab/coredpc"
+GITHUB_MIRROR_REPO = "blockerlab/coredpc"
 
 
 class Colors:
@@ -685,7 +686,19 @@ def select_release_apk_and_sha256(releases, flavor="direct"):
         if not isinstance(rel, dict) or rel.get("upcoming_release") or rel.get("draft") or rel.get("prerelease"):
             continue
         rel_tag = (rel.get("tag_name") or "").strip()
-        links = rel.get("assets", {}).get("links", []) if isinstance(rel.get("assets"), dict) else []
+        raw_assets = rel.get("assets")
+        links = []
+        if isinstance(raw_assets, dict):
+            links = raw_assets.get("links", [])
+        elif isinstance(raw_assets, list):
+            for gh_asset in raw_assets:
+                if isinstance(gh_asset, dict):
+                    links.append(
+                        {
+                            "name": gh_asset.get("name", ""),
+                            "direct_asset_url": gh_asset.get("browser_download_url", ""),
+                        }
+                    )
         apks = []
         sha_files = {}
         sha256sums_url = None
@@ -1083,6 +1096,23 @@ def locate_or_download_apk(custom_apk=None, no_download=False, flavor="direct"):
         except Exception as e:
             log_warn(f"Could not query GitLab releases API: {e}")
 
+        if not apk_url:
+            try:
+                gh_api_url = f"https://api.github.com/repos/{GITHUB_MIRROR_REPO}/releases/latest"
+                log_info(f"Falling back to GitHub mirror api.github.com/repos/{GITHUB_MIRROR_REPO} ...")
+                gh_rel = json.loads(_fetch_text_with_ua(gh_api_url, timeout=20))
+                sel_url, sel_name, sums_url, per_sha_url, sel_tag = select_release_apk_and_sha256(
+                    gh_rel, flavor=flavor
+                )
+                if sel_url:
+                    apk_url = sel_url
+                    apk_name = sel_name or apk_name
+                    sha256sums_url = sums_url
+                    per_file_sha_url = per_sha_url
+                    rel_tag = sel_tag
+            except Exception as gh_err:
+                log_warn(f"Could not query GitHub releases mirror API: {gh_err}")
+
         cache_name = (
             apk_name
             if rel_tag
@@ -1125,12 +1155,24 @@ def locate_or_download_apk(custom_apk=None, no_download=False, flavor="direct"):
                     "TestDPC-Policy-Release.apk",
                 )
             )
+            urls_to_try.append(
+                (
+                    f"https://github.com/{GITHUB_MIRROR_REPO}/releases/latest/download/TestDPC-Policy-Release.apk",
+                    "TestDPC-Policy-Release.apk",
+                )
+            )
         else:
             permalink_name = apk_name if (apk_name and apk_name.endswith(f"-{flavor}.apk")) else f"CoreDPC-v9.3.0-{flavor}.apk"
             urls_to_try.append(
                 (
                     f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/{permalink_name}",
                     permalink_name,
+                )
+            )
+            urls_to_try.append(
+                (
+                    f"https://github.com/{GITHUB_MIRROR_REPO}/releases/latest/download/CoreDPC-{flavor}.apk",
+                    f"CoreDPC-{flavor}.apk",
                 )
             )
 

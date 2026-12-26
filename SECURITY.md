@@ -1,21 +1,41 @@
 # Security Policy
 
-## Project Scope & Transparency
+## Supported Versions
 
-**CoreDPC for Android** (`com.blockerlab.coredpc`) is an **Apache License 2.0**, 100% local, voluntary self-control and parental-control Device Policy Controller (Device Owner) published by **Blocker Lab** (https://blockerlab.com).
+| Version | Supported |
+| :--- | :---: |
+| Latest `CoreDPC` release (`com.blockerlab.coredpc`) | Yes |
+| Legacy `com.afwsamples.testdpc` (`v9.0.x`) | Migration bridge only |
 
-- **Zero telemetry, zero analytics, zero cloud accounts:** DNS checks, Accessibility keyword scanning, usage quotas, and Device Owner policies run locally on the user's device.
-- **Explicit user consent & provisioning:** Device Owner mode can only be activated voluntarily on the user's own device via USB/Wireless Debugging (`adb`), factory-reset QR provisioning, or in-tree installer scripts.
-- **Verified APK releases:** Verify every release APK against `SHA256SUMS.txt` and the official release signing certificate SHA-256:
-  `d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5`
+## Zero-Telemetry & Source Transparency
 
-## Official Distribution Mirrors
+CoreDPC is open source under the **Apache License 2.0** and contains **zero** analytics, advertising, or crash-reporting SDKs. All Device Owner policies, DNS rules, Accessibility checks, and quotas run locally on-device.
 
-- **Primary Source & Releases (GitLab):** https://gitlab.com/blockerlab/coredpc
-- **Official Mirror (GitHub):** https://github.com/blockerlab/coredpc
+## Official Distribution Channels & APK Verification
 
-Releases are built, signed, and checksummed locally and mirrored identically to both repositories.
+Only download CoreDPC from official Blocker Lab repositories:
+- **Primary (GitLab):** https://gitlab.com/blockerlab/coredpc/-/releases
+- **Mirror (GitHub):** https://github.com/blockerlab/coredpc/releases
+
+Verify every APK against `SHA256SUMS.txt` and the official release signing certificate SHA-256:
+
+```console
+sha256sum -c SHA256SUMS.txt
+apksigner verify --verbose --print-certs CoreDPC-v<version>-direct.apk
+```
+
+Expected certificate SHA-256:
+```text
+d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5
+```
+
+## Threat Model & Non-Goals
+
+- **In scope:** Preventing impulsive uninstalls, browser/DNS/Settings bypasses, new-browser installs, embedded WebView/Custom Tab escapes, and unauthorized resets during active cooldowns.
+- **Out of scope:** Physical hardware flashing (recovery/fastboot wipe) or compromised device firmware.
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities or tamper-bypass bugs privately to **support@blockerlab.com** (or open a confidential issue on GitLab: https://gitlab.com/blockerlab/coredpc/-/issues).
+Please report security issues privately before public disclosure:
+- Email: `support@blockerlab.com`
+- Or open a **confidential issue** on [GitLab](https://gitlab.com/blockerlab/coredpc/-/issues)

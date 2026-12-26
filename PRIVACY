@@ -1,1 +1,13 @@
-This app is for demo purposes only, no data is stored in the app or transferred from it.
+CoreDPC Privacy Statement
+
+CoreDPC (com.blockerlab.coredpc) is open-source software licensed under the Apache License 2.0 with zero telemetry, zero analytics, zero advertising SDKs, and zero cloud accounts.
+
+All Device Owner policies, blocklists, keyword scanning, Accessibility checks, usage quotas, and cooldown timers run strictly locally on your device.
+
+Optional outbound network requests happen only when you configure or trigger them:
+- Your chosen encrypted DNS resolver (Private DNS DoT / Browser DoH).
+- Public plain-text blocklists hosted on gitlab.com/blockerlab/coredpc (with automatic fallback to raw.githubusercontent.com/blockerlab/coredpc).
+- Official GitLab Releases / GitHub mirror update checks.
+- An optional accountability webhook URL you explicitly enter (e.g., private ntfy.sh).
+
+See SECURITY.md and https://blockerlab.com/privacy/ for more information.

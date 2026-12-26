@@ -190,6 +190,32 @@ Current Device Policy Manager state:
         plain_direct = ic.select_release_apk_and_sha256(plain_releases, flavor="direct")
         self.assertEqual(plain_direct[1], "CoreDPC-v9.1.1.apk")
 
+        # GitHub mirror releases/latest JSON format (assets list with browser_download_url)
+        gh_release = {
+            "tag_name": "v9.3.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/blockerlab/coredpc/releases/download/v9.3.0/SHA256SUMS.txt",
+                },
+                {
+                    "name": "CoreDPC-v9.3.0-direct.apk",
+                    "browser_download_url": "https://github.com/blockerlab/coredpc/releases/download/v9.3.0/CoreDPC-v9.3.0-direct.apk",
+                },
+                {
+                    "name": "TestDPC-Policy-Release.apk",
+                    "browser_download_url": "https://github.com/blockerlab/coredpc/releases/download/v9.3.0/TestDPC-Policy-Release.apk",
+                },
+            ],
+        }
+        gh_direct = ic.select_release_apk_and_sha256(gh_release, flavor="direct")
+        self.assertEqual(gh_direct[1], "CoreDPC-v9.3.0-direct.apk")
+        self.assertIn("github.com/blockerlab/coredpc", gh_direct[0])
+        self.assertIn("SHA256SUMS.txt", gh_direct[2])
+        self.assertEqual(gh_direct[4], "v9.3.0")
+
 
 if __name__ == "__main__":
     unittest.main()

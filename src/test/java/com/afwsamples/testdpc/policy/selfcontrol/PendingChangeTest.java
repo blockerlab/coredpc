@@ -245,7 +245,7 @@ public class PendingChangeTest {
 
   @Test
   public void baselineSafetyVault_defaultPoliciesAndActionMapping_areAccurate() {
-    assertThat(SelfControlManager.DEFAULT_BASELINE_FLOOR_MINUTES).isEqualTo(15);
+    assertThat(SelfControlManager.DEFAULT_BASELINE_FLOOR_MINUTES).isEqualTo(0);
 
     java.util.Set<String> defaults = SelfControlManager.getDefaultBaselinePolicies();
     assertThat(defaults).contains(SelfControlManager.BASELINE_POLICY_ADULT_PACK);
@@ -2162,7 +2162,8 @@ public class PendingChangeTest {
                 ""))
         .isEqualTo(0);
 
-    // Active policies protected by Baseline Vault: global reset/unenroll/restore/transfer must enforce floor.
+    // Unified single Cooldown Delay: all actions honor the single generalDelayMinutes directly
+    // (0m means 0m everywhere; no separate Critical Delay floor overrides it).
     for (String action :
         Arrays.asList(
             SelfControlManager.ACTION_TYPE_EMERGENCY_RESET,
@@ -2172,7 +2173,11 @@ public class PendingChangeTest {
       assertThat(
               SelfControlManager.getEffectiveDelayMinutesForAction(
                   0, 2880, defaults, true, action, ""))
-          .isEqualTo(2880);
+          .isEqualTo(0);
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  15, 2880, defaults, true, action, ""))
+          .isEqualTo(15);
     }
 
     // Lock Default Apps maps to baseline accessibility policy.
@@ -2182,13 +2187,13 @@ public class PendingChangeTest {
         .isEqualTo(SelfControlManager.BASELINE_POLICY_LOCK_ACCESSIBILITY);
     assertThat(
             SelfControlManager.getEffectiveDelayMinutesForAction(
-                0,
+                45,
                 1440,
                 defaults,
                 true,
                 SelfControlManager.ACTION_TYPE_SET_LOCK_DEFAULT_APPS,
                 ""))
-        .isEqualTo(1440);
+        .isEqualTo(45);
 
     // Self-control guard is active when baseline floor protects active policies even if general delay is 0.
     assertThat(SelfControlManager.isSelfControlGuardActive(0, 2880, defaults, true)).isTrue();
@@ -3208,7 +3213,16 @@ public class PendingChangeTest {
                   true,
                   guardianAction,
                   "droom.sleepIfUCan"))
-          .isEqualTo(30);
+          .isEqualTo(0);
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  12,
+                  30,
+                  Collections.emptySet(),
+                  true,
+                  guardianAction,
+                  "droom.sleepIfUCan"))
+          .isEqualTo(12);
     }
   }
 
@@ -3235,7 +3249,11 @@ public class PendingChangeTest {
       assertThat(
               SelfControlManager.getEffectiveDelayMinutesForAction(
                   0, 20, fullVault, true, actionType, ""))
-          .isEqualTo(20);
+          .isEqualTo(0);
+      assertThat(
+              SelfControlManager.getEffectiveDelayMinutesForAction(
+                  25, 20, fullVault, true, actionType, ""))
+          .isEqualTo(25);
     }
 
     for (String restriction :
@@ -3253,7 +3271,7 @@ public class PendingChangeTest {
                   true,
                   SelfControlManager.ACTION_TYPE_SET_USER_RESTRICTION,
                   restriction))
-          .isEqualTo(20);
+          .isEqualTo(0);
     }
   }
 
@@ -3276,6 +3294,15 @@ public class PendingChangeTest {
             SelfControlManager.getEffectiveDelayMinutesForAction(
                 0,
                 20,
+                Collections.emptySet(),
+                true,
+                SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
+                ""))
+        .isEqualTo(0);
+    assertThat(
+            SelfControlManager.getEffectiveDelayMinutesForAction(
+                20,
+                0,
                 Collections.emptySet(),
                 true,
                 SelfControlManager.ACTION_TYPE_DISABLE_ACCESSIBILITY_SERVICE,
@@ -4236,5 +4263,210 @@ public class PendingChangeTest {
             SelfControlManager.getBaselinePolicyKeyForAction(
                 SelfControlManager.ACTION_TYPE_SET_UNLOCK_PAUSE, ""))
         .isEqualTo("baseline_vault_self");
+  }
+
+  @Test
+  public void gitHubFallbackEndpoint_andPortableWebRulesJson_workCrossPlatform() throws Exception {
+    // Fallback endpoint resolves only for default/legacy Blocker Lab GitLab slug
+    GitHubUpdateManager.RepoEndpoint ghFallback =
+        GitHubUpdateManager.resolveFallbackRepoEndpoint(GitHubUpdateManager.DEFAULT_REPO_SLUG);
+    assertThat(ghFallback).isNotNull();
+    assertThat(ghFallback.isGitHub).isTrue();
+    assertThat(ghFallback.apiUrl)
+        .isEqualTo("https://api.github.com/repos/blockerlab/coredpc/releases/latest");
+    assertThat(GitHubUpdateManager.resolveFallbackRepoEndpoint("blockerguy/coredpc")).isNotNull();
+    assertThat(GitHubUpdateManager.resolveFallbackRepoEndpoint("someone/custom-fork")).isNull();
+
+    // GitHub releases/latest JSON parses cleanly into direct flavor ReleaseInfo
+    String ghJson =
+        "{"
+            + "\"tag_name\":\"v9.3.0\","
+            + "\"draft\":false,"
+            + "\"prerelease\":false,"
+            + "\"assets\":["
+            + "{\"name\":\"CoreDPC-v9.3.0-direct.apk\",\"browser_download_url\":\"https://github.com/blockerlab/coredpc/releases/download/v9.3.0/CoreDPC-v9.3.0-direct.apk\"},"
+            + "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/blockerlab/coredpc/releases/download/v9.3.0/SHA256SUMS.txt\"}"
+            + "]}";
+    GitHubUpdateManager.ReleaseInfo parsedRel =
+        GitHubUpdateManager.parseReleaseJsonForFlavor(
+            ghJson,
+            "https://github.com/blockerlab/coredpc",
+            "9.2.0",
+            CoreDpcBuildConfig.FLAVOR_DIRECT,
+            false);
+    assertThat(parsedRel.isNewer).isTrue();
+    assertThat(parsedRel.downloadUrl).contains("CoreDPC-v9.3.0-direct.apk");
+    assertThat(parsedRel.sha256SumsUrl).contains("SHA256SUMS.txt");
+
+    // Golden Portable Web-Rules JSON v1 (exported from macOS/Windows) -> partial CoreDPC import
+    String golden =
+        "{"
+            + "\"format\":\"coreveto-web-rules\","
+            + "\"schemaVersion\":1,"
+            + "\"exportedAt\":\"2026-12-26T22:00:00Z\","
+            + "\"sourcePlatform\":\"macos\","
+            + "\"blockedSites\":[\"example.com\",\"reddit.com/r/shorts\"],"
+            + "\"allowedSites\":[\"wikipedia.org\",\"reddit.com/r/learnprogramming\"],"
+            + "\"blockedKeywords\":[\"badword\"],"
+            + "\"ignoredKeywords\":[\"harmlessword\"],"
+            + "\"allowlistExemptsKeywords\":true,"
+            + "\"safeSearch\":true,"
+            + "\"youtubeMode\":\"moderate\","
+            + "\"dnsPreset\":\"cloudflare_family\","
+            + "\"customDohUrl\":null,"
+            + "\"categoryPacks\":{\"adult\":true,\"proxies\":true,\"aiNsfw\":false,\"anonViewers\":true}"
+            + "}";
+    assertThat(PortableWebRulesHelper.isPortableWebRulesJson(golden)).isTrue();
+    String converted = PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(golden);
+    org.json.JSONObject out = new org.json.JSONObject(converted);
+    assertThat(out.getString("browser_url_blocklist")).contains("example.com");
+    assertThat(out.getString("browser_url_blocklist")).contains("reddit.com/r/shorts");
+    assertThat(out.getString("builtin_pack_exceptions")).contains("wikipedia.org");
+    assertThat(out.getString("builtin_pack_exceptions")).contains("harmlessword");
+    assertThat(out.getString("blocked_keywords")).isEqualTo("badword");
+    assertThat(out.getBoolean("allowlist_exempts_keywords")).isTrue();
+    assertThat(out.getBoolean("browser_safe_search")).isTrue();
+    assertThat(out.getInt("youtube_restricted_mode"))
+        .isEqualTo(SelfControlManager.YOUTUBE_RESTRICT_MODERATE);
+    assertThat(out.getBoolean("builtin_adult_pack_enabled")).isTrue();
+    assertThat(out.getBoolean("pack_sub_adult_domains")).isTrue();
+    assertThat(out.getBoolean("pack_sub_proxies")).isTrue();
+    assertThat(out.getBoolean("pack_sub_ai_nsfw")).isFalse();
+    assertThat(out.getBoolean("pack_sub_anon_viewers")).isTrue();
+    assertThat(out.getString("locked_private_dns_host"))
+        .isEqualTo(PortableWebRulesHelper.DOT_CLOUDFLARE_FAMILY);
+    assertThat(out.getString("browser_doh_template"))
+        .isEqualTo(PortableWebRulesHelper.DOH_CLOUDFLARE_FAMILY);
+    // Partial import must NOT include non-web keys like delay_minutes or safe_restrictions
+    assertThat(out.has("delay_minutes")).isFalse();
+    assertThat(out.has("safe_restrictions")).isFalse();
+
+    // Round-trip export splits sites vs plain ignored keywords cleanly
+    String exported =
+        PortableWebRulesHelper.exportToJson(
+            "example.com\nreddit.com/r/shorts",
+            "wikipedia.org\nharmlessword",
+            "badword",
+            true,
+            true,
+            SelfControlManager.YOUTUBE_RESTRICT_MODERATE,
+            PortableWebRulesHelper.DOT_CLOUDFLARE_FAMILY,
+            "secure",
+            PortableWebRulesHelper.DOH_CLOUDFLARE_FAMILY,
+            true,
+            true,
+            true,
+            false,
+            true,
+            "2026-12-26T22:00:00Z");
+    org.json.JSONObject expObj = new org.json.JSONObject(exported);
+    assertThat(expObj.getString("format")).isEqualTo("coreveto-web-rules");
+    assertThat(expObj.getString("sourcePlatform")).isEqualTo("android");
+    assertThat(expObj.getString("dnsPreset")).isEqualTo("cloudflare_family");
+    assertThat(expObj.getString("youtubeMode")).isEqualTo("moderate");
+    assertThat(expObj.getJSONArray("allowedSites").toString()).contains("wikipedia.org");
+    assertThat(expObj.getJSONArray("allowedSites").toString()).doesNotContain("harmlessword");
+    assertThat(expObj.getJSONArray("ignoredKeywords").toString()).contains("harmlessword");
+
+    // Reject bad format, bad schemaVersion, and insecure customDohUrl
+    assertThat(PortableWebRulesHelper.isPortableWebRulesJson("{\"format\":\"other\"}")).isFalse();
+    boolean rejectedBadSchema = false;
+    try {
+      PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(
+          "{\"format\":\"coreveto-web-rules\",\"schemaVersion\":2}");
+    } catch (IllegalArgumentException expected) {
+      rejectedBadSchema = true;
+    }
+    assertThat(rejectedBadSchema).isTrue();
+
+    boolean rejectedHttpDoh = false;
+    try {
+      PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(
+          "{\"format\":\"coreveto-web-rules\",\"schemaVersion\":1,\"dnsPreset\":\"custom_doh\",\"customDohUrl\":\"http://bad.example/dns-query\"}");
+    } catch (IllegalArgumentException expected) {
+      rejectedHttpDoh = true;
+    }
+    assertThat(rejectedHttpDoh).isTrue();
+  }
+
+  @Test
+  public void appInboxHelper_tracksNewAppsWebViewHitsDismissalsRanksAndCustomTabs() {
+    String json = "[]";
+    json =
+        AppInboxHelper.upsertEntry(
+            json,
+            "com.example.shop",
+            "ShopApp",
+            AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED,
+            "Native app allowed; in-app browsers blocked",
+            1000L,
+            true);
+    json =
+        AppInboxHelper.recordWebViewHit(
+            json, "com.example.shop", "ShopApp", "In-app Custom Tab", 2000L);
+    json =
+        AppInboxHelper.recordWebViewHit(
+            json, "com.example.shop", "ShopApp", "Embedded WebView", 3000L);
+    assertThat(AppInboxHelper.countUnreviewed(json)).isEqualTo(1);
+    AppInboxHelper.InboxEntry shop = AppInboxHelper.parseEntries(json).get(0);
+    assertThat(shop.blockedHits).isEqualTo(2);
+    assertThat(shop.lastReason).isEqualTo("Embedded WebView");
+
+    // Dismiss hides from unreviewed list while preserving the entry for "Show Dismissed"
+    json = AppInboxHelper.setDismissed(json, "com.example.shop", true);
+    assertThat(AppInboxHelper.countUnreviewed(json)).isEqualTo(0);
+    assertThat(AppInboxHelper.getVisibleEntries(json, false)).isEmpty();
+    assertThat(AppInboxHelper.getVisibleEntries(json, true)).hasSize(1);
+
+    // Subsequent WebView hit does not re-open a dismissed entry
+    json =
+        AppInboxHelper.recordWebViewHit(
+            json, "com.example.shop", "ShopApp", "Embedded WebView", 4000L);
+    assertThat(AppInboxHelper.countUnreviewed(json)).isEqualTo(0);
+    assertThat(AppInboxHelper.parseEntries(json).get(0).blockedHits).isEqualTo(3);
+
+    // Install mode strictness order: OFF(0) < SMART_BROWSERS_ONLY(3) < SMART(1) < HARD(2)
+    assertThat(AppInboxHelper.getInstallModeStrictnessRank(SelfControlManager.INSTALL_MODE_OFF))
+        .isLessThan(
+            AppInboxHelper.getInstallModeStrictnessRank(
+                SelfControlManager.INSTALL_MODE_SMART_BROWSERS_ONLY));
+    assertThat(
+            AppInboxHelper.getInstallModeStrictnessRank(
+                SelfControlManager.INSTALL_MODE_SMART_BROWSERS_ONLY))
+        .isLessThan(
+            AppInboxHelper.getInstallModeStrictnessRank(SelfControlManager.INSTALL_MODE_SMART));
+    assertThat(AppInboxHelper.getInstallModeStrictnessRank(SelfControlManager.INSTALL_MODE_SMART))
+        .isLessThan(
+            AppInboxHelper.getInstallModeStrictnessRank(SelfControlManager.INSTALL_MODE_HARD));
+
+    // Remove by status clears only IN_APP_BROWSER_BLOCKED entries
+    json =
+        AppInboxHelper.upsertEntry(
+            json,
+            "com.example.browser",
+            "MiniBrowser",
+            AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED,
+            "Standalone browser blocked",
+            5000L,
+            true);
+    json = AppInboxHelper.removeEntriesByStatus(json, AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED);
+    assertThat(AppInboxHelper.parseEntries(json)).hasSize(1);
+    assertThat(AppInboxHelper.parseEntries(json).get(0).packageName)
+        .isEqualTo("com.example.browser");
+
+    // Custom Tab activity detection excludes main ChromeTabbedActivity
+    assertThat(
+            AppInboxHelper.isCustomTabActivityClass(
+                "org.chromium.chrome.browser.customtabs.CustomTabActivity"))
+        .isTrue();
+    assertThat(
+            AppInboxHelper.isCustomTabActivityClass(
+                "org.chromium.chrome.browser.customtabs.AuthTabActivity"))
+        .isTrue();
+    assertThat(
+            AppInboxHelper.isCustomTabActivityClass(
+                "org.chromium.chrome.browser.ChromeTabbedActivity"))
+        .isFalse();
+    assertThat(AppInboxHelper.isCustomTabActivityClass("com.example.app.MainActivity")).isFalse();
   }
 }

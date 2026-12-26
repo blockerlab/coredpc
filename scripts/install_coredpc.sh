@@ -60,16 +60,18 @@ if has_working_python3; then
   if command -v curl >/dev/null 2>&1; then
     mkdir -p "$COREDPC_HOME"
     TMP_PY="$CACHED_PY.tmp"
-    if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 6 --max-time 20 -A "CoreDPC-Installer/1.0" \
-        "https://gitlab.com/$GITLAB_REPO/-/raw/main/scripts/install_coredpc.py" -o "$TMP_PY" 2>/dev/null; then
-      if head -n1 "$TMP_PY" | grep -q "^#!.*python3" && grep -q "def provision_device_owner" "$TMP_PY"; then
-        mv "$TMP_PY" "$CACHED_PY"
-      else
-        rm -f "$TMP_PY"
+    for _py_url in \
+        "https://gitlab.com/$GITLAB_REPO/-/raw/main/scripts/install_coredpc.py" \
+        "https://raw.githubusercontent.com/blockerlab/coredpc/main/scripts/install_coredpc.py"; do
+      if curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 6 --max-time 20 -A "CoreDPC-Installer/1.0" \
+          "$_py_url" -o "$TMP_PY" 2>/dev/null; then
+        if head -n1 "$TMP_PY" | grep -q "^#!.*python3" && grep -q "def provision_device_owner" "$TMP_PY"; then
+          mv "$TMP_PY" "$CACHED_PY"
+          break
+        fi
       fi
-    else
       rm -f "$TMP_PY"
-    fi
+    done
   fi
   if [ -f "$CACHED_PY" ]; then
     run_python_installer "$CACHED_PY" "$@"
@@ -413,6 +415,11 @@ for rel in rels:
         && is_zip_or_apk "$CANDIDATE_DL.part" 500000; then
       mv "$CANDIDATE_DL.part" "$CANDIDATE_DL"
       APK_PATH="$CANDIDATE_DL"
+    elif curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" \
+        "https://github.com/blockerlab/coredpc/releases/latest/download/CoreDPC-${FLAVOR}.apk" -o "$CANDIDATE_DL.part" 2>/dev/null \
+        && is_zip_or_apk "$CANDIDATE_DL.part" 500000; then
+      mv "$CANDIDATE_DL.part" "$CANDIDATE_DL"
+      APK_PATH="$CANDIDATE_DL"
     else
       rm -f "$CANDIDATE_DL.part"
     fi
@@ -509,8 +516,11 @@ elif printf '%s\n' "$DP_OUT" | grep -q "ComponentInfo{${LEGACY_PACKAGE_NAME}/"; 
       done
       if [ -z "$BRIDGE_LOCAL" ] && command -v curl >/dev/null 2>&1; then
         BRIDGE_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/TestDPC-Policy-Release.apk"
+        BRIDGE_GH_URL="https://github.com/blockerlab/coredpc/releases/latest/download/TestDPC-Policy-Release.apk"
         BRIDGE_DL="$COREDPC_HOME/downloads/TestDPC-Policy-Release.apk"
-        curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$BRIDGE_URL" -o "$BRIDGE_DL.part" 2>/dev/null && mv "$BRIDGE_DL.part" "$BRIDGE_DL" || rm -f "$BRIDGE_DL.part"
+        (curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$BRIDGE_URL" -o "$BRIDGE_DL.part" 2>/dev/null \
+          || curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -A "CoreDPC-Installer/1.0" "$BRIDGE_GH_URL" -o "$BRIDGE_DL.part" 2>/dev/null) \
+          && mv "$BRIDGE_DL.part" "$BRIDGE_DL" || rm -f "$BRIDGE_DL.part"
         is_zip_or_apk "$BRIDGE_DL" 500000 && BRIDGE_LOCAL="$BRIDGE_DL"
       fi
       if [ -n "$BRIDGE_LOCAL" ]; then

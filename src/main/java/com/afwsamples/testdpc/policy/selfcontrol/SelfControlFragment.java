@@ -136,6 +136,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private PreferenceCategory mPendingCategory;
   private PreferenceCategory mHardeningCategory;
   private InfoPreference mInstallModePreference;
+  private InfoPreference mAppInboxPreference;
   private InfoPreference mManageSuspendedAppsPreference;
   private InfoPreference mManageHiddenAppsPreference;
 
@@ -743,6 +744,26 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         });
     appLifecycleCategory.addPreference(mInstallModePreference);
 
+    mAppInboxPreference =
+        new InfoPreference(
+            prefContext,
+            false,
+            () ->
+                showInfoDialog(
+                    "App Inbox",
+                    "Review newly installed browsers, suspended apps, and apps whose in-app WebViews or Custom Tabs are blocked.\n\n"
+                        + "• Allow Full Access: lets the app and its built-in browser run normally.\n"
+                        + "• Allow Native App (Block In-App Browser): keeps the native app usable while blocking embedded WebViews and Custom Tabs.\n"
+                        + "• Keep Blocked (Dismiss): keeps the block active and clears the Dashboard inbox."));
+    mAppInboxPreference.setTitle("📥 App Inbox");
+    mAppInboxPreference.setKey("app_inbox");
+    mAppInboxPreference.setOnPreferenceClickListener(
+        pref -> {
+          showAppInboxDialog(getActivity(), this::refreshAllUi);
+          return true;
+        });
+    appLifecycleCategory.addPreference(mAppInboxPreference);
+
     mManageSuspendedAppsPreference =
         new InfoPreference(
             prefContext,
@@ -1105,6 +1126,18 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     int installMode = SelfControlManager.getInstallMode(context);
     mInstallModePreference.setSummary(getInstallModeSummary(installMode));
+    if (mAppInboxPreference != null) {
+      int unreviewed = SelfControlManager.getUnreviewedAppInboxCount(context);
+      int dismissed = SelfControlManager.getDismissedAppInboxCount(context);
+      if (unreviewed == 0 && dismissed == 0) {
+        mAppInboxPreference.setSummary("Clean — no new apps waiting for review");
+      } else if (dismissed == 0) {
+        mAppInboxPreference.setSummary(unreviewed + " app(s) waiting for review");
+      } else {
+        mAppInboxPreference.setSummary(
+            unreviewed + " waiting • " + dismissed + " dismissed (Tap to review)");
+      }
+    }
 
     if (mManageSuspendedAppsPreference != null) {
       mManageSuspendedAppsPreference.setSummary(
@@ -1916,17 +1949,32 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
+    final int[] modeValues = {
+      SelfControlManager.INSTALL_MODE_OFF,
+      SelfControlManager.INSTALL_MODE_SMART_BROWSERS_ONLY,
+      SelfControlManager.INSTALL_MODE_SMART,
+      SelfControlManager.INSTALL_MODE_HARD
+    };
     String[] titles = {
       getString(R.string.self_control_install_mode_off),
+      getString(R.string.self_control_install_mode_smart_browsers_only),
       getString(R.string.self_control_install_mode_smart),
       getString(R.string.self_control_install_mode_hard)
     };
     String[] subtitles = {
       "Allows all app installations from Play Store and other stores.",
-      "Requires explicit admin approval for newly installed apps — existing apps keep working.",
+      "Suspends new standalone browsers. Keeps normal new apps usable while blocking their embedded WebViews & Custom Tabs. Appears in App Inbox.",
+      "Suspends every newly installed app until approved in App Inbox — existing apps keep working.",
       "Blocks all new Play Store installs and sideloads completely."
     };
     int currentMode = SelfControlManager.getInstallMode(activity);
+    int selectedIndex = 0;
+    for (int i = 0; i < modeValues.length; i++) {
+      if (modeValues[i] == currentMode) {
+        selectedIndex = i;
+        break;
+      }
+    }
 
     SelfControlDialogUi.showSingleChoiceDialog(
         activity,
@@ -1934,10 +1982,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         "Control how new apps can be installed onto this device:",
         titles,
         subtitles,
-        currentMode,
+        selectedIndex,
         null,
         null,
-        this::requestSetInstallMode);
+        index -> requestSetInstallMode(modeValues[index]));
   }
 
   private void requestSetInstallMode(int newMode) {
@@ -1953,7 +2001,9 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
 
-    boolean isTightening = newMode > currentMode;
+    boolean isTightening =
+        SelfControlManager.getInstallModeStrictnessRank(newMode)
+            > SelfControlManager.getInstallModeStrictnessRank(currentMode);
     boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
     int delayMinutes =
         SelfControlManager.getEffectiveDelayMinutesForAction(
@@ -9956,6 +10006,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private String getInstallModeSummary(int mode) {
     switch (mode) {
+      case SelfControlManager.INSTALL_MODE_SMART_BROWSERS_ONLY:
+        return getString(R.string.self_control_install_mode_smart_browsers_only);
       case SelfControlManager.INSTALL_MODE_SMART:
         return getString(R.string.self_control_install_mode_smart);
       case SelfControlManager.INSTALL_MODE_HARD:
@@ -9964,6 +10016,208 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       default:
         return getString(R.string.self_control_install_mode_off);
     }
+  }
+
+  public static void showAppInboxDialog(Activity activity, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    showAppInboxDialogInternal(activity, false, onChanged);
+  }
+
+  private static void showAppInboxDialogInternal(
+      Activity activity, boolean includeDismissed, Runnable onChanged) {
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    List<AppInboxHelper.InboxEntry> entries =
+        SelfControlManager.getAppInboxEntries(activity, includeDismissed);
+    int dismissedCount = SelfControlManager.getDismissedAppInboxCount(activity);
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "Review Newly Installed Apps",
+            "Allow trusted apps, keep native apps open while blocking only their in-app browser, or click Keep Blocked to dismiss from the Dashboard inbox."));
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+    if (entries.isEmpty()) {
+      TextView empty = new TextView(activity);
+      empty.setText(
+          includeDismissed
+              ? "App Inbox is completely empty."
+              : "No unreviewed apps in App Inbox.");
+      float density = activity.getResources().getDisplayMetrics().density;
+      empty.setPadding(0, (int) (12 * density), 0, (int) (12 * density));
+      sc.body.addView(empty);
+    } else {
+      for (AppInboxHelper.InboxEntry entry : entries) {
+        String badge;
+        if (AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED.equals(entry.status)) {
+          badge = "🌐 New Browser Blocked";
+        } else if (AppInboxHelper.STATUS_NEW_APP_SUSPENDED.equals(entry.status)) {
+          badge = "🚫 Suspended New App";
+        } else {
+          badge = "🛡️ In-App Browser Blocked (native app allowed)";
+        }
+        String subtitle = badge + "\n" + entry.packageName;
+        if (entry.blockedHits > 0) {
+          subtitle += " • " + entry.blockedHits + " block(s)";
+        }
+        if (entry.dismissed) {
+          subtitle += " • Dismissed";
+        }
+        sc.body.addView(
+            SelfControlDialogUi.createActionCard(
+                activity,
+                entry.appLabel,
+                subtitle,
+                false,
+                () -> {
+                  if (dlgRef[0] != null) dlgRef[0].dismiss();
+                  showAppInboxEntryActions(activity, entry, includeDismissed, onChanged);
+                }));
+      }
+    }
+
+    AlertDialog.Builder builder =
+        new AlertDialog.Builder(activity)
+            .setTitle("📥 App Inbox")
+            .setView(sc.scrollView)
+            .setPositiveButton("Close", null);
+    if (dismissedCount > 0 || includeDismissed) {
+      builder.setNeutralButton(
+          includeDismissed ? "Hide Dismissed" : ("Show Dismissed (" + dismissedCount + ")"),
+          (d, w) -> showAppInboxDialogInternal(activity, !includeDismissed, onChanged));
+    }
+    AlertDialog dlg = builder.create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private static void showAppInboxEntryActions(
+      Activity activity,
+      AppInboxHelper.InboxEntry entry,
+      boolean includeDismissed,
+      Runnable onChanged) {
+    boolean isSuspendedStatus =
+        AppInboxHelper.STATUS_NEW_APP_SUSPENDED.equals(entry.status)
+            || AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED.equals(entry.status);
+    boolean isStandaloneBrowser =
+        AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED.equals(entry.status)
+            || SelfControlManager.isStandaloneBrowserApp(activity, entry.packageName);
+
+    List<String> options = new ArrayList<>();
+    List<Runnable> handlers = new ArrayList<>();
+
+    int delayMinutes =
+        SelfControlManager.getEffectiveDelayMinutesForAction(
+            activity, SelfControlManager.ACTION_TYPE_ALLOW_INBOX_APP, entry.packageName);
+
+    options.add(
+        delayMinutes == 0
+            ? "✅ Allow Full Access (Instant)"
+            : ("✅ Allow Full Access (Wait " + delayMinutes + "m)"));
+    handlers.add(
+        () -> applyOrQueueInboxApproval(activity, entry, true, delayMinutes, onChanged));
+
+    if (isSuspendedStatus && !isStandaloneBrowser) {
+      options.add(
+          delayMinutes == 0
+              ? "🛡️ Allow Native App (Block In-App Browser Only)"
+              : ("🛡️ Allow Native App Only (Wait " + delayMinutes + "m)"));
+      handlers.add(
+          () -> applyOrQueueInboxApproval(activity, entry, false, delayMinutes, onChanged));
+    }
+
+    if (entry.dismissed) {
+      options.add("↩️ Restore to App Inbox");
+      handlers.add(
+          () -> {
+            SelfControlManager.setAppInboxDismissed(activity, entry.packageName, false);
+            if (onChanged != null) onChanged.run();
+            showAppInboxDialogInternal(activity, includeDismissed, onChanged);
+          });
+    } else {
+      options.add("Keep Blocked (Dismiss from Inbox)");
+      handlers.add(
+          () -> {
+            SelfControlManager.setAppInboxDismissed(activity, entry.packageName, true);
+            Toast.makeText(
+                    activity,
+                    entry.appLabel + " stays protected and was cleared from the inbox",
+                    Toast.LENGTH_SHORT)
+                .show();
+            if (onChanged != null) onChanged.run();
+            showAppInboxDialogInternal(activity, includeDismissed, onChanged);
+          });
+    }
+
+    new AlertDialog.Builder(activity)
+        .setTitle(entry.appLabel)
+        .setItems(
+            options.toArray(new String[0]),
+            (d, which) -> {
+              if (which >= 0 && which < handlers.size()) {
+                handlers.get(which).run();
+              }
+            })
+        .setNegativeButton(
+            "Back",
+            (d, w) -> showAppInboxDialogInternal(activity, includeDismissed, onChanged))
+        .show();
+  }
+
+  private static void applyOrQueueInboxApproval(
+      Activity activity,
+      AppInboxHelper.InboxEntry entry,
+      boolean fullAccess,
+      int delayMinutes,
+      Runnable onChanged) {
+    if (delayMinutes == 0) {
+      String outcome =
+          SelfControlManager.approveAppInboxPackageDirect(activity, entry.packageName, fullAccess);
+      if (outcome == null) {
+        Toast.makeText(
+                activity, "Could not update " + entry.appLabel, Toast.LENGTH_SHORT)
+            .show();
+      } else if (!outcome.isEmpty()) {
+        Toast.makeText(
+                activity,
+                entry.appLabel + " is still held by: " + outcome,
+                Toast.LENGTH_LONG)
+            .show();
+      } else {
+        Toast.makeText(
+                activity,
+                fullAccess
+                    ? (entry.appLabel + " allowed fully")
+                    : (entry.appLabel + " allowed natively (in-app browsers stay blocked)"),
+                Toast.LENGTH_SHORT)
+            .show();
+      }
+      if (onChanged != null) onChanged.run();
+      return;
+    }
+
+    String title =
+        fullAccess
+            ? ("Allow full access to " + entry.appLabel)
+            : ("Allow native app (block in-app browser) for " + entry.appLabel);
+    String value = fullAccess ? "full" : "webview_only";
+    SelfControlManager.queuePendingChange(
+        activity,
+        SelfControlManager.ACTION_TYPE_ALLOW_INBOX_APP,
+        entry.packageName,
+        value,
+        title);
+    Toast.makeText(
+            activity,
+            "Queued: " + title + " (ready in " + delayMinutes + "m)",
+            Toast.LENGTH_SHORT)
+        .show();
+    if (onChanged != null) onChanged.run();
   }
 
   private void refreshAppLifecycleCountsAsync(Context context) {

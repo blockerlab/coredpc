@@ -313,6 +313,12 @@ public class SelfControlManager {
       "custom_tier_web_only_packages";
   private static final String KEY_HIGH_RISK_UGC_PACKAGES = "high_risk_ugc_packages";
   private static final String KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES = "blocked_in_app_webview_packages";
+  private static final String KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES = "new_app_webview_guard_packages";
+  private static final String KEY_APP_INBOX_JSON = "app_inbox_entries_json";
+  private static final int APP_INBOX_WEBVIEW_NOTIFICATION_ID = 2049;
+  private static final long APP_INBOX_WEBVIEW_NOTIFY_COOLDOWN_MS = 5 * 60 * 1000L;
+  private static final java.util.Map<String, Long> sLastAppInboxWebViewNotifyMs =
+      new java.util.concurrent.ConcurrentHashMap<>();
   private static final String KEY_SCREEN_BLOCK_TOAST_MODE = "screen_block_toast_mode";
   private static final String KEY_BLOCK_UNMANAGED_BROWSERS = "block_unmanaged_browsers";
   private static final String KEY_ALLOWED_UNMANAGED_BROWSERS = "allowed_unmanaged_browsers";
@@ -383,7 +389,7 @@ public class SelfControlManager {
           | GUARDIAN_OPT_PERMISSIONS
           | GUARDIAN_OPT_A11Y_WATCHDOG;
 
-  public static final int DEFAULT_BASELINE_FLOOR_MINUTES = 15;
+  public static final int DEFAULT_BASELINE_FLOOR_MINUTES = 0;
   public static final int MAX_DELAY_MINUTES = 2880; // 48 hours maximum safety cap
 
   public static final String BASELINE_POLICY_ADULT_PACK = "baseline_adult_pack";
@@ -410,10 +416,12 @@ public class SelfControlManager {
   public static final int INSTALL_MODE_OFF = 0;
   public static final int INSTALL_MODE_SMART = 1;
   public static final int INSTALL_MODE_HARD = 2;
+  public static final int INSTALL_MODE_SMART_BROWSERS_ONLY = 3;
 
   public static final String ACTION_TYPE_SET_DELAY = "set_delay";
   public static final String ACTION_TYPE_SET_INSTANT_TIGHTENING = "set_instant_tightening";
   public static final String ACTION_TYPE_SET_INSTALL_MODE = "set_install_mode";
+  public static final String ACTION_TYPE_ALLOW_INBOX_APP = "allow_inbox_app";
   public static final String ACTION_TYPE_UNSUSPEND_APP = "unsuspend_app";
   public static final String ACTION_TYPE_UNHIDE_APP = "unhide_app";
   public static final String ACTION_TYPE_SET_USER_RESTRICTION = "set_user_restriction";
@@ -1290,19 +1298,12 @@ public class SelfControlManager {
   }
 
   public static int getEffectiveDelayMinutesForAction(Context context, String actionType, String targetKey) {
-    int generalDelay = getDelayMinutes(context);
-    int baselineFloor = getBaselineFloorMinutes(context);
-    Set<String> baselinePolicies = getBaselinePolicies(context);
-    boolean hasActivePolicies =
-        isGlobalVaultBypassAction(actionType) && hasAnyActiveSelfControlPolicies(context);
-    return getEffectiveDelayMinutesForAction(
-        generalDelay, baselineFloor, baselinePolicies, hasActivePolicies, actionType, targetKey);
+    return Math.max(0, Math.min(MAX_DELAY_MINUTES, getDelayMinutes(context)));
   }
 
   /**
-   * Pure calculation for effective cooldown delay. Global reset/unenroll/restore/transfer actions
-   * enforce the Baseline Vault floor whenever self-control policies are active and covered by the
-   * vault, while still allowing instant onboarding restore or unenrollment on unconfigured devices.
+   * Unified single Cooldown Delay calculation. Returns the user's single Cooldown Delay directly
+   * (clamped to {@code [0, MAX_DELAY_MINUTES]}) so there is no separate hidden Critical Delay floor.
    */
   public static int getEffectiveDelayMinutesForAction(
       int generalDelayMinutes,
@@ -1311,22 +1312,7 @@ public class SelfControlManager {
       boolean hasActivePolicies,
       String actionType,
       String targetKey) {
-    int safeGeneral = Math.max(0, generalDelayMinutes);
-    int safeFloor = Math.max(0, baselineFloorMinutes);
-    if (isGlobalVaultBypassAction(actionType)) {
-      if (hasActivePolicies && baselinePolicies != null && !baselinePolicies.isEmpty()) {
-        return Math.max(safeGeneral, safeFloor);
-      }
-      return safeGeneral;
-    }
-    String policyKey = getBaselinePolicyKeyForAction(actionType, targetKey);
-    boolean inVault =
-        "baseline_vault_self".equals(policyKey)
-            || (policyKey != null && baselinePolicies != null && baselinePolicies.contains(policyKey));
-    if (inVault) {
-      return Math.max(safeGeneral, safeFloor);
-    }
-    return safeGeneral;
+    return Math.max(0, Math.min(MAX_DELAY_MINUTES, generalDelayMinutes));
   }
 
   public static long getEffectiveDelayMillisForAction(Context context, String actionType, String targetKey) {
@@ -1339,28 +1325,285 @@ public class SelfControlManager {
     return getPrefs(context).getInt(KEY_INSTALL_MODE, INSTALL_MODE_SMART);
   }
 
+  public static int getInstallModeStrictnessRank(int mode) {
+    return AppInboxHelper.getInstallModeStrictnessRank(mode);
+  }
+
   public static void setInstallModeDirect(Context context, int mode) {
+    int safeMode =
+        (mode == INSTALL_MODE_OFF
+                || mode == INSTALL_MODE_SMART
+                || mode == INSTALL_MODE_HARD
+                || mode == INSTALL_MODE_SMART_BROWSERS_ONLY)
+            ? mode
+            : INSTALL_MODE_SMART;
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
     if (dpm != null && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
       try {
-        if (mode == INSTALL_MODE_HARD) {
+        if (safeMode == INSTALL_MODE_HARD) {
           dpm.addUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS);
         } else {
           dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS);
         }
       } catch (Exception e) {
-        Log.w(TAG, "Failed updating DISALLOW_INSTALL_APPS for install mode " + mode, e);
+        Log.w(TAG, "Failed updating DISALLOW_INSTALL_APPS for install mode " + safeMode, e);
       }
     }
 
-    if (mode == INSTALL_MODE_SMART) {
+    if (safeMode == INSTALL_MODE_SMART || safeMode == INSTALL_MODE_SMART_BROWSERS_ONLY) {
       snapshotCurrentPackagesAsApproved(context);
     }
+    if (safeMode == INSTALL_MODE_OFF) {
+      SharedPreferences prefs = getPrefs(context);
+      String cleanedInbox =
+          AppInboxHelper.removeEntriesByStatus(
+              prefs.getString(KEY_APP_INBOX_JSON, "[]"), AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED);
+      prefs
+          .edit()
+          .remove(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES)
+          .putString(KEY_APP_INBOX_JSON, cleanedInbox)
+          .apply();
+    }
 
-    getPrefs(context).edit().putInt(KEY_INSTALL_MODE, mode).apply();
+    getPrefs(context).edit().putInt(KEY_INSTALL_MODE, safeMode).apply();
     removePendingChange(context, ACTION_TYPE_SET_INSTALL_MODE);
+  }
+
+  // --- App Inbox & New-App In-App Browser Guard ---
+
+  public static Set<String> getNewAppWebViewGuardPackages(Context context) {
+    return new HashSet<>(
+        getPrefs(context).getStringSet(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES, Collections.emptySet()));
+  }
+
+  public static boolean isPackageNewAppWebViewGuarded(Context context, String packageName) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return false;
+    }
+    return getNewAppWebViewGuardPackages(context).contains(packageName);
+  }
+
+  public static void addNewAppWebViewGuardPackage(Context context, String packageName) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    Set<String> next = getNewAppWebViewGuardPackages(context);
+    if (next.add(packageName)) {
+      getPrefs(context).edit().putStringSet(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES, next).apply();
+    }
+  }
+
+  public static void removeNewAppWebViewGuardPackage(Context context, String packageName) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    Set<String> next = getNewAppWebViewGuardPackages(context);
+    if (next.remove(packageName)) {
+      getPrefs(context).edit().putStringSet(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES, next).apply();
+    }
+  }
+
+  public static List<AppInboxHelper.InboxEntry> getAppInboxEntries(
+      Context context, boolean includeDismissed) {
+    if (context == null) {
+      return Collections.emptyList();
+    }
+    String raw = getPrefs(context).getString(KEY_APP_INBOX_JSON, "[]");
+    return AppInboxHelper.getVisibleEntries(raw, includeDismissed);
+  }
+
+  public static int getUnreviewedAppInboxCount(Context context) {
+    if (context == null) {
+      return 0;
+    }
+    return AppInboxHelper.countUnreviewed(getPrefs(context).getString(KEY_APP_INBOX_JSON, "[]"));
+  }
+
+  public static int getDismissedAppInboxCount(Context context) {
+    if (context == null) {
+      return 0;
+    }
+    int total = AppInboxHelper.parseEntries(getPrefs(context).getString(KEY_APP_INBOX_JSON, "[]")).size();
+    return Math.max(0, total - getUnreviewedAppInboxCount(context));
+  }
+
+  public static void upsertAppInboxEntry(
+      Context context,
+      String packageName,
+      String status,
+      String reason,
+      boolean undismissOnEscalation) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    String updated =
+        AppInboxHelper.upsertEntry(
+            prefs.getString(KEY_APP_INBOX_JSON, "[]"),
+            packageName,
+            getAppLabel(context, packageName),
+            status,
+            reason,
+            System.currentTimeMillis(),
+            undismissOnEscalation);
+    prefs.edit().putString(KEY_APP_INBOX_JSON, updated).apply();
+  }
+
+  public static void setAppInboxDismissed(Context context, String packageName, boolean dismissed) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    String updated =
+        AppInboxHelper.setDismissed(
+            prefs.getString(KEY_APP_INBOX_JSON, "[]"), packageName, dismissed);
+    prefs.edit().putString(KEY_APP_INBOX_JSON, updated).apply();
+  }
+
+  public static void removeAppInboxEntry(Context context, String packageName) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    SharedPreferences prefs = getPrefs(context);
+    String updated =
+        AppInboxHelper.removeEntry(prefs.getString(KEY_APP_INBOX_JSON, "[]"), packageName);
+    prefs.edit().putString(KEY_APP_INBOX_JSON, updated).apply();
+  }
+
+  public static void recordAppInboxWebViewBlock(
+      Context context, String packageName, String reason) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return;
+    }
+    long now = System.currentTimeMillis();
+    String label = getAppLabel(context, packageName);
+    SharedPreferences prefs = getPrefs(context);
+    String updated =
+        AppInboxHelper.recordWebViewHit(
+            prefs.getString(KEY_APP_INBOX_JSON, "[]"), packageName, label, reason, now);
+    prefs.edit().putString(KEY_APP_INBOX_JSON, updated).apply();
+
+    Long lastNotify = sLastAppInboxWebViewNotifyMs.get(packageName);
+    if (lastNotify == null || (now - lastNotify) >= APP_INBOX_WEBVIEW_NOTIFY_COOLDOWN_MS) {
+      sLastAppInboxWebViewNotifyMs.put(packageName, now);
+      notifyAppInboxEvent(
+          context,
+          APP_INBOX_WEBVIEW_NOTIFICATION_ID,
+          "In-app browser blocked in " + label,
+          "Native app stays open. Tap to review or allow in CoreDPC App Inbox.");
+    }
+  }
+
+  public static boolean isStandaloneBrowserApp(Context context, String packageName) {
+    if (TextUtils.isEmpty(packageName)) {
+      return false;
+    }
+    if (isBrowserPackage(packageName)) {
+      return true;
+    }
+    if (context == null) {
+      return false;
+    }
+    if (getAllKnownUnmanagedBrowsers(context).contains(packageName)) {
+      return true;
+    }
+    PackageManager pm = context.getPackageManager();
+    if (pm == null) {
+      return false;
+    }
+    int flags =
+        Util.SDK_INT >= VERSION_CODES.N
+            ? (PackageManager.MATCH_ALL | PackageManager.MATCH_UNINSTALLED_PACKAGES)
+            : PackageManager.MATCH_DEFAULT_ONLY;
+    try {
+      Intent appBrowserIntent =
+          new Intent(Intent.ACTION_MAIN)
+              .addCategory(Intent.CATEGORY_APP_BROWSER)
+              .setPackage(packageName);
+      List<ResolveInfo> appMatches = pm.queryIntentActivities(appBrowserIntent, flags);
+      if (appMatches != null && !appMatches.isEmpty()) {
+        return true;
+      }
+    } catch (Exception ignored) {
+    }
+    try {
+      Intent viewWebIntent =
+          new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+              .addCategory(Intent.CATEGORY_BROWSABLE)
+              .setPackage(packageName);
+      List<ResolveInfo> webMatches = pm.queryIntentActivities(viewWebIntent, flags);
+      if (webMatches != null && !webMatches.isEmpty()) {
+        return true;
+      }
+    } catch (Exception ignored) {
+    }
+    return false;
+  }
+
+  @TargetApi(VERSION_CODES.N)
+  public static String approveAppInboxPackageDirect(
+      Context context, String packageName, boolean fullAccess) {
+    if (context == null || TextUtils.isEmpty(packageName)) {
+      return null;
+    }
+    if (!fullAccess) {
+      // Allow native app functionality while keeping embedded/Custom-Tab browsers blocked.
+      if (Util.SDK_INT >= VERSION_CODES.N
+          && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
+        DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+        ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+        if (dpm != null && admin != null) {
+          try {
+            if (dpm.isPackageSuspended(admin, packageName)) {
+              String unsuspendResult = tryExplicitUnsuspendPackage(context, packageName, 0);
+              if (unsuspendResult == null || !unsuspendResult.isEmpty()) {
+                return unsuspendResult;
+              }
+            }
+          } catch (Exception e) {
+            Log.w(TAG, "Failed unsuspending for native-only inbox approval: " + packageName, e);
+            return null;
+          }
+        }
+      }
+      removePackageFromApproved(context, packageName);
+      addNewAppWebViewGuardPackage(context, packageName);
+      upsertAppInboxEntry(
+          context,
+          packageName,
+          AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED,
+          "Native app allowed; in-app browsers blocked",
+          true);
+      removePendingChange(context, ACTION_TYPE_ALLOW_INBOX_APP + ":" + packageName);
+      return "";
+    }
+
+    // Full approval: unsuspend if suspended, clear webview guard, remove from App Inbox, approve.
+    if (Util.SDK_INT >= VERSION_CODES.N
+        && (Util.isDeviceOwner(context) || Util.isProfileOwner(context))) {
+      DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
+      ComponentName admin = DeviceAdminReceiver.getComponentName(context);
+      if (dpm != null && admin != null) {
+        try {
+          if (dpm.isPackageSuspended(admin, packageName)) {
+            String outcome = tryExplicitUnsuspendPackage(context, packageName, 0);
+            if (outcome == null || !outcome.isEmpty()) {
+              return outcome;
+            }
+          }
+        } catch (Exception e) {
+          Log.w(TAG, "Failed unsuspending during full inbox approval: " + packageName, e);
+          return null;
+        }
+      }
+    }
+    removeNewAppWebViewGuardPackage(context, packageName);
+    removeAppInboxEntry(context, packageName);
+    markPackageApproved(context, packageName);
+    removePendingChange(context, ACTION_TYPE_ALLOW_INBOX_APP + ":" + packageName);
+    return "";
   }
 
   public static void snapshotCurrentPackagesAsApproved(Context context) {
@@ -1494,7 +1737,8 @@ public class SelfControlManager {
     reconcileUnmanagedBrowsers(context);
     reconcileExclusiveBrowserMode(context);
 
-    if (getInstallMode(context) != INSTALL_MODE_SMART) {
+    int installMode = getInstallMode(context);
+    if (installMode != INSTALL_MODE_SMART && installMode != INSTALL_MODE_SMART_BROWSERS_ONLY) {
       return;
     }
     if (isExemptSystemPackage(context, packageName)) {
@@ -1507,10 +1751,50 @@ public class SelfControlManager {
     if (dpm == null || admin == null) {
       return;
     }
+    if (installMode == INSTALL_MODE_SMART_BROWSERS_ONLY) {
+      if (isStandaloneBrowserApp(context, packageName)) {
+        try {
+          String[] failed = dpm.setPackagesSuspended(admin, new String[] {packageName}, true);
+          if (failed == null || failed.length == 0) {
+            Log.i(TAG, "Smart Browser Guard suspended newly installed browser: " + packageName);
+            upsertAppInboxEntry(
+                context,
+                packageName,
+                AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED,
+                "Newly installed standalone browser blocked",
+                true);
+            notifySmartSuspended(context, packageName);
+          }
+        } catch (Exception e) {
+          Log.w(TAG, "Smart Browser Guard failed suspending browser: " + packageName, e);
+        }
+      } else {
+        addNewAppWebViewGuardPackage(context, packageName);
+        upsertAppInboxEntry(
+            context,
+            packageName,
+            AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED,
+            "Native app allowed; in-app browsers blocked",
+            true);
+        notifyAppInboxEvent(
+            context,
+            SMART_SUSPEND_NOTIFICATION_ID,
+            "New App Added: In-App Browser Guarded",
+            getAppLabel(context, packageName)
+                + " stays usable natively while embedded/Custom Tab browsers are blocked. Tap to review in App Inbox.");
+      }
+      return;
+    }
     try {
       String[] failed = dpm.setPackagesSuspended(admin, new String[] {packageName}, true);
       if (failed == null || failed.length == 0) {
         Log.i(TAG, "Smart Mode auto-suspended newly installed package: " + packageName);
+        upsertAppInboxEntry(
+            context,
+            packageName,
+            AppInboxHelper.STATUS_NEW_APP_SUSPENDED,
+            "Newly installed app suspended until approved",
+            true);
         notifySmartSuspended(context, packageName);
       }
     } catch (Exception e) {
@@ -1550,7 +1834,8 @@ public class SelfControlManager {
     checkAndNotifyZeroDelay(context);
     ensureManualSuspendedMigrated(context);
 
-    if (getInstallMode(context) != INSTALL_MODE_SMART) {
+    int installMode = getInstallMode(context);
+    if (installMode != INSTALL_MODE_SMART && installMode != INSTALL_MODE_SMART_BROWSERS_ONLY) {
       return;
     }
 
@@ -1561,6 +1846,7 @@ public class SelfControlManager {
     }
 
     Set<String> approved = prefs.getStringSet(KEY_APPROVED_PACKAGES, Collections.emptySet());
+    Set<String> webViewGuarded = getNewAppWebViewGuardPackages(context);
     PackageManager pm = context.getPackageManager();
     DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
     ComponentName admin = DeviceAdminReceiver.getComponentName(context);
@@ -1577,11 +1863,50 @@ public class SelfControlManager {
       if (approved.contains(pkg) || isExemptSystemPackage(context, pkg)) {
         continue;
       }
+      if (installMode == INSTALL_MODE_SMART_BROWSERS_ONLY) {
+        if (isStandaloneBrowserApp(context, pkg)) {
+          try {
+            if (!dpm.isPackageSuspended(admin, pkg)) {
+              String[] failed = dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
+              if (failed == null || failed.length == 0) {
+                Log.i(TAG, "Smart Browser Guard reconciliation suspended browser: " + pkg);
+                upsertAppInboxEntry(
+                    context,
+                    pkg,
+                    AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED,
+                    "Newly installed standalone browser blocked",
+                    true);
+                notifySmartSuspended(context, pkg);
+              }
+            }
+          } catch (Exception e) {
+            Log.d(TAG, "isPackageSuspended check failed for " + pkg + ": " + e.getMessage());
+          }
+        } else if (!webViewGuarded.contains(pkg)) {
+          addNewAppWebViewGuardPackage(context, pkg);
+          upsertAppInboxEntry(
+              context,
+              pkg,
+              AppInboxHelper.STATUS_IN_APP_BROWSER_BLOCKED,
+              "Native app allowed; in-app browsers blocked",
+              false);
+        }
+        continue;
+      }
+      if (webViewGuarded.contains(pkg)) {
+        continue;
+      }
       try {
         if (!dpm.isPackageSuspended(admin, pkg)) {
           String[] failed = dpm.setPackagesSuspended(admin, new String[] {pkg}, true);
           if (failed == null || failed.length == 0) {
             Log.i(TAG, "Smart Mode reconciliation suspended unapproved package: " + pkg);
+            upsertAppInboxEntry(
+                context,
+                pkg,
+                AppInboxHelper.STATUS_NEW_APP_SUSPENDED,
+                "Newly installed app suspended until approved",
+                true);
             notifySmartSuspended(context, pkg);
           }
         }
@@ -1875,6 +2200,10 @@ public class SelfControlManager {
       if (failed == null || failed.length == 0) {
         setPackageManuallySuspended(context, packageName, false);
         markPackageApproved(context, packageName);
+        if (leaseMinutes == 0) {
+          removeNewAppWebViewGuardPackage(context, packageName);
+          removeAppInboxEntry(context, packageName);
+        }
         recordAppLease(context, packageName, leaseMinutes);
         return "";
       }
@@ -10690,6 +11019,23 @@ public class SelfControlManager {
     String label = getAppLabel(context, packageName);
     String title = context.getString(R.string.self_control_smart_suspended_title);
     String body = context.getString(R.string.self_control_smart_suspended_body, label, packageName);
+    notifyAppInboxEvent(context, SMART_SUSPEND_NOTIFICATION_ID, title, body);
+  }
+
+  private static void notifyAppInboxEvent(
+      Context context, int notificationId, String title, String body) {
+    Intent openIntent = new Intent(context, PolicyManagementActivity.class);
+    openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    openIntent.putExtra(
+        PolicyManagementActivity.EXTRA_QUICK_ACTION,
+        PolicyManagementActivity.QUICK_ACTION_OPEN_APP_INBOX);
+    PendingIntent pi =
+        PendingIntent.getActivity(
+            context,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT
+                | (Util.SDK_INT >= VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
     Notification notification =
         NotificationUtil.getNotificationBuilder(context)
             .setSmallIcon(R.drawable.ic_launcher)
@@ -10697,12 +11043,14 @@ public class SelfControlManager {
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setDefaults(Notification.DEFAULT_LIGHTS)
+            .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .setContentIntent(pi)
             .build();
     NotificationManager nm =
         (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
     if (nm != null) {
-      nm.notify(SMART_SUSPEND_NOTIFICATION_ID, notification);
+      nm.notify(notificationId, notification);
     }
   }
 
@@ -11109,6 +11457,12 @@ public class SelfControlManager {
         } catch (NumberFormatException e) {
           Log.w(TAG, "Invalid install mode targetValue: " + change.targetValue, e);
         }
+        break;
+
+      case ACTION_TYPE_ALLOW_INBOX_APP:
+        boolean fullAccess = !"webview_only".equals(change.targetValue);
+        String inboxOutcome = approveAppInboxPackageDirect(context, change.targetKey, fullAccess);
+        success = (inboxOutcome != null);
         break;
 
       case ACTION_TYPE_UNSUSPEND_APP:
@@ -13137,6 +13491,9 @@ public class SelfControlManager {
       root.put(KEY_BASELINE_FLOOR_MINUTES, getBaselineFloorMinutes(context));
       root.put(KEY_BASELINE_POLICIES, new JSONArray(getBaselinePolicies(context)));
       root.put(KEY_INSTALL_MODE, getInstallMode(context));
+      root.put(
+          KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES,
+          new JSONArray(getNewAppWebViewGuardPackages(context)));
       root.put(KEY_UNLOCK_LEASE_MINUTES, getUnlockLeaseMinutes(context));
       root.put(KEY_SCHEDULE_ENABLED, isScheduleEnabled(context));
       root.put(KEY_SCHEDULE_START_MINUTE_OF_DAY, getScheduleStartMinute(context));
@@ -13378,11 +13735,42 @@ public class SelfControlManager {
    * setup) or when the user taps Apply Now after waiting out the cooldown delay for a pending
    * restore. Never auto-enables ADB lock or Factory Reset lock.
    */
+  public static String exportPortableWebRulesJson(Context context) {
+    try {
+      java.text.SimpleDateFormat isoFmt =
+          new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+      isoFmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+      String iso = isoFmt.format(new java.util.Date());
+      return PortableWebRulesHelper.exportToJson(
+          getBrowserUrlBlocklistRaw(context),
+          getBuiltinPackExceptionsRaw(context),
+          getBlockedKeywordsRaw(context),
+          isAllowlistExemptsKeywordsEnabled(context),
+          isBrowserSafeSearchForced(context),
+          getYouTubeRestrictedMode(context),
+          getLockedPrivateDnsHost(context),
+          getBrowserDohMode(context),
+          getBrowserDohTemplate(context),
+          isBuiltinAdultPackEnabled(context),
+          isPackSubAdultDomainsEnabled(context),
+          isPackSubProxiesEnabled(context),
+          isPackSubAiNsfwEnabled(context),
+          isPackSubAnonViewersEnabled(context),
+          iso);
+    } catch (Exception e) {
+      Log.e(TAG, "Failed exporting portable web rules JSON", e);
+      return "{}";
+    }
+  }
+
   public static boolean applyImportedConfigJsonDirect(Context context, String rawJson) {
     if (TextUtils.isEmpty(rawJson)) {
       return false;
     }
     try {
+      if (PortableWebRulesHelper.isPortableWebRulesJson(rawJson)) {
+        rawJson = PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(rawJson);
+      }
       JSONObject root = new JSONObject(rawJson);
       SharedPreferences.Editor editor = getPrefs(context).edit();
 
@@ -13852,8 +14240,19 @@ public class SelfControlManager {
         DevicePolicyManager dpm = context.getSystemService(DevicePolicyManager.class);
         ComponentName admin = DeviceAdminReceiver.getComponentName(context);
 
+        if (root.has(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES)) {
+          getPrefs(context)
+              .edit()
+              .putStringSet(
+                  KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES,
+                  jsonArrayToSet(root.optJSONArray(KEY_NEW_APP_WEBVIEW_GUARD_PACKAGES)))
+              .apply();
+        }
         if (root.has(KEY_INSTALL_MODE)) {
-          setInstallModeDirect(context, root.optInt(KEY_INSTALL_MODE, INSTALL_MODE_OFF));
+          int importedMode = root.optInt(KEY_INSTALL_MODE, INSTALL_MODE_OFF);
+          if (importedMode >= 0 && importedMode <= 3) {
+            setInstallModeDirect(context, importedMode);
+          }
         }
         applyBrowserAndWebViewPolicies(context);
         updatePersistentDefaultBrowserLock(context, lockBrowser);

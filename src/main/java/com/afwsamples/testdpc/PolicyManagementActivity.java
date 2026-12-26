@@ -65,6 +65,7 @@ public class PolicyManagementActivity extends DumpableActivity
   public static final String QUICK_ACTION_OPEN_LOG = "open_log";
   public static final String QUICK_ACTION_OPEN_MIGRATION = "open_migration";
   public static final String QUICK_ACTION_OPEN_POST_MIGRATION = "open_post_migration";
+  public static final String QUICK_ACTION_OPEN_APP_INBOX = "open_app_inbox";
 
   private static final String ACTION_SHORTCUT_PICK_ELEMENT =
       "com.afwsamples.testdpc.SHORTCUT_PICK_ELEMENT";
@@ -430,6 +431,16 @@ public class PolicyManagementActivity extends DumpableActivity
       if (f instanceof SelfControlDashboardFragment) {
         ((SelfControlDashboardFragment) f).openPostMigrationChecklistFromIntent();
       }
+    } else if (QUICK_ACTION_OPEN_APP_INBOX.equals(quickExtra)) {
+      intent.removeExtra(EXTRA_QUICK_ACTION);
+      switchToHomeTab();
+      getFragmentManager().executePendingTransactions();
+      Fragment f = getFragmentManager().findFragmentById(R.id.container);
+      Runnable onDone =
+          f instanceof SelfControlDashboardFragment
+              ? ((SelfControlDashboardFragment) f)::refreshAllCards
+              : null;
+      SelfControlFragment.showAppInboxDialog(this, onDone);
     }
   }
 

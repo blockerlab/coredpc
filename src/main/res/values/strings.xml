@@ -1353,13 +1353,14 @@
 
     <string name="self_control_install_category">Installation Control</string>
     <string name="self_control_install_mode_title">New App Installation Policy</string>
-    <string name="self_control_install_mode_info">Controls how the device handles newly installed applications:\n\n• Off: Apps can be installed and used normally.\n• Smart Mode: Newly installed apps are automatically suspended on install. To use a new app, request an unsuspend and wait out your cooldown delay.\n• Hard Mode: Blocks installing any new apps at the OS level.</string>
-    <string name="self_control_install_mode_off">Off (Allow All Installations)</string>
-    <string name="self_control_install_mode_smart">Smart Mode (Auto-Suspend New Apps)</string>
+    <string name="self_control_install_mode_info">Controls how the device handles newly installed applications:\n\n• Off: Apps can be installed and used normally.\n• Smart (Browsers &amp; In-App Browsers Only — Recommended): Newly installed standalone browsers are suspended, while normal new apps stay fully usable with their embedded WebViews &amp; Custom Tabs blocked. Review, allow, or dismiss anytime in App Inbox.\n• Smart (Suspend All New Apps): Newly installed apps are automatically suspended until approved in App Inbox after your cooldown delay.\n• Hard Mode: Blocks installing any new apps at the OS level.</string>
+    <string name="self_control_install_mode_off">Off (Allow All New Apps)</string>
+    <string name="self_control_install_mode_smart_browsers_only">Smart: Browsers &amp; In-App Browsers Only (Recommended)</string>
+    <string name="self_control_install_mode_smart">Smart: Suspend All New Apps</string>
     <string name="self_control_install_mode_hard">Hard Mode (Block All New App Installs)</string>
     <string name="self_control_install_mode_updated_toast">Installation policy set to: %1$s</string>
-    <string name="self_control_smart_suspended_title">Smart Mode: New App Suspended</string>
-    <string name="self_control_smart_suspended_body">%1$s (%2$s) was automatically suspended. Request an unsuspend in CoreDPC to use it after your cooldown.</string>
+    <string name="self_control_smart_suspended_title">Smart Mode: New App Blocked</string>
+    <string name="self_control_smart_suspended_body">%1$s (%2$s) was automatically suspended. Tap to review, allow, or dismiss in CoreDPC App Inbox.</string>
 
     <string name="self_control_apps_category">App Access &amp; Installation Management</string>
     <string name="self_control_manage_suspended_title">Manage Suspended Applications</string>

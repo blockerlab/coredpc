@@ -95,6 +95,10 @@ public class SelfControlDashboardFragment extends Fragment {
   private TextView mPendingTitle;
   private TextView mPendingDetails;
 
+  private LinearLayout mAppInboxCard;
+  private TextView mAppInboxTitle;
+  private TextView mAppInboxDetails;
+
   private LinearLayout mFocusMiniCard;
   private TextView mFocusMiniText;
 
@@ -224,6 +228,24 @@ public class SelfControlDashboardFragment extends Fragment {
             SelfControlFragment.showPendingChangesListDialog(
                 getActivity(), this::refreshAllCards));
     root.addView(mPendingCard, cardParams());
+
+    // 3b. App Inbox Live Triage Card (hidden when empty)
+    mAppInboxCard =
+        createTintedCardContainer(
+            activity,
+            mIsDarkTheme ? 0xFF0F2A38 : 0xFFEFF6FF,
+            mIsDarkTheme ? 0xFF0284C7 : 0xFFBFDBFE);
+    mAppInboxTitle = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFBAE6FD : 0xFF1E3A8A);
+    mAppInboxDetails = createBodyTv(activity, 13f, mIsDarkTheme ? 0xFF7DD3FC : 0xFF1D4ED8);
+    mAppInboxDetails.setPadding(0, dp(3), 0, 0);
+    mAppInboxCard.addView(mAppInboxTitle);
+    mAppInboxCard.addView(mAppInboxDetails);
+    mAppInboxCard.setOnClickListener(
+        v ->
+            SelfControlFragment.showAppInboxDialog(
+                getActivity(), this::refreshAllCards));
+    mAppInboxCard.setVisibility(View.GONE);
+    root.addView(mAppInboxCard, cardParams());
 
     // 4. Running Focus / Kiosk Mini Card (visible only when active)
     mFocusMiniCard =
@@ -990,6 +1012,31 @@ public class SelfControlDashboardFragment extends Fragment {
                 + ": "
                 + earliest.displayTitle
                 + detailSuffix);
+      }
+    }
+
+    if (mAppInboxCard != null) {
+      List<AppInboxHelper.InboxEntry> unreviewed =
+          SelfControlManager.getAppInboxEntries(activity, false);
+      if (unreviewed.isEmpty()) {
+        mAppInboxCard.setVisibility(View.GONE);
+      } else {
+        mAppInboxCard.setVisibility(View.VISIBLE);
+        AppInboxHelper.InboxEntry latest = unreviewed.get(0);
+        String badge;
+        if (AppInboxHelper.STATUS_NEW_BROWSER_BLOCKED.equals(latest.status)) {
+          badge = "New Browser Blocked";
+        } else if (AppInboxHelper.STATUS_NEW_APP_SUSPENDED.equals(latest.status)) {
+          badge = "Suspended New App";
+        } else {
+          badge =
+              latest.blockedHits > 0
+                  ? ("In-App Browser Blocked • ×" + latest.blockedHits)
+                  : "In-App Browser Blocked";
+        }
+        mAppInboxTitle.setText(
+            "📥 App Inbox • " + unreviewed.size() + " app(s) to review");
+        mAppInboxDetails.setText(latest.appLabel + " — " + badge + " (Tap to allow or dismiss)");
       }
     }
 
