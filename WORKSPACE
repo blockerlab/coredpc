@@ -80,6 +80,7 @@ maven_install(
     ],
     repositories = [
         "https://maven.google.com",
+        "https://maven-central.storage-download.googleapis.com/maven2",
         "https://repo1.maven.org/maven2",
     ],
     # for androidx.annotation 1.5.0. 1.6.0+ uses gradle module metadata
