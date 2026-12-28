@@ -119,7 +119,7 @@ Automatically locates `adb` (or downloads official Google Platform-Tools), fetch
 
 ### Method 3: Manual ADB Commands
 ```console
-adb install -r -d -g CoreDPC-v9.3.0-direct.apk
+adb install -r -d -g CoreDPC-v9.4.0-direct.apk
 adb shell dpm set-device-owner com.blockerlab.coredpc/com.afwsamples.testdpc.DeviceAdminReceiver
 adb shell pm grant com.blockerlab.coredpc android.permission.WRITE_SECURE_SETTINGS
 adb shell appops set com.blockerlab.coredpc GET_USAGE_STATS allow
@@ -156,7 +156,7 @@ bazel test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest /
 # Verify downloaded APK checksum & official release signing certificate SHA-256:
 # d50cd497d34fbed49aca05e1a6650ba27a721a54a707c1af0e265a6cde3512b5
 sha256sum -c SHA256SUMS.txt
-apksigner verify --verbose --print-certs CoreDPC-v9.3.0-direct.apk
+apksigner verify --verbose --print-certs CoreDPC-v9.4.0-direct.apk
 ```
 
 ---

@@ -1,0 +1,8 @@
+CoreDPC v9.4.0
+
+- Smart: Browsers & In-App Browsers Only new-app mode suspends new standalone browsers while letting normal new apps stay usable natively with embedded WebViews & Custom Tabs blocked.
+- New App Inbox on Home (hidden when empty) and in App Lifecycle with Allow Full Access, Allow Native App Only, Keep Blocked (Dismiss), and Show Dismissed.
+- Single unified Cooldown Delay (removed separate Minimum Delay for Critical Protections menu and floor).
+- Automatic GitLab-to-GitHub mirror fallback for updates and installer scripts.
+- Portable Web-Rules JSON v1 (coreveto-web-rules) export and auto-detect import compatible with CoreVeto macOS and Windows.
+- Free GitHub Actions CI verifying Bazel tests, library build, and installer scripts.
