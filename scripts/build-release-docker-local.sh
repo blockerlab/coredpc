@@ -6,20 +6,24 @@ set -euo pipefail
 # ProcessReaper zombie deadlock under Rosetta), using amd64 multiarch libs solely for aapt2/zipalign,
 # and sign strictly on the macOS host so private keystores never enter Docker.
 # Usage:
-#   bash ./scripts/build-release-docker-local.sh [--skip-tests]
+#   bash ./scripts/build-release-docker-local.sh [--skip-tests] [--rebuild-image]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
 SKIP_TESTS=0
+REBUILD_IMAGE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-tests)
       SKIP_TESTS=1
       ;;
+    --rebuild-image)
+      REBUILD_IMAGE=1
+      ;;
     -h|--help)
-      echo "Usage: bash ./scripts/build-release-docker-local.sh [--skip-tests]"
+      echo "Usage: bash ./scripts/build-release-docker-local.sh [--skip-tests] [--rebuild-image]"
       exit 0
       ;;
     *)
@@ -88,23 +92,32 @@ if ! command -v apksigner >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Building & testing CoreDPC v${VERSION_NAME} inside native linux/arm64 Docker on ext4 (zero GitLab CI, keystore NOT mounted)..."
+BUILDER_IMAGE="coredpc-builder:bookworm-arm64-v1"
+if [[ "$REBUILD_IMAGE" -eq 1 ]] || ! docker image inspect "$BUILDER_IMAGE" >/dev/null 2>&1; then
+  echo "==> Building cached local ARM64 Docker builder image (${BUILDER_IMAGE})..."
+  docker build --platform linux/arm64 -t "$BUILDER_IMAGE" - <<'DOCKERFILE'
+FROM debian:bookworm-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN dpkg --add-architecture amd64 \
+ && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update \
+ && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+      openjdk-17-jdk-headless curl unzip git python3 ed gcc g++ ca-certificates rsync \
+      libc6:amd64 libstdc++6:amd64 zlib1g:amd64 \
+ && rm -rf /var/lib/apt/lists/*
+DOCKERFILE
+fi
+
+echo "==> Building & testing CoreDPC v${VERSION_NAME} inside cached ${BUILDER_IMAGE} on ext4 (zero GitLab CI, keystore NOT mounted)..."
 docker run --rm --platform linux/arm64 \
   -v "$PROJECT_ROOT:/work" \
   -v "coredpc-bazel-arm64:/bazel-ext4" \
   -w /work \
   -e "SKIP_TESTS=${SKIP_TESTS}" \
   -e "VERSION_NAME=${VERSION_NAME}" \
-  debian:bookworm-slim \
+  "$BUILDER_IMAGE" \
   bash -lc '
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    echo "==> Container ready, installing ARM64 JDK 17 & minimal multiarch libs for aapt2/zipalign..."
-    dpkg --add-architecture amd64
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends \
-      openjdk-17-jdk-headless curl unzip git python3 ed gcc g++ ca-certificates rsync \
-      libc6:amd64 libstdc++6:amd64 zlib1g:amd64 >/dev/null
     export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 
     BAZEL_VERSION="7.4.1"
