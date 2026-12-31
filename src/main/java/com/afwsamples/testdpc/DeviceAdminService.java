@@ -35,6 +35,7 @@ import android.os.Build.VERSION_CODES;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Log;
@@ -43,6 +44,8 @@ import com.afwsamples.testdpc.policy.selfcontrol.SelfControlManager;
 import com.afwsamples.testdpc.policy.selfcontrol.alerts.AccountabilityAlertManager;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Persistent Device Owner service hardened against OEM battery optimizations and Ultra Power Saving
@@ -134,6 +137,42 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
     mHeartbeatHandler.postDelayed(mDebouncedPackageReconcileRunnable, 800L);
   }
 
+  private static final ExecutorService RECONCILE_EXECUTOR =
+      Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "CoreDPC-Reconcile");
+            t.setDaemon(true);
+            return t;
+          });
+  private volatile long mLastReconcileElapsedMs = 0L;
+
+  private void runReconcileAsync(Context appContext, boolean force) {
+    long nowElapsed = SystemClock.elapsedRealtime();
+    if (!force && mLastReconcileElapsedMs > 0L && (nowElapsed - mLastReconcileElapsedMs) < 45_000L) {
+      return;
+    }
+    mLastReconcileElapsedMs = nowElapsed;
+    RECONCILE_EXECUTOR.execute(
+        () -> {
+          try {
+            if (SelfControlManager.isMigratedDormantLegacy(appContext)) {
+              return;
+            }
+            SelfControlManager.reconcileSmartInstallPackages(appContext);
+            SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
+            if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
+                    .isServiceConnected()
+                && !SelfControlManager.isBankingA11yPauseActive(appContext)) {
+              SelfControlManager.healStuckAccessibilityServices(
+                  appContext, false, "HeartbeatWatchdog");
+            }
+            mHeartbeatHandler.post(this::updateForegroundGuardState);
+          } catch (Throwable t) {
+            Log.w(TAG, "Error in background reconciliation", t);
+          }
+        });
+  }
+
   private final Runnable mReconcileRunnable =
       new Runnable() {
         @Override
@@ -144,17 +183,7 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
               stopSelf();
               return;
             }
-            SelfControlManager.reconcileSmartInstallPackages(appContext);
-            SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
-            SelfControlManager.reconcileAccessibilityTamperGuard(appContext);
-            AccountabilityAlertManager.flushPendingAlertsAsync(appContext);
-            if (!com.afwsamples.testdpc.policy.selfcontrol.SelfControlAccessibilityService
-                    .isServiceConnected()
-                && !SelfControlManager.isBankingA11yPauseActive(appContext)) {
-              SelfControlManager.healStuckAccessibilityServices(
-                  appContext, false, "HeartbeatWatchdog");
-            }
-            updateForegroundGuardState();
+            runReconcileAsync(appContext, false);
           } catch (Throwable t) {
             Log.w(TAG, "Error in heartbeat reconciliation", t);
           } finally {
@@ -439,9 +468,8 @@ public class DeviceAdminService extends android.app.admin.DeviceAdminService {
                   && SelfControlManager.isBankingA11yPauseActive(appContext)) {
                 SelfControlManager.endBankingA11yPause(appContext, "Screen turned off");
               }
-              SelfControlManager.reconcileSmartInstallPackages(appContext);
-              SelfControlManager.scheduleNextExactReconcileAlarm(appContext);
-              updateForegroundGuardState();
+              boolean force = !Intent.ACTION_TIME_TICK.equals(action);
+              runReconcileAsync(appContext, force);
             } catch (Throwable t) {
               Log.w(TAG, "Error handling system event broadcast", t);
             }

@@ -435,6 +435,16 @@ java_test(
 )
 
 java_test(
+    name = "ContextBrainTest",
+    size = "small",
+    srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/ContextBrainTest.java"],
+    deps = [
+        ":unit_test_deps",
+        ":testdpc_lib",
+    ],
+)
+
+java_test(
     name = "AppQuotaManagerTest",
     size = "small",
     srcs = ["src/test/java/com/afwsamples/testdpc/policy/selfcontrol/quota/AppQuotaManagerTest.java"],

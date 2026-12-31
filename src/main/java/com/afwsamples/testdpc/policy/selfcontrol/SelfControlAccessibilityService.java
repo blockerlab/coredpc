@@ -37,6 +37,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -58,8 +59,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,6 +72,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /**
@@ -89,11 +93,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             return t;
           });
 
+  private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
+  private static final Pattern NON_ALNUM_RUN = Pattern.compile("[^\\p{L}\\p{N}]+");
+  private static final Pattern COMMA_OR_NEWLINE = Pattern.compile("[,\\n]+");
+  private static final Pattern ERROR_PAGE_HOST_SPLIT = Pattern.compile("[\\s/\"'<>(),]+");
+
   private static final long MIN_BACK_ACTION_INTERVAL_MS = 750L;
   private static final long ESCALATE_TO_HOME_WINDOW_MS = 20000L;
-  private static final long SCROLL_SCAN_DEBOUNCE_MS = 140L;
-  private static final long CONTENT_CHANGE_DEBOUNCE_MS = 100L;
-  private static final long SETTINGS_CONTENT_CHANGE_DEBOUNCE_MS = 35L;
+  private static final long SCROLL_SCAN_DEBOUNCE_MS = 300L;
+  private static final long CONTENT_CHANGE_DEBOUNCE_MS = 250L;
+  private static final long SETTINGS_CONTENT_CHANGE_DEBOUNCE_MS = 60L;
   private static final long CONSECUTIVE_LOCKOUT_WINDOW_MS = 45000L;
   private static final long SAME_LOCKOUT_ECHO_WINDOW_MS = 1200L;
   private static final long ACTIVE_SCROLL_SHIELD_WINDOW_MS = 400L;
@@ -181,6 +190,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   // Cached compiled indexes so SharedPreferences strings are never re-split on every scroll event
   private static String sCachedUserKeywordsRaw = null;
   private static CompiledKeywordIndex sCachedUserKeywordsIndex = null;
+  private static String sCachedBrainStrictTopicsRaw = null;
+  private static CompiledKeywordIndex sCachedBrainStrictTopicsIndex = null;
 
   // Cached Custom UI Element rules keyed by target package for O(1) lookup
   private static String sCachedCustomRulesRaw = null;
@@ -495,6 +506,38 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     boolean isEmpty = true;
     private boolean imageSearchGuardEnabled = false;
     private Set<String> imageSearchExceptions = Collections.emptySet();
+    private Set<String> ignoredKeywords = Collections.emptySet();
+
+    public void setIgnoredKeywords(Collection<String> exceptions) {
+      if (exceptions == null || exceptions.isEmpty()) {
+        this.ignoredKeywords = Collections.emptySet();
+        return;
+      }
+      Set<String> norm = new HashSet<>();
+      for (String raw : exceptions) {
+        if (raw == null) continue;
+        String clean = foldDiacriticsAndHomoglyphs(stripInvisibleFormatting(raw).trim().toLowerCase(Locale.ROOT));
+        if (!clean.isEmpty()) {
+          norm.add(clean);
+          String leet = foldLeetspeakToken(clean);
+          if (!leet.equals(clean)) {
+            norm.add(leet);
+          }
+        }
+      }
+      this.ignoredKeywords = norm.isEmpty() ? Collections.emptySet() : norm;
+    }
+
+    private boolean isIgnoredCandidate(String candidate) {
+      if (ignoredKeywords.isEmpty() || candidate == null || candidate.isEmpty()) {
+        return false;
+      }
+      if (ignoredKeywords.contains(candidate)) {
+        return true;
+      }
+      String folded = foldDiacriticsAndHomoglyphs(candidate);
+      return ignoredKeywords.contains(folded) || ignoredKeywords.contains(foldLeetspeakToken(folded));
+    }
 
     private static final Set<String> BENIGN_EXCLUSIONS =
         new HashSet<>(
@@ -716,12 +759,100 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return sb != null ? sb.toString() : s;
     }
 
+    private static char mapConfusableChar(char c) {
+      switch (c) {
+        case '\u0430': case '\u0410': case '\u03B1': case '\u0391': return 'a'; // Cyrillic/Greek a
+        case '\u0435': case '\u0415': case '\u03B5': case '\u0395': return 'e'; // e
+        case '\u043E': case '\u041E': case '\u03BF': case '\u039F': return 'o'; // o
+        case '\u0440': case '\u0420': case '\u03C1': case '\u03A1': return 'p'; // p
+        case '\u0441': case '\u0421': return 'c'; // c
+        case '\u0445': case '\u0425': case '\u03C7': case '\u03A7': return 'x'; // x
+        case '\u0443': case '\u0423': return 'y'; // y
+        case '\u0456': case '\u0406': case '\u0457': case '\u03B9': case '\u0399': return 'i'; // i
+        case '\u0458': case '\u0408': return 'j'; // j
+        case '\u0455': case '\u0405': return 's'; // s
+        case '\u0501': return 'd'; // d
+        case '\u0261': return 'g'; // g
+        case '\u03B2': case '\u0392': return 'b'; // beta
+        case '\u03BA': case '\u039A': return 'k'; // kappa
+        case '\u03BD': return 'v'; // nu
+        case '\u03C5': return 'u'; // upsilon
+        case '\u03C4': case '\u03A4': return 't'; // tau
+        default: return c;
+      }
+    }
+
+    static String foldDiacriticsAndHomoglyphs(String s) {
+      if (s == null || s.isEmpty()) {
+        return s;
+      }
+      boolean allAscii = true;
+      int len = s.length();
+      for (int i = 0; i < len; i++) {
+        if (s.charAt(i) >= 0x80) {
+          allAscii = false;
+          break;
+        }
+      }
+      if (allAscii) {
+        return s;
+      }
+      String decomposed = Normalizer.normalize(s, Normalizer.Form.NFKD);
+      StringBuilder sb = new StringBuilder(decomposed.length());
+      for (int i = 0; i < decomposed.length(); i++) {
+        char c = decomposed.charAt(i);
+        int type = Character.getType(c);
+        if (type == Character.NON_SPACING_MARK
+            || type == Character.COMBINING_SPACING_MARK
+            || type == Character.ENCLOSING_MARK) {
+          continue;
+        }
+        sb.append(mapConfusableChar(c));
+      }
+      return sb.toString();
+    }
+
+    static String foldLeetspeakToken(String token) {
+      if (token == null || token.length() < 2) {
+        return token;
+      }
+      boolean hasLetter = false;
+      boolean hasLeet = false;
+      int len = token.length();
+      for (int i = 0; i < len; i++) {
+        char c = token.charAt(i);
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+          hasLetter = true;
+        } else if (c == '0' || c == '1' || c == '3' || c == '4' || c == '5' || c == '7' || c == '$') {
+          hasLeet = true;
+        }
+      }
+      if (!hasLetter || !hasLeet) {
+        return token;
+      }
+      char[] out = token.toCharArray();
+      for (int i = 0; i < out.length; i++) {
+        switch (out[i]) {
+          case '0': out[i] = 'o'; break;
+          case '1': out[i] = 'i'; break;
+          case '3': out[i] = 'e'; break;
+          case '4': out[i] = 'a'; break;
+          case '5': out[i] = 's'; break;
+          case '7': out[i] = 't'; break;
+          case '$': out[i] = 's'; break;
+          default: break;
+        }
+      }
+      return new String(out);
+    }
+
     void addRule(String rawRule) {
       addRule(rawRule, false);
     }
 
     void addRule(String rawRule, boolean filterBenignExclusions) {
-      String rule = stripInvisibleFormatting(rawRule).trim().toLowerCase(Locale.ROOT);
+      String rule =
+          foldDiacriticsAndHomoglyphs(stripInvisibleFormatting(rawRule).trim().toLowerCase(Locale.ROOT));
       if (rule.isEmpty()) {
         return;
       }
@@ -865,11 +996,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
 
       // 2. Tokenize text once into word tokens and perform O(1) HashSet / HashMap lookups
-      List<String> words = tokenizeWords(cleaned);
+      String foldedForTokens = foldDiacriticsAndHomoglyphs(cleaned);
+      List<String> words = tokenizeWordsForMatching(foldedForTokens);
       int wordCount = words.size();
       for (int i = 0; i < wordCount; i++) {
         String w = words.get(i);
-        if (isMaskedPlaceholderToken(w)) {
+        if (isMaskedPlaceholderToken(w) || isIgnoredCandidate(w)) {
           continue;
         }
 
@@ -877,24 +1009,37 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         if (singleWords.contains(w) && !isMatchSuppressed(w, suppressedMatches)) {
           return w;
         }
+        String leetW = foldLeetspeakToken(w);
+        if (!leetW.equals(w)
+            && !isIgnoredCandidate(leetW)
+            && singleWords.contains(leetW)
+            && !isMatchSuppressed(leetW, suppressedMatches)) {
+          return leetW;
+        }
 
         // O(1) first-word lookup for multi-word actor names & phrases
         String phraseHit = matchCandidatePhrases(phrasesByFirstWord.get(w), words, i, wordCount);
-        if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
+        if (phraseHit != null
+            && !isIgnoredCandidate(phraseHit)
+            && !isMatchSuppressed(phraseHit, suppressedMatches)) {
           return phraseHit;
         }
         if (w.length() >= 4 && w.endsWith("s")) {
           phraseHit =
               matchCandidatePhrases(
                   phrasesByFirstWord.get(w.substring(0, w.length() - 1)), words, i, wordCount);
-          if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
+          if (phraseHit != null
+              && !isIgnoredCandidate(phraseHit)
+              && !isMatchSuppressed(phraseHit, suppressedMatches)) {
             return phraseHit;
           }
         } else if (w.length() >= 3 && !w.endsWith("s")) {
           phraseHit =
               matchCandidatePhrases(
                   phrasesByFirstWord.get(w + "s"), words, i, wordCount);
-          if (phraseHit != null && !isMatchSuppressed(phraseHit, suppressedMatches)) {
+          if (phraseHit != null
+              && !isIgnoredCandidate(phraseHit)
+              && !isMatchSuppressed(phraseHit, suppressedMatches)) {
             return phraseHit;
           }
         }
@@ -903,7 +1048,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         for (int p = 0; p < prefixWildcards.size(); p++) {
           String prefix = prefixWildcards.get(p);
           String fullPat = prefix + "*";
-          if (w.startsWith(prefix) && !isMatchSuppressed(fullPat, suppressedMatches)) {
+          if ((w.startsWith(prefix) || (!leetW.equals(w) && leetW.startsWith(prefix)))
+              && !isIgnoredCandidate(w)
+              && !isIgnoredCandidate(prefix)
+              && !isMatchSuppressed(fullPat, suppressedMatches)) {
             return fullPat;
           }
         }
@@ -1023,6 +1171,34 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
       }
       return null;
+    }
+
+    /**
+     * Tokenizes text for matching while keeping `@handles` and `%XX` URL escape sequences intact
+     * (so conservative leetspeak folding never corrupts `%20` or `@user` handles).
+     */
+    private static List<String> tokenizeWordsForMatching(String lowerText) {
+      List<String> tokens = new ArrayList<>();
+      int len = lowerText.length();
+      int tokenStart = -1;
+      for (int i = 0; i < len; i++) {
+        char c = lowerText.charAt(i);
+        if (Character.isLetterOrDigit(c) || c == '$') {
+          if (tokenStart == -1) {
+            tokenStart = i;
+          }
+        } else if (tokenStart != -1) {
+          boolean precededByPercentOrAt =
+              tokenStart > 0 && (lowerText.charAt(tokenStart - 1) == '%' || lowerText.charAt(tokenStart - 1) == '@');
+          String rawTok = lowerText.substring(tokenStart, i);
+          tokens.add(precededByPercentOrAt ? rawTok : rawTok);
+          tokenStart = -1;
+        }
+      }
+      if (tokenStart != -1) {
+        tokens.add(lowerText.substring(tokenStart));
+      }
+      return tokens;
     }
 
     private static List<String> tokenizeWords(String lowerText) {
@@ -1167,7 +1343,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             SelfControlManager.getBuiltinAdultPackRootDomains(this),
             SelfControlManager.getBuiltinAdultPackSubdomains(this),
             SelfControlManager.getBuiltinAdultPackSubstrings(this));
-        idx.setImageSearchGuard(true, SelfControlManager.getBuiltinPackExceptionsSet(this));
+        Set<String> packExceptions = SelfControlManager.getBuiltinPackExceptionsSet(this);
+        idx.setImageSearchGuard(true, packExceptions);
+        idx.setIgnoredKeywords(packExceptions);
         sBuiltinNsfwIndex = idx;
         sCachedBuiltinPackSig = sig;
       } catch (Exception e) {
@@ -1219,9 +1397,112 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           idx.addRule(kw);
         }
       }
+      idx.setIgnoredKeywords(exceptions);
       sCachedUserKeywordsIndex = idx;
     }
     return sCachedUserKeywordsIndex;
+  }
+
+  private CompiledKeywordIndex getBrainStrictTopicsIndex() {
+    String raw = SelfControlManager.getBrainStrictTopicsRaw(this);
+    if (!TextUtils.equals(raw, sCachedBrainStrictTopicsRaw)
+        || sCachedBrainStrictTopicsIndex == null) {
+      sCachedBrainStrictTopicsRaw = raw;
+      CompiledKeywordIndex idx = new CompiledKeywordIndex();
+      for (String topic : SelfControlManager.getBrainStrictTopics(this)) {
+        idx.addRule(topic);
+      }
+      sCachedBrainStrictTopicsIndex = idx;
+    }
+    return sCachedBrainStrictTopicsIndex;
+  }
+
+  private static String collectBoundedScreenText(
+      AccessibilityNodeInfo root, int maxNodes, int maxChars) {
+    if (root == null || maxNodes <= 0 || maxChars <= 0) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(Math.min(maxChars, 1024));
+    ArrayList<AccessibilityNodeInfo> stack = new ArrayList<>();
+    ArrayList<AccessibilityNodeInfo> owned = new ArrayList<>();
+    stack.add(root);
+    int visited = 0;
+    try {
+      while (!stack.isEmpty() && visited < maxNodes && sb.length() < maxChars) {
+        AccessibilityNodeInfo node = stack.remove(stack.size() - 1);
+        if (node == null) {
+          continue;
+        }
+        visited++;
+        CharSequence t = node.getText();
+        if (t != null && t.length() > 0) {
+          if (sb.length() > 0) sb.append(' ');
+          sb.append(t);
+        }
+        CharSequence cd = node.getContentDescription();
+        if (cd != null && cd.length() > 0 && sb.length() < maxChars) {
+          if (sb.length() > 0) sb.append(' ');
+          sb.append(cd);
+        }
+        int childCount = node.getChildCount();
+        for (int i = childCount - 1; i >= 0 && owned.size() < maxNodes * 2; i--) {
+          AccessibilityNodeInfo child = node.getChild(i);
+          if (child != null) {
+            owned.add(child);
+            stack.add(child);
+          }
+        }
+      }
+    } catch (Exception ignored) {
+      // Stale AccessibilityNodeInfo during rapid scrolling — fail closed below.
+    } finally {
+      for (int i = 0; i < owned.size(); i++) {
+        try {
+          owned.get(i).recycle();
+        } catch (Exception ignored) {
+        }
+      }
+    }
+    if (sb.length() > maxChars) {
+      return sb.substring(0, maxChars);
+    }
+    return sb.toString();
+  }
+
+  private boolean shouldSuppressKeywordHitWithContextBrain(
+      String pkg,
+      String activePageUrl,
+      AccessibilityNodeInfo scanRoot,
+      SearchScanContext searchCtx,
+      String matchedKeyword) {
+    if (matchedKeyword == null || !SelfControlManager.isContextBrainEnabled(this)) {
+      return false;
+    }
+    if (searchCtx != null
+        && (searchCtx.isSearchResults
+            || searchCtx.isSearchEntry
+            || searchCtx.isBrowserUrlBarFocused)) {
+      return false;
+    }
+    if (ContextBrain.isSearchQueryUrl(activePageUrl)) {
+      return false;
+    }
+    String norm = matchedKeyword.trim().toLowerCase(Locale.ROOT);
+    if (!ContextBrain.AMBIGUOUS_KEYWORDS.contains(norm)) {
+      return false;
+    }
+    String screenText = collectBoundedScreenText(scanRoot, 40, 2000);
+    ContextBrain.Evaluation eval =
+        ContextBrain.evaluateNativeAppContext(
+            pkg,
+            "",
+            activePageUrl,
+            screenText,
+            Collections.singletonList(norm),
+            false,
+            SelfControlManager.getBrainStrictTopics(this),
+            SelfControlManager.getBrainAllowedContextNotes(this));
+    return eval.verdict == ContextBrain.Verdict.ALLOW;
   }
 
   private CompiledKeywordIndex getUrlBlocklistIndex() {
@@ -1279,6 +1560,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         // Also detect Chromium's ERR_BLOCKED_BY_ADMINISTRATOR page so browser URL blocks are logged
         idx.addRule("err_blocked_by_administrator");
       }
+      idx.setIgnoredKeywords(SelfControlManager.getBuiltinPackExceptionsSet(this));
       sCachedUrlBlocklistIndex = idx;
     }
     return sCachedUrlBlocklistIndex;
@@ -1303,7 +1585,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     // which would otherwise lock users out of Wi-Fi Settings altogether. Those two
     // controls are matched strictly by matchTargetedWifiSubcontrolScreen/Click().
     StringBuilder filtered = new StringBuilder();
-    for (String part : raw.split("[,\\n]+")) {
+    for (String part : COMMA_OR_NEWLINE.split(raw)) {
       String trimmed = part.trim();
       if (trimmed.isEmpty()) {
         continue;
@@ -1418,7 +1700,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (rawSections == null || rawSections.isEmpty() || targets == null) {
       return false;
     }
-    for (String part : rawSections.split("[,\\n]+")) {
+    for (String part : COMMA_OR_NEWLINE.split(rawSections)) {
       String token = part.trim().toLowerCase(Locale.ROOT);
       for (String target : targets) {
         if (target.equals(token)) {
@@ -1484,7 +1766,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (rawSections == null || rawSections.isEmpty() || clicked == null) {
       return null;
     }
-    String c = clicked.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    String c = WHITESPACE_RUN.matcher(clicked.trim().toLowerCase(Locale.ROOT)).replaceAll(" ");
     if (c.isEmpty()
         || c.length() > 72
         || c.contains("forget")
@@ -1573,7 +1855,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       AccessibilityServiceInfo info = getServiceInfo();
       if (info != null) {
         info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_ENHANCED_WEB_ACCESSIBILITY;
-        info.notificationTimeout = 16L;
+        info.notificationTimeout = 80L;
         setServiceInfo(info);
       }
     } catch (Throwable t) {
@@ -1693,6 +1975,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return;
     }
     if (event == null) {
+      return;
+    }
+    PowerManager pm = getSystemService(PowerManager.class);
+    if (pm != null && !pm.isInteractive()) {
       return;
     }
     try {
@@ -2302,7 +2588,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         }
         if (isSettingsPackage(activePkg)) {
           scheduleTrailingSettingsScan();
-        } else {
+        } else if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            || event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
           scheduleTrailingContentScan(activePkg);
         }
         // Only inspect eventSource separately if eventPkg differs from activePkg
@@ -3384,8 +3671,23 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
       String nsfwHit = findCompiledMatchInTree(root, getBuiltinNsfwIndex(), true, 0, pkg);
       if (nsfwHit != null) {
-        triggerSmartExit(pkg, "Telegram Adult & NSFW Shield triggered", nsfwHit, true);
-        return true;
+        if (SelfControlManager.isContextBrainEnabled(this)) {
+          String screenText = collectBoundedScreenText(root, 40, 2000);
+          ContextBrain.Evaluation eval = ContextBrain.evaluateTelegramChannelContext(
+              "",
+              "",
+              Collections.emptyList(),
+              screenText,
+              SelfControlManager.getBrainStrictTopics(this),
+              SelfControlManager.getBrainAllowedContextNotes(this));
+          if (eval.verdict == ContextBrain.Verdict.ALLOW) {
+            nsfwHit = null;
+          }
+        }
+        if (nsfwHit != null) {
+          triggerSmartExit(pkg, "Telegram Adult & NSFW Shield triggered", nsfwHit, true);
+          return true;
+        }
       }
     }
 
@@ -3404,7 +3706,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (!DEFAULT_PRODUCTIVITY_SAFE_APPS.contains(pkg)
           && !SelfControlManager.getKeywordExemptPackages(this).contains(pkg)
           && !isGeminiUi(root, pkg)) {
-        webNode = findEmbeddedWebViewNode(root, 0);
+        webNode = findEmbeddedWebViewNode(root, 0, new int[]{60});
         searchedWebNode = true;
         if (webNode != null) {
           if (webNode != root) {
@@ -3436,7 +3738,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       // Native text (Notes, Emails, Banking, Docs) is 100% exempt from keyword scanning.
       // However, any embedded in-app browser (WebView) is strictly filtered like a browser!
       if (!searchedWebNode) {
-        webNode = findEmbeddedWebViewNode(root, 0);
+        webNode = findEmbeddedWebViewNode(root, 0, new int[]{60});
       }
       if (webNode == null) {
         // Pure native app UI (Notes, Emails, WhatsApp, Docs, Banking): do not scan screen text.
@@ -3596,10 +3898,16 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   || getBuiltinNsfwIndex().explicitBlockedRoots.contains(builtinHit);
           if (!(skipKeywordsOnThisPage && !isDomainHit)
               && (!isSafeAppDomainOnly || isDomainHit)) {
-            String builtinReason =
-                isDomainHit ? "Built-in Domain Shield triggered" : "Built-in Keyword Shield triggered";
-            triggerSmartExit(pkg, builtinReason, builtinHit, forceHomeOnBlock);
-            return true;
+            if (!isDomainHit
+                && shouldSuppressKeywordHitWithContextBrain(
+                    pkg, activePageUrl, scanRoot, searchCtx, builtinHit)) {
+              // Suppress clear false positive on ambiguous word (medical/dev/art context).
+            } else {
+              String builtinReason =
+                  isDomainHit ? "Built-in Domain Shield triggered" : "Built-in Keyword Shield triggered";
+              triggerSmartExit(pkg, builtinReason, builtinHit, forceHomeOnBlock);
+              return true;
+            }
           }
         }
       }
@@ -3619,7 +3927,28 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   searchCtx,
                   suppressedUrlTokens);
           if (matchedKeyword != null) {
-            triggerSmartExit(pkg, "Blocked keyword detected on screen", matchedKeyword, forceHomeOnBlock);
+            if (!shouldSuppressKeywordHitWithContextBrain(
+                pkg, activePageUrl, scanRoot, searchCtx, matchedKeyword)) {
+              triggerSmartExit(
+                  pkg, "Blocked keyword detected on screen", matchedKeyword, forceHomeOnBlock);
+              return true;
+            }
+          }
+        }
+        CompiledKeywordIndex strictIdx = getBrainStrictTopicsIndex();
+        if (!strictIdx.isEmpty && SelfControlManager.isContextBrainEnabled(this)) {
+          String strictHit =
+              findCompiledMatchInTree(
+                  scanRoot,
+                  strictIdx,
+                  true,
+                  0,
+                  pkg,
+                  searchCtx,
+                  suppressedUrlTokens);
+          if (strictHit != null) {
+            triggerSmartExit(
+                pkg, "Context Brain strict topic triggered", strictHit, forceHomeOnBlock);
             return true;
           }
         }
@@ -5424,7 +5753,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (primaryLower == null) {
       return false;
     }
-    String p = primaryLower.replace('\n', ' ').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    String p = WHITESPACE_RUN.matcher(primaryLower).replaceAll(" ").trim().toLowerCase(Locale.ROOT);
     if (p.isEmpty()) {
       return false;
     }
@@ -6032,7 +6361,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (s.contains("search results") || s.contains("filter all") || s.contains("نتائج البحث")) {
         return true;
       }
-      String[] tokens = s.split("[^\\p{L}\\p{N}]+");
+      String[] tokens = NON_ALNUM_RUN.split(s);
       for (String tok : tokens) {
         if ("all".equals(tok) || "الكل".equals(tok)) {
           hasAll = true;
@@ -6971,7 +7300,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     }
     // Extract the first domain-like token from the visible text to include in the Audit Log
     String detectedHost = "blocked-site";
-    for (String tok : lower.split("[\\s/\"'<>(),]+")) {
+    for (String tok : ERROR_PAGE_HOST_SPLIT.split(lower)) {
       if (tok.length() >= 4
           && tok.contains(".")
           && !tok.startsWith(".")
@@ -7142,10 +7471,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return mCachedImeAndLauncherPackages.contains(pkg);
   }
 
-  private AccessibilityNodeInfo findEmbeddedWebViewNode(AccessibilityNodeInfo node, int depth) {
-    if (node == null || depth > 10) {
+  private AccessibilityNodeInfo findEmbeddedWebViewNode(
+      AccessibilityNodeInfo node, int depth, int[] remainingBudget) {
+    if (node == null || depth > 10 || remainingBudget[0] <= 0) {
       return null;
     }
+    remainingBudget[0] -= 1;
     CharSequence cls = node.getClassName();
     if (cls != null) {
       String cStr = cls.toString();
@@ -7154,10 +7485,10 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       }
     }
     int count = node.getChildCount();
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < count && remainingBudget[0] > 0; i++) {
       AccessibilityNodeInfo child = node.getChild(i);
       if (child != null) {
-        AccessibilityNodeInfo found = findEmbeddedWebViewNode(child, depth + 1);
+        AccessibilityNodeInfo found = findEmbeddedWebViewNode(child, depth + 1, remainingBudget);
         if (found != null) {
           if (found != child) {
             child.recycle();
@@ -9870,7 +10201,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (rootPkg != null && isBrowserPackage(rootPkg.toString())) {
       return true;
     }
-    AccessibilityNodeInfo web = findEmbeddedWebViewNode(root, 0);
+    AccessibilityNodeInfo web = findEmbeddedWebViewNode(root, 0, new int[]{60});
     if (web != null) {
       if (web != root) {
         web.recycle();

@@ -278,33 +278,6 @@ public class SelfControlDashboardFragment extends Fragment {
         });
     root.addView(mRecentActivityCard, cardParams());
 
-    // 6. Quick Tools (single sleek row — Focus is already a top-level tab; Log is above)
-    LinearLayout actionsCard = createCardContainer(activity);
-    TextView actionsHeader = createTitleTv(activity, 15f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
-    actionsHeader.setText("Quick Tools");
-    actionsHeader.setPadding(0, 0, 0, dp(8));
-    actionsCard.addView(actionsHeader);
-
-    LinearLayout qaRow1 = createHorizontalRow(activity);
-    addQuickActionTile(
-        activity,
-        qaRow1,
-        "🎯 Pick Element",
-        "Block any UI button",
-        v -> {
-          if (getActivity() instanceof PolicyManagementActivity) {
-            ((PolicyManagementActivity) getActivity()).openElementPickerFromAnywhere();
-          }
-        });
-    addQuickActionTile(
-        activity,
-        qaRow1,
-        "📖 App Tour & Setup",
-        "Walkthrough & presets",
-        v -> SelfControlOnboardingDialog.show(getActivity(), this::refreshAllCards));
-    actionsCard.addView(qaRow1);
-    root.addView(actionsCard, cardParams());
-
     return scroll;
   }
 

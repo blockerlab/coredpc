@@ -236,6 +236,9 @@ public class SelfControlManager {
   private static final String KEY_PACK_SUB_ANON_VIEWERS = "pack_sub_anon_viewers";
   private static final String KEY_BUILTIN_PACK_EXCEPTIONS = "builtin_pack_exceptions";
   private static final String KEY_ALLOWLIST_EXEMPTS_KEYWORDS = "allowlist_exempts_keywords";
+  private static final String KEY_CONTEXT_BRAIN_ENABLED = "context_brain_enabled";
+  private static final String KEY_BRAIN_STRICT_TOPICS = "brain_strict_topics";
+  private static final String KEY_BRAIN_CONTEXT_NOTES = "brain_allowed_context_notes";
   private static final String KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS =
       "builtin_pack_domain_as_keywords";
   private static final String KEY_URL_BLOCKLIST_AS_KEYWORDS = "url_blocklist_as_keywords";
@@ -471,6 +474,9 @@ public class SelfControlManager {
       "set_builtin_pack_exceptions";
   public static final String ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS =
       "set_allowlist_exempts_keywords";
+  public static final String ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED = "set_context_brain_enabled";
+  public static final String ACTION_TYPE_SET_BRAIN_STRICT_TOPICS = "set_brain_strict_topics";
+  public static final String ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES = "set_brain_context_notes";
   public static final String ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS =
       "set_builtin_domains_as_keywords";
   public static final String ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS =
@@ -551,6 +557,17 @@ public class SelfControlManager {
   private static volatile List<String> sCachedBuiltinSubstrings;
   private static volatile String sCachedBuiltinKeywordsCsv;
   private static volatile String sLastBuiltinPackConfigSignature;
+  private static volatile List<String> sCachedBrowserUrlBlocklist;
+  private static volatile Set<String> sCachedKeywordExemptPackages;
+  private static volatile Set<String> sCachedBankingA11yPausePackages;
+  private static volatile Set<String> sCachedBlockedInAppWebViewPackages;
+
+  private static void invalidateHotPrefCaches() {
+    sCachedBrowserUrlBlocklist = null;
+    sCachedKeywordExemptPackages = null;
+    sCachedBankingA11yPausePackages = null;
+    sCachedBlockedInAppWebViewPackages = null;
+  }
 
   private static final int SMART_SUSPEND_NOTIFICATION_ID = 34858;
 
@@ -730,6 +747,7 @@ public class SelfControlManager {
               try {
                 deviceContext.moveSharedPreferencesFrom(appContext, PREFS_NAME);
                 sPrefsMigrated = true;
+                invalidateHotPrefCaches();
               } catch (Exception e) {
                 Log.d(TAG, "SharedPreferences Direct-Boot migration deferred: " + e.getMessage());
               }
@@ -1150,6 +1168,9 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_PACK_SUB_CATEGORIES:
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
       case ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS:
+      case ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED:
+      case ACTION_TYPE_SET_BRAIN_STRICT_TOPICS:
+      case ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES:
       case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
       case ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES:
       case ACTION_TYPE_SET_CUSTOM_TIER_PACKAGES:
@@ -2433,6 +2454,10 @@ public class SelfControlManager {
   }
 
   public static List<String> getBrowserUrlBlocklist(Context context) {
+    List<String> cached = sCachedBrowserUrlBlocklist;
+    if (cached != null) {
+      return cached;
+    }
     String raw = getBrowserUrlBlocklistRaw(context);
     List<String> list = new ArrayList<>();
     if (!TextUtils.isEmpty(raw)) {
@@ -2443,7 +2468,9 @@ public class SelfControlManager {
         }
       }
     }
-    return list;
+    List<String> immutable = Collections.unmodifiableList(list);
+    sCachedBrowserUrlBlocklist = immutable;
+    return immutable;
   }
 
   public static boolean isSmartWebViewEnforcementEnabled(Context context) {
@@ -2485,6 +2512,7 @@ public class SelfControlManager {
   public static void setBrowserUrlBlocklistDirect(Context context, String rawList) {
     String clean = rawList != null ? rawList.trim() : "";
     getPrefs(context).edit().putString(KEY_BROWSER_URL_BLOCKLIST, clean).apply();
+    sCachedBrowserUrlBlocklist = null;
     removePendingChange(context, ACTION_TYPE_SET_URL_BLOCKLIST);
     applyBrowserAndWebViewPolicies(context);
   }
@@ -3029,6 +3057,43 @@ public class SelfControlManager {
   public static void setAllowlistExemptsKeywordsDirect(Context context, boolean enabled) {
     getPrefs(context).edit().putBoolean(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, enabled).apply();
     removePendingChange(context, ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS);
+  }
+
+  public static boolean isContextBrainEnabled(Context context) {
+    return getPrefs(context).getBoolean(KEY_CONTEXT_BRAIN_ENABLED, true);
+  }
+
+  public static void setContextBrainEnabledDirect(Context context, boolean enabled) {
+    getPrefs(context).edit().putBoolean(KEY_CONTEXT_BRAIN_ENABLED, enabled).apply();
+    removePendingChange(context, ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED);
+  }
+
+  public static String getBrainStrictTopicsRaw(Context context) {
+    return getPrefs(context).getString(KEY_BRAIN_STRICT_TOPICS, "");
+  }
+
+  public static List<String> getBrainStrictTopics(Context context) {
+    return ContextBrain.parseBrainRawToList(getBrainStrictTopicsRaw(context), 80, 30);
+  }
+
+  public static void setBrainStrictTopicsDirect(Context context, String raw) {
+    List<String> clean = ContextBrain.parseBrainRawToList(raw, 80, 30);
+    getPrefs(context).edit().putString(KEY_BRAIN_STRICT_TOPICS, ContextBrain.joinBrainList(clean)).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BRAIN_STRICT_TOPICS);
+  }
+
+  public static String getBrainAllowedContextNotesRaw(Context context) {
+    return getPrefs(context).getString(KEY_BRAIN_CONTEXT_NOTES, "");
+  }
+
+  public static List<String> getBrainAllowedContextNotes(Context context) {
+    return ContextBrain.parseBrainRawToList(getBrainAllowedContextNotesRaw(context), 100, 20);
+  }
+
+  public static void setBrainAllowedContextNotesDirect(Context context, String raw) {
+    List<String> clean = ContextBrain.parseBrainRawToList(raw, 100, 20);
+    getPrefs(context).edit().putString(KEY_BRAIN_CONTEXT_NOTES, ContextBrain.joinBrainList(clean)).apply();
+    removePendingChange(context, ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES);
   }
 
   static boolean shouldSkipKeywordsOnMatchedUrl(
@@ -4660,8 +4725,17 @@ public class SelfControlManager {
   }
 
   public static Set<String> getKeywordExemptPackages(Context context) {
-    return new HashSet<>(
-        getPrefs(context).getStringSet(KEY_KEYWORD_EXEMPT_PACKAGES, Collections.emptySet()));
+    Set<String> cached = sCachedKeywordExemptPackages;
+    if (cached != null) {
+      return cached;
+    }
+    Set<String> immutable =
+        Collections.unmodifiableSet(
+            new HashSet<>(
+                getPrefs(context)
+                    .getStringSet(KEY_KEYWORD_EXEMPT_PACKAGES, Collections.emptySet())));
+    sCachedKeywordExemptPackages = immutable;
+    return immutable;
   }
 
   public static void setKeywordExemptPackagesDirect(Context context, Set<String> packages) {
@@ -4670,6 +4744,7 @@ public class SelfControlManager {
         .edit()
         .putStringSet(KEY_KEYWORD_EXEMPT_PACKAGES, new HashSet<>(safePackages))
         .apply();
+    sCachedKeywordExemptPackages = null;
     removePendingChange(context, ACTION_TYPE_SET_KEYWORD_EXEMPT_PACKAGES);
   }
 
@@ -4860,8 +4935,17 @@ public class SelfControlManager {
     if (context == null) {
       return Collections.emptySet();
     }
-    return new HashSet<>(
-        getPrefs(context).getStringSet(KEY_BANKING_A11Y_PAUSE_PACKAGES, Collections.emptySet()));
+    Set<String> cached = sCachedBankingA11yPausePackages;
+    if (cached != null) {
+      return cached;
+    }
+    Set<String> immutable =
+        Collections.unmodifiableSet(
+            new HashSet<>(
+                getPrefs(context)
+                    .getStringSet(KEY_BANKING_A11Y_PAUSE_PACKAGES, Collections.emptySet())));
+    sCachedBankingA11yPausePackages = immutable;
+    return immutable;
   }
 
   public static boolean isBankingA11yPausePackage(Context context, String pkg) {
@@ -4888,6 +4972,7 @@ public class SelfControlManager {
         .edit()
         .putStringSet(KEY_BANKING_A11Y_PAUSE_PACKAGES, new HashSet<>(sanitized))
         .apply();
+    sCachedBankingA11yPausePackages = null;
     removePendingChange(context, ACTION_TYPE_SET_BANKING_A11Y_PAUSE_PACKAGES);
     if (isBankingA11yPauseActive(context)) {
       String activePkg = getPrefs(context).getString(KEY_BANKING_A11Y_PAUSE_ACTIVE_PKG, "");
@@ -6370,8 +6455,17 @@ public class SelfControlManager {
   }
 
   public static Set<String> getBlockedInAppWebViewPackages(Context context) {
-    return new HashSet<>(
-        getPrefs(context).getStringSet(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES, Collections.emptySet()));
+    Set<String> cached = sCachedBlockedInAppWebViewPackages;
+    if (cached != null) {
+      return cached;
+    }
+    Set<String> immutable =
+        Collections.unmodifiableSet(
+            new HashSet<>(
+                getPrefs(context)
+                    .getStringSet(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES, Collections.emptySet())));
+    sCachedBlockedInAppWebViewPackages = immutable;
+    return immutable;
   }
 
   public static void setBlockedInAppWebViewPackagesDirect(Context context, Set<String> packages) {
@@ -6380,6 +6474,7 @@ public class SelfControlManager {
         .edit()
         .putStringSet(KEY_BLOCKED_IN_APP_WEBVIEW_PACKAGES, new HashSet<>(safePackages))
         .apply();
+    sCachedBlockedInAppWebViewPackages = null;
     removePendingChange(context, ACTION_TYPE_SET_BLOCKED_IN_APP_WEBVIEWS);
   }
 
@@ -10872,6 +10967,7 @@ public class SelfControlManager {
 
     // Reset preferences
     getPrefs(context).edit().clear().apply();
+    invalidateHotPrefCaches();
     Log.w(TAG, "Break-Glass Emergency Reset executed: all policies revoked and cleaned.");
   }
 
@@ -11702,6 +11798,21 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED:
+        setContextBrainEnabledDirect(context, Boolean.parseBoolean(change.targetValue));
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_BRAIN_STRICT_TOPICS:
+        setBrainStrictTopicsDirect(context, change.targetValue);
+        success = true;
+        break;
+
+      case ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES:
+        setBrainAllowedContextNotesDirect(context, change.targetValue);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
         setBuiltinPackDomainsAsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
@@ -12502,6 +12613,12 @@ public class SelfControlManager {
         return "Immediate Lockdown Apps";
       case ACTION_TYPE_SET_BLOCKED_KEYWORDS:
         return "Custom Blocked Keywords & Names";
+      case ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED:
+        return "Local Context Brain";
+      case ACTION_TYPE_SET_BRAIN_STRICT_TOPICS:
+        return "Context Brain Extra Strict Topics";
+      case ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES:
+        return "Context Brain Allowed Context Notes";
       case ACTION_TYPE_SET_URL_BLOCKLIST:
         return "Website URL Blocklist";
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
@@ -13005,6 +13122,8 @@ public class SelfControlManager {
         return isBuiltinAdultPackEnabled(context);
       case ACTION_TYPE_SET_ALLOWLIST_EXEMPTS_KEYWORDS:
         return isAllowlistExemptsKeywordsEnabled(context);
+      case ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED:
+        return isContextBrainEnabled(context);
       case ACTION_TYPE_SET_BUILTIN_DOMAINS_AS_KEYWORDS:
         return isBuiltinPackDomainsAsKeywordsEnabled(context);
       case ACTION_TYPE_SET_LOCK_ACCESSIBILITY_SETTINGS:
@@ -13147,6 +13266,22 @@ public class SelfControlManager {
               formatSetDiffDetailBlock(
                   new HashSet<>(getBlockedKeywords(context)),
                   parseLineOrCommaTokenSet(change.targetValue, true),
+                  null,
+                  15);
+          break;
+        case ACTION_TYPE_SET_BRAIN_STRICT_TOPICS:
+          body =
+              formatSetDiffDetailBlock(
+                  new HashSet<>(getBrainStrictTopics(context)),
+                  new HashSet<>(ContextBrain.parseBrainRawToList(change.targetValue, 80, 30)),
+                  null,
+                  15);
+          break;
+        case ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES:
+          body =
+              formatSetDiffDetailBlock(
+                  new HashSet<>(getBrainAllowedContextNotes(context)),
+                  new HashSet<>(ContextBrain.parseBrainRawToList(change.targetValue, 100, 20)),
                   null,
                   15);
           break;
@@ -13591,6 +13726,9 @@ public class SelfControlManager {
       root.put(KEY_PACK_SUB_ANON_VIEWERS, isPackSubAnonViewersEnabled(context));
       root.put(KEY_BUILTIN_PACK_EXCEPTIONS, getBuiltinPackExceptionsRaw(context));
       root.put(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, isAllowlistExemptsKeywordsEnabled(context));
+      root.put(KEY_CONTEXT_BRAIN_ENABLED, isContextBrainEnabled(context));
+      root.put(KEY_BRAIN_STRICT_TOPICS, getBrainStrictTopicsRaw(context));
+      root.put(KEY_BRAIN_CONTEXT_NOTES, getBrainAllowedContextNotesRaw(context));
       root.put(
           KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS,
           isBuiltinPackDomainsAsKeywordsEnabled(context));
@@ -13756,7 +13894,10 @@ public class SelfControlManager {
           isPackSubProxiesEnabled(context),
           isPackSubAiNsfwEnabled(context),
           isPackSubAnonViewersEnabled(context),
-          iso);
+          iso,
+          isContextBrainEnabled(context),
+          getBrainStrictTopicsRaw(context),
+          getBrainAllowedContextNotesRaw(context));
     } catch (Exception e) {
       Log.e(TAG, "Failed exporting portable web rules JSON", e);
       return "{}";
@@ -14089,6 +14230,23 @@ public class SelfControlManager {
             KEY_ALLOWLIST_EXEMPTS_KEYWORDS,
             root.optBoolean(KEY_ALLOWLIST_EXEMPTS_KEYWORDS, false));
       }
+      if (root.has(KEY_CONTEXT_BRAIN_ENABLED)) {
+        editor.putBoolean(
+            KEY_CONTEXT_BRAIN_ENABLED,
+            root.optBoolean(KEY_CONTEXT_BRAIN_ENABLED, true));
+      }
+      if (root.has(KEY_BRAIN_STRICT_TOPICS)) {
+        List<String> topics =
+            ContextBrain.parseBrainRawToList(
+                root.optString(KEY_BRAIN_STRICT_TOPICS, ""), 80, 30);
+        editor.putString(KEY_BRAIN_STRICT_TOPICS, ContextBrain.joinBrainList(topics));
+      }
+      if (root.has(KEY_BRAIN_CONTEXT_NOTES)) {
+        List<String> notes =
+            ContextBrain.parseBrainRawToList(
+                root.optString(KEY_BRAIN_CONTEXT_NOTES, ""), 100, 20);
+        editor.putString(KEY_BRAIN_CONTEXT_NOTES, ContextBrain.joinBrainList(notes));
+      }
       if (root.has(KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS)) {
         editor.putBoolean(
             KEY_BUILTIN_PACK_DOMAIN_AS_KEYWORDS,
@@ -14233,6 +14391,7 @@ public class SelfControlManager {
             jsonArrayToSet(root.optJSONArray(KEY_PROTECTED_COMPANION_APPS)));
       }
       editor.apply();
+      invalidateHotPrefCaches();
 
       sLastBuiltinPackConfigSignature = null;
 

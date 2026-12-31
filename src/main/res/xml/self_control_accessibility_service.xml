@@ -6,4 +6,4 @@
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:description="@string/self_control_accessibility_service_description"
-    android:notificationTimeout="16" />
+    android:notificationTimeout="80" />

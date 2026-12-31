@@ -66,6 +66,47 @@ public final class PortableWebRulesHelper {
       boolean subAnonViewers,
       String exportedAtIso)
       throws JSONException {
+    return exportToJson(
+        blockedUrlsRaw,
+        exceptionsRaw,
+        blockedKeywordsRaw,
+        allowlistExemptsKeywords,
+        safeSearch,
+        youtubeMode,
+        lockedPrivateDnsHost,
+        browserDohMode,
+        browserDohTemplate,
+        adultPackEnabled,
+        subAdult,
+        subProxies,
+        subAiNsfw,
+        subAnonViewers,
+        exportedAtIso,
+        true,
+        "",
+        "");
+  }
+
+  public static String exportToJson(
+      String blockedUrlsRaw,
+      String exceptionsRaw,
+      String blockedKeywordsRaw,
+      boolean allowlistExemptsKeywords,
+      boolean safeSearch,
+      int youtubeMode,
+      String lockedPrivateDnsHost,
+      String browserDohMode,
+      String browserDohTemplate,
+      boolean adultPackEnabled,
+      boolean subAdult,
+      boolean subProxies,
+      boolean subAiNsfw,
+      boolean subAnonViewers,
+      String exportedAtIso,
+      boolean contextBrainEnabled,
+      String brainStrictTopicsRaw,
+      String brainAllowedContextNotesRaw)
+      throws JSONException {
     List<String> blockedSites = canonicalSplit(blockedUrlsRaw);
     List<String> allowedSites = new ArrayList<>();
     List<String> ignoredKeywords = new ArrayList<>();
@@ -110,6 +151,13 @@ public final class PortableWebRulesHelper {
     root.put("blockedKeywords", new JSONArray(blockedKeywords));
     root.put("ignoredKeywords", new JSONArray(ignoredKeywords));
     root.put("allowlistExemptsKeywords", allowlistExemptsKeywords);
+    root.put("contextBrainEnabled", contextBrainEnabled);
+    root.put(
+        "brainStrictTopics",
+        new JSONArray(ContextBrain.parseBrainRawToList(brainStrictTopicsRaw, 80, 30)));
+    root.put(
+        "brainAllowedContextNotes",
+        new JSONArray(ContextBrain.parseBrainRawToList(brainAllowedContextNotesRaw, 100, 20)));
     root.put("safeSearch", safeSearch);
     root.put("youtubeMode", ytStr);
     root.put("dnsPreset", dnsMapping[0]);
@@ -159,6 +207,21 @@ public final class PortableWebRulesHelper {
 
     out.put("blocked_keywords", joinLines(readCanonicalArray(src.optJSONArray("blockedKeywords"))));
     out.put("allowlist_exempts_keywords", src.optBoolean("allowlistExemptsKeywords", true));
+    if (src.has("contextBrainEnabled")) {
+      out.put("context_brain_enabled", src.optBoolean("contextBrainEnabled", true));
+    }
+    if (src.has("brainStrictTopics")) {
+      List<String> topics =
+          ContextBrain.normalizeBrainList(
+              readCanonicalArray(src.optJSONArray("brainStrictTopics")), 80, 30);
+      out.put("brain_strict_topics", ContextBrain.joinBrainList(topics));
+    }
+    if (src.has("brainAllowedContextNotes")) {
+      List<String> notes =
+          ContextBrain.normalizeBrainList(
+              readCanonicalArray(src.optJSONArray("brainAllowedContextNotes")), 100, 20);
+      out.put("brain_allowed_context_notes", ContextBrain.joinBrainList(notes));
+    }
     out.put("browser_safe_search", src.optBoolean("safeSearch", false));
 
     String ytMode = src.optString("youtubeMode", "unrestricted").trim().toLowerCase(Locale.US);

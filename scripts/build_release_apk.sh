@@ -127,7 +127,7 @@ fi
 
 if [ "$SKIP_TESTS" != "1" ]; then
   echo "==> Running automated test suite..."
-  bazel ${BAZEL_STARTUP_ARGS[@]+"${BAZEL_STARTUP_ARGS[@]}"} test //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
+  bazel ${BAZEL_STARTUP_ARGS[@]+"${BAZEL_STARTUP_ARGS[@]}"} test //:ContextBrainTest //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors
 fi
 
 build_and_sign_flavor() {

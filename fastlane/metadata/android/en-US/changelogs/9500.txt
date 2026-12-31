@@ -1,0 +1,7 @@
+CoreDPC v9.5.0
+
+- On-device Context Brain (Tier 1) integrated with Telegram Adult Shield and browser/in-app text screening (100% local, zero telemetry).
+- Upgraded keyword normalization with Unicode diacritic stripping, Cyrillic/Greek homoglyph folding, conservative leetspeak, and token-level ignored-keyword suppression.
+- Reduced Accessibility & background CPU/battery overhead (throttled event timeouts, screen-off guards, bounded WebView DFS, off-main-thread 1-minute reconciliation, cached SharedPreferences collections).
+- Pending cooldown requests no longer expire after 24 hours; once ready, confirm whenever you choose.
+- Cleaned up unused Quick Tools and dead Telegram UI controls.

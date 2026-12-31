@@ -4469,4 +4469,22 @@ public class PendingChangeTest {
         .isFalse();
     assertThat(AppInboxHelper.isCustomTabActivityClass("com.example.app.MainActivity")).isFalse();
   }
+
+  @Test
+  public void compiledKeywordIndex_normalizesHomoglyphsDiacriticsLeetspeakAndIgnoredWords() {
+    SelfControlAccessibilityService.CompiledKeywordIndex idx =
+        SelfControlAccessibilityService.CompiledKeywordIndex.compile("casino,gamble*");
+    // Cyrillic 'а' and 'о' homoglyphs
+    assertThat(idx.match("visit c\u0430sin\u043E tonight")).isEqualTo("casino");
+    // Diacritics (accented Latin)
+    assertThat(idx.match("play c\u00E1sino online")).isEqualTo("casino");
+    // Conservative leetspeak (mixed letters + digits)
+    assertThat(idx.match("check c4s1n0 bonus")).isEqualTo("casino");
+    // Pure digits remain untouched (never falsely matched)
+    assertThat(idx.match("order 45100 shipped")).isNull();
+    // Token-level ignoredKeywords suppresses wildcard/exact matches
+    idx.setIgnoredKeywords(java.util.Arrays.asList("gambling", "casino"));
+    assertThat(idx.match("visit casino")).isNull();
+    assertThat(idx.match("gambling research")).isNull();
+  }
 }

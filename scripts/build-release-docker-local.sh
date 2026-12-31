@@ -197,7 +197,7 @@ docker run --rm --platform linux/arm64 \
     if [ "$SKIP_TESTS" != "1" ]; then
       echo "==> Running Bazel unit tests (7 targets, native ARM64 JDK 17)..."
       bazel "${BAZEL_STARTUP[@]}" test "${BAZEL_COMMON[@]}" \
-        //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest \
+        //:ContextBrainTest //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest \
         --test_output=errors
     else
       echo "==> Skipping Bazel unit tests (--skip-tests)."

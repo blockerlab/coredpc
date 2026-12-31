@@ -69,6 +69,7 @@ jobs:
           printf 'rewrite (?:repo1\.maven\.org|repo\.maven\.apache\.org)/maven2/(.*) maven-central.storage-download.googleapis.com/maven2/$1\n' > /tmp/bazel-downloader.cfg
           bazel test \
             --experimental_downloader_config=/tmp/bazel-downloader.cfg \
+            //:ContextBrainTest \
             //:PendingChangeTest \
             //:AppQuotaManagerTest \
             //:PanicLockManagerTest \

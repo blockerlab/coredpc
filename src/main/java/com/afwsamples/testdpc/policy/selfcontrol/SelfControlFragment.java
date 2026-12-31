@@ -168,7 +168,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
   private InfoPreference mProtectionPresetPreference;
   private InfoPreference mAccessibilityGuardPreference;
-  private InfoSwitchPreference mLockAccessibilityPreference;
   private InfoPreference mAppShieldPreference;
   private InfoPreference mKeywordExemptAppsPreference;
   private InfoPreference mProtectedCompanionsPreference;
@@ -1513,9 +1512,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       String detail = SelfControlManager.formatPendingChangeInlineSummary(context, change);
       String timerSummary;
       if (change.isReady(now)) {
-        String expiresIn =
-            SelfControlManager.formatDuration(change.getRemainingApplyWindowMillis(now));
-        timerSummary = getString(R.string.self_control_pending_ready_expiring_summary, expiresIn);
+        timerSummary = getString(R.string.self_control_pending_ready_expiring_summary);
       } else {
         String remaining = SelfControlManager.formatDuration(change.getRemainingMillis(now));
         timerSummary = getString(R.string.self_control_pending_waiting_summary, remaining);
@@ -6864,11 +6861,156 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               showBlockedKeywordsDialog();
             }));
 
+    boolean brainOn = SelfControlManager.isContextBrainEnabled(activity);
+    int strictCount = SelfControlManager.getBrainStrictTopics(activity).size();
+    sc.body.addView(
+        SelfControlDialogUi.createActionCard(
+            activity,
+            "🧠 Local Context Brain (" + (brainOn ? "On" : "Off") + " · " + strictCount + " strict)",
+            "Reduces medical/work false positives locally (<2ms) and blocks custom extra topics.",
+            false,
+            () -> {
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              showContextBrainDialog();
+            }));
+
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
             .setTitle("🚫 Custom Blocked Websites & Keywords")
             .setView(sc.scrollView)
             .setPositiveButton("Done", (d, w) -> refreshAllUi())
+            .create();
+    dlgRef[0] = dlg;
+    dlg.show();
+  }
+
+  private void showContextBrainDialog() {
+    Activity activity = getActivity();
+    if (activity == null || activity.isFinishing()) {
+      return;
+    }
+    boolean brainEnabled = SelfControlManager.isContextBrainEnabled(activity);
+    String strictRaw = SelfControlManager.getBrainStrictTopicsRaw(activity);
+    String notesRaw = SelfControlManager.getBrainAllowedContextNotesRaw(activity);
+
+    SelfControlDialogUi.ScrollContainer sc = SelfControlDialogUi.createScrollContainer(activity);
+    sc.body.addView(
+        SelfControlDialogUi.createInfoBanner(
+            activity,
+            "On-Device Context Brain (<2ms, All Android Versions)",
+            "Works offline on every Android device (Android 5.0+ through Android 16, including F-Droid & GrapheneOS). Hard-blocked keywords, searches, and typed input can never be overridden."));
+
+    final AlertDialog[] dlgRef = new AlertDialog[1];
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "Enable Local Context Brain",
+            "Disabling waits out your cooldown delay.",
+            brainEnabled,
+            (sw, newVal) -> {
+              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+              int delayMin =
+                  SelfControlManager.getEffectiveDelayMinutesForAction(
+                      activity, SelfControlManager.ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED, "");
+              if ((newVal && instantAllowed) || delayMin == 0) {
+                SelfControlManager.setContextBrainEnabledDirect(activity, newVal);
+                Toast.makeText(
+                        activity,
+                        newVal ? "Context Brain enabled" : "Context Brain disabled",
+                        Toast.LENGTH_SHORT)
+                    .show();
+              } else {
+                confirmAndQueuePendingChange(
+                    SelfControlManager.ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED,
+                    "",
+                    String.valueOf(newVal),
+                    newVal ? "Enable Local Context Brain" : "Disable Local Context Brain");
+              }
+              if (dlgRef[0] != null) dlgRef[0].dismiss();
+              refreshAllUi();
+            }));
+
+    TextView strictLabel = new TextView(activity);
+    strictLabel.setText("Extra Strict Topics (instant to add, cooldown to remove)");
+    strictLabel.setTextSize(13f);
+    strictLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    strictLabel.setPadding(0, 12, 0, 4);
+    sc.body.addView(strictLabel);
+
+    final EditText strictInput =
+        SelfControlDialogUi.createStyledInput(
+            activity, "e.g. gambling, dating, ecchi (comma/newline)", strictRaw);
+    strictInput.setMinLines(2);
+    sc.body.addView(strictInput);
+
+    TextView notesLabel = new TextView(activity);
+    notesLabel.setText("Allowed Study/Work Context Notes (cooldown to add)");
+    notesLabel.setTextSize(13f);
+    notesLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    notesLabel.setPadding(0, 12, 0, 4);
+    sc.body.addView(notesLabel);
+
+    final EditText notesInput =
+        SelfControlDialogUi.createStyledInput(
+            activity, "e.g. medical oncology papers (comma/newline)", notesRaw);
+    notesInput.setMinLines(2);
+    sc.body.addView(notesInput);
+
+    AlertDialog dlg =
+        new AlertDialog.Builder(activity)
+            .setTitle("Local Context Brain")
+            .setView(sc.scrollView)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(
+                "Save",
+                (d, w) -> {
+                  List<String> oldStrict = SelfControlManager.getBrainStrictTopics(activity);
+                  List<String> newStrict =
+                      ContextBrain.parseBrainRawToList(strictInput.getText().toString(), 80, 30);
+                  String newStrictJoined = ContextBrain.joinBrainList(newStrict);
+                  Set<String> oldStrictSet = new HashSet<>(oldStrict);
+                  Set<String> newStrictSet = new HashSet<>(newStrict);
+                  if (!oldStrictSet.equals(newStrictSet)) {
+                    boolean isTight = newStrictSet.containsAll(oldStrictSet);
+                    int delayMin =
+                        SelfControlManager.getEffectiveDelayMinutesForAction(
+                            activity, SelfControlManager.ACTION_TYPE_SET_BRAIN_STRICT_TOPICS, "");
+                    if ((isTight && SelfControlManager.isInstantTighteningAllowed(activity))
+                        || delayMin == 0) {
+                      SelfControlManager.setBrainStrictTopicsDirect(activity, newStrictJoined);
+                    } else {
+                      confirmAndQueuePendingChange(
+                          SelfControlManager.ACTION_TYPE_SET_BRAIN_STRICT_TOPICS,
+                          "",
+                          newStrictJoined,
+                          "Update Context Brain Strict Topics");
+                    }
+                  }
+
+                  List<String> oldNotes = SelfControlManager.getBrainAllowedContextNotes(activity);
+                  List<String> newNotes =
+                      ContextBrain.parseBrainRawToList(notesInput.getText().toString(), 100, 20);
+                  String newNotesJoined = ContextBrain.joinBrainList(newNotes);
+                  Set<String> oldNotesSet = new HashSet<>(oldNotes);
+                  Set<String> newNotesSet = new HashSet<>(newNotes);
+                  if (!oldNotesSet.equals(newNotesSet)) {
+                    boolean isTight = oldNotesSet.containsAll(newNotesSet);
+                    int delayMin =
+                        SelfControlManager.getEffectiveDelayMinutesForAction(
+                            activity, SelfControlManager.ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES, "");
+                    if ((isTight && SelfControlManager.isInstantTighteningAllowed(activity))
+                        || delayMin == 0) {
+                      SelfControlManager.setBrainAllowedContextNotesDirect(activity, newNotesJoined);
+                    } else {
+                      confirmAndQueuePendingChange(
+                          SelfControlManager.ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES,
+                          "",
+                          newNotesJoined,
+                          "Add Context Brain Allowed Notes");
+                    }
+                  }
+                  refreshAllUi();
+                })
             .create();
     dlgRef[0] = dlg;
     dlg.show();
@@ -10431,201 +10573,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           String.valueOf(enable),
           (enable ? "Enable" : "Disable") + " Safe Apps Domain-Only Shield");
     }
-  }
-
-  private void showTelegramShieldHubDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    boolean shieldEnabled = SelfControlManager.isTelegramAdultShieldEnabled(activity);
-    boolean globalBlocked = SelfControlManager.isTelegramGlobalSearchBlocked(activity);
-    int wlCount = SelfControlManager.getTelegramWhitelist(activity).size();
-
-    ScrollView scroll = new ScrollView(activity);
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    int pad = (int) (18 * activity.getResources().getDisplayMetrics().density);
-    root.setPadding(pad, pad / 2, pad, pad / 2);
-
-    TextView desc = new TextView(activity);
-    desc.setTextSize(13f);
-    desc.setTextColor(0xFF455A64);
-    desc.setPadding(0, 0, 0, pad / 2);
-    desc.setText(
-        "Protects Telegram & Telegram clients by scanning channels/chats and optionally blocking global @username search while allowing trusted whitelisted channels.");
-    root.addView(desc);
-
-    final AlertDialog[] dlgRef = new AlertDialog[1];
-
-    root.addView(
-        createDialogSwitchRow(
-            activity,
-            "Enable Telegram Adult & Keyword Shield",
-            "Automatically leaves/blocks adult channels and harmful keywords across Telegram clients.",
-            shieldEnabled,
-            newVal -> {
-              if (!newVal
-                  && SelfControlManager.getEffectiveDelayMinutesForAction(
-                          activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "")
-                      > 0) {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-              }
-              handleTelegramShieldToggle(newVal);
-            }));
-
-    root.addView(
-        createDialogSwitchRow(
-            activity,
-            "Block Telegram Global Search",
-            "Prevents discovering unverified public channels via Telegram's global search.",
-            globalBlocked,
-            newVal -> {
-              if (!newVal
-                  && SelfControlManager.getEffectiveDelayMinutesForAction(
-                          activity,
-                          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH,
-                          "")
-                      > 0) {
-                if (dlgRef[0] != null) dlgRef[0].dismiss();
-              }
-              handleTelegramGlobalSearchToggle(newVal);
-            }));
-
-    root.addView(
-        SelfControlDialogUi.createActionCard(
-            activity,
-            "✈️ Manage Channel & Bot Whitelist (" + wlCount + " allowed)",
-            "Allow specific trusted channels or bots.",
-            false,
-            () -> {
-              if (dlgRef[0] != null) dlgRef[0].dismiss();
-              showTelegramWhitelistDialog();
-            }));
-
-    scroll.addView(root);
-    dlgRef[0] =
-        new AlertDialog.Builder(activity)
-            .setTitle(R.string.self_control_telegram_shield_title)
-            .setView(scroll)
-            .setPositiveButton("Done", (d, w) -> refreshAllUi())
-            .show();
-  }
-
-  private void handleTelegramShieldToggle(boolean enable) {
-    Activity activity = getActivity();
-    if (activity == null) {
-      return;
-    }
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD, "");
-    if ((enable && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setTelegramAdultShieldEnabledDirect(activity, enable);
-      Toast.makeText(
-              activity,
-              enable ? "Telegram Adult Shield enabled" : "Telegram Adult Shield disabled",
-              Toast.LENGTH_SHORT)
-          .show();
-      refreshAllUi();
-    } else {
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_SHIELD,
-          "",
-          String.valueOf(enable),
-          (enable ? "Enable" : "Disable") + " Telegram Adult Shield");
-    }
-  }
-
-  private void handleTelegramGlobalSearchToggle(boolean block) {
-    Activity activity = getActivity();
-    if (activity == null) {
-      return;
-    }
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH, "");
-    if ((block && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setTelegramGlobalSearchBlockedDirect(activity, block);
-      Toast.makeText(
-              activity,
-              block ? "Telegram Global Search blocked" : "Telegram Global Search unlocked",
-              Toast.LENGTH_SHORT)
-          .show();
-      refreshAllUi();
-    } else {
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_TELEGRAM_GLOBAL_SEARCH,
-          "",
-          String.valueOf(block),
-          (block ? "Block" : "Unlock") + " Telegram Global Search");
-    }
-  }
-
-  private void showTelegramWhitelistDialog() {
-    Activity activity = getActivity();
-    if (activity == null || activity.isFinishing()) {
-      return;
-    }
-    final EditText input = new EditText(activity);
-    input.setMinLines(3);
-    input.setHint("e.g. @news_channel, study_group (one per line or comma-separated)");
-    input.setText(SelfControlManager.getTelegramWhitelistRaw(activity));
-
-    new AlertDialog.Builder(activity)
-        .setTitle("✈️ Telegram Channel & Bot Whitelist")
-        .setMessage(
-            "Channels, bots, or usernames listed here remain accessible while Telegram Shield is active.\n"
-                + "• Removing entries is instant.\n"
-                + "• Adding new whitelist entries follows your cooldown delay.")
-        .setView(input)
-        .setPositiveButton(
-            android.R.string.ok,
-            (d, w) -> {
-              String newRaw = input.getText().toString().trim();
-              Set<String> oldSet = new HashSet<>(SelfControlManager.getTelegramWhitelist(activity));
-              Set<String> newSet = new HashSet<>();
-              for (String part : newRaw.split("[,\\n\\r]+")) {
-                String t = part.trim().toLowerCase(Locale.ROOT);
-                if (!t.isEmpty()) {
-                  newSet.add(t);
-                }
-              }
-              boolean isTightening = oldSet.containsAll(newSet);
-              boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-              int delayMin =
-                  SelfControlManager.getEffectiveDelayMinutesForAction(
-                      activity, SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST, "");
-              if ((isTightening && instantAllowed) || delayMin == 0) {
-                SelfControlManager.setTelegramWhitelistDirect(activity, newRaw);
-                Toast.makeText(activity, "Telegram whitelist updated", Toast.LENGTH_SHORT).show();
-              } else {
-                String pendingTitle =
-                    SelfControlManager.buildDescriptivePendingTitle(
-                        "Update Telegram Channel Whitelist",
-                        newSet.containsAll(oldSet)
-                            ? "Allow Telegram Channel"
-                            : "Update Telegram Whitelist",
-                        oldSet,
-                        newSet,
-                        null);
-                SelfControlManager.queuePendingChange(
-                    activity,
-                    SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
-                    SelfControlManager.ACTION_TYPE_SET_TELEGRAM_WHITELIST,
-                    "",
-                    newRaw,
-                    pendingTitle);
-                Toast.makeText(
-                        activity, R.string.self_control_change_queued_toast, Toast.LENGTH_LONG)
-                    .show();
-              }
-              refreshAllUi();
-            })
-        .setNegativeButton(android.R.string.cancel, null)
-        .show();
   }
 
   private void openEventDetailAndQuickExceptionDialog(
