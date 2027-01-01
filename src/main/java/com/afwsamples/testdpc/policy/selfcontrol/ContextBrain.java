@@ -77,17 +77,49 @@ public final class ContextBrain {
       Collections.unmodifiableSet(
           new HashSet<>(
               Arrays.asList(
-                  "adult", "adults", "anatomy", "arousal", "ass", "bare", "bed", "breast",
-                  "breasts", "breastfeed", "breastfeeding", "butt", "cervix", "chest", "choke",
-                  "climax", "condom", "contraceptive", "desire", "erotic", "escort", "expose",
+                  "adult", "adults", "anatomy", "arousal", "ass", "bare", "bed", "bikini",
+                  "boob", "boobs", "booty", "boudoir", "breast", "breasts", "breastfeed",
+                  "breastfeeding", "butt", "cervix", "chest", "choke", "cleavage", "climax",
+                  "condom", "contraceptive", "desire", "ecchi", "erotic", "escort", "expose",
                   "exposed", "fetish", "genital", "genitals", "groin", "hardcore", "hiv",
-                  "intimate", "intimacy", "kink", "latex", "libido", "lingerie", "master",
-                  "massage", "mature", "naked", "nipple", "nipples", "nude", "nudity", "oral",
-                  "orgasm", "penis", "pregnant", "pregnancy", "prostate", "puberty",
-                  "reproductive", "seduce", "seductive", "sensual", "sex", "sexual",
-                  "sexuality", "sexy", "skin", "slave", "spank", "std", "sti", "strip",
-                  "stripped", "testicle", "testicles", "thigh", "thighs", "topless", "undress",
-                  "uterus", "vagina", "vaginal", "vulva")));
+                  "intimate", "intimacy", "kink", "latex", "lewd", "libido", "lingerie",
+                  "master", "massage", "mature", "naked", "nipple", "nipples", "nsfw", "nude",
+                  "nudes", "nudity", "oral", "orgasm", "panties", "penis", "pregnant",
+                  "pregnancy", "prostate", "puberty", "r18", "reproductive", "seduce",
+                  "seductive", "sensual", "sex", "sexual", "sexuality", "sexy", "skin",
+                  "slave", "spank", "std", "sti", "strip", "stripped", "stripper", "testicle",
+                  "testicles", "thigh", "thighs", "thong", "tits", "titty", "topless", "twerk",
+                  "underwear", "undress", "uterus", "vagina", "vaginal", "vulva")));
+
+  public static final Set<String> PROACTIVE_SUSPICIOUS_TERMS =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "boob", "boobs", "tits", "titty", "cleavage", "bikini", "panties", "underwear",
+                  "camgirl", "onlyfans", "fansly", "nsfw", "r18", "lewd", "ecchi", "ahegao",
+                  "milf", "hentai", "boudoir", "thong", "booty", "twerk", "stripper", "lap dance",
+                  "nudes", "sexy", "topless", "naked", "nude", "lingerie")));
+
+  public static final Set<String> PROACTIVE_HIGH_RISK_TERMS =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList("camgirl", "onlyfans", "fansly", "hentai", "ahegao", "milf")));
+
+  private static final String[] DEVELOPER_AND_WORK_PKG_PREFIXES = {
+    "com.termux", "com.github.android", "md.obsidian", "notion.id",
+    "com.microsoft.office", "com.google.android.apps.docs", "com.google.android.apps.editors"
+  };
+
+  public static boolean isDeveloperOrWorkPackage(String pkg) {
+    if (pkg == null) return false;
+    String lower = pkg.trim().toLowerCase(Locale.ROOT);
+    for (String prefix : DEVELOPER_AND_WORK_PKG_PREFIXES) {
+      if (lower.equals(prefix) || lower.startsWith(prefix + ".")) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /** Bare safe reference hostnames (no schemes/URLs). */
   public static final String[] SAFE_DOMAINS = {
@@ -134,6 +166,7 @@ public final class ContextBrain {
     compile("\\b(anatomy|physiology|biology|medical|medicine|healthcare|nursing|physician|doctor|hospital)\\b"),
     compile("\\b(prevention|contraception|education|curriculum|university|journal|study|peer[- ]reviewed|abstract)\\b"),
     compile("\\b(algorithm|compiler|documentation|repository|pull request|commit|javascript|python|swift|typescript|database|java|kotlin)\\b"),
+    compile("\\b(func\\s+\\w+|class\\s+\\w+|struct\\s+\\w+|import\\s+\\w+|def\\s+\\w+|const\\s+\\w+|let\\s+\\w+|git\\s+commit|regex|unit\\s+test|blocklist|safesearch|content\\s+filter|keyword\\s+matcher|contextbrain)\\b"),
     compile("\\b(master\\s+branch|master\\s+key|slave\\s+node|strip\\s+whitespace|string\\s+strip|bare\\s+repo)\\b"),
     compile("\\b(art history|museum|sculpture|renaissance|painting|gallery|statue|exhibition|classical art)\\b"),
     compile("\\b(legislation|statute|court ruling|supreme court|research paper|counseling|support group|recovery|survivor)\\b")
@@ -154,6 +187,96 @@ public final class ContextBrain {
 
   private static final Pattern UNSAFE_URL_PATH_PATTERN =
       compile("/(nsfw|over18|r18|r-18|18\\+|xxx|porn|hentai|gonewild|onlyfans|leaks?|nudes?|adult|erotica|camgirls?)(?:/|$|\\?|-|_)");
+
+  private static final String[] OUTBOUND_FUNNEL_ADULT_DOMAINS = {
+    "onlyfans.com", "fansly.com", "chaturbate.com", "stripchat.com", "bongacams.com",
+    "cam4.com", "livejasmin.com", "myfreecams.com", "pornhub.com", "xvideos.com",
+    "xhamster.com", "xnxx.com", "redgifs.com", "erome.com", "bunkr.", "mega.nz"
+  };
+
+  private static final String[] OUTBOUND_LINK_AGGREGATORS = {
+    "linktr.ee", "beacons.ai", "allmylinks.com", "linkin.bio", "bio.site", "campsite.bio"
+  };
+
+  private static final Pattern OUTBOUND_PROMO_CUE_PATTERN =
+      compile("\\b(18\\+|nsfw|spicy|exclusive\\s+content|vip|uncensored|leaks?|nudes?|xxx|adult|subscribe)\\b");
+
+  private static final long SESSION_RISK_WINDOW_MS = 5L * 60L * 1000L;
+  private static final int SESSION_RISK_ESCALATE_BLOCKS = 2;
+  private static final long SESSION_RISK_HOLD_MS = 10L * 60L * 1000L;
+  private static final Object SESSION_RISK_LOCK = new Object();
+  private static final ArrayList<Long> SESSION_BLOCK_TIMESTAMPS = new ArrayList<>();
+  private static long SESSION_ESCALATED_UNTIL_MS = 0L;
+
+  public static void resetSessionRiskForTests() {
+    synchronized (SESSION_RISK_LOCK) {
+      SESSION_BLOCK_TIMESTAMPS.clear();
+      SESSION_ESCALATED_UNTIL_MS = 0L;
+    }
+  }
+
+  public static void recordSessionBlock(long nowMillis) {
+    synchronized (SESSION_RISK_LOCK) {
+      long cutoff = nowMillis - SESSION_RISK_WINDOW_MS;
+      for (int i = SESSION_BLOCK_TIMESTAMPS.size() - 1; i >= 0; i--) {
+        if (SESSION_BLOCK_TIMESTAMPS.get(i) < cutoff) {
+          SESSION_BLOCK_TIMESTAMPS.remove(i);
+        }
+      }
+      SESSION_BLOCK_TIMESTAMPS.add(nowMillis);
+      if (SESSION_BLOCK_TIMESTAMPS.size() >= SESSION_RISK_ESCALATE_BLOCKS) {
+        SESSION_ESCALATED_UNTIL_MS = Math.max(SESSION_ESCALATED_UNTIL_MS, nowMillis + SESSION_RISK_HOLD_MS);
+      }
+    }
+  }
+
+  public static boolean isSessionRiskEscalated(long nowMillis) {
+    synchronized (SESSION_RISK_LOCK) {
+      if (nowMillis > SESSION_ESCALATED_UNTIL_MS) {
+        SESSION_ESCALATED_UNTIL_MS = 0L;
+        return false;
+      }
+      return SESSION_ESCALATED_UNTIL_MS > 0L;
+    }
+  }
+
+  public static String detectOutboundLinkFunnel(String combined) {
+    if (combined == null || combined.isEmpty()) {
+      return null;
+    }
+    String lower = combined.toLowerCase(Locale.ROOT);
+    for (String domain : OUTBOUND_FUNNEL_ADULT_DOMAINS) {
+      if (lower.contains(domain)) {
+        return "funnel_domain:" + domain;
+      }
+    }
+    for (String agg : OUTBOUND_LINK_AGGREGATORS) {
+      if (lower.contains(agg) && OUTBOUND_PROMO_CUE_PATTERN.matcher(lower).find()) {
+        return "funnel_aggregator:" + agg;
+      }
+    }
+    return null;
+  }
+
+  private static boolean isBareHomepageUrl(String url) {
+    if (url == null) {
+      return false;
+    }
+    String trimmed = url.trim();
+    if (trimmed.isEmpty()) {
+      return false;
+    }
+    URI uri = safeParseUri(trimmed);
+    if (uri == null || uri.getHost() == null || uri.getHost().isEmpty()) {
+      return false;
+    }
+    String rawQuery = uri.getRawQuery();
+    if (rawQuery != null && !rawQuery.isEmpty()) {
+      return false;
+    }
+    String rawPath = uri.getRawPath();
+    return rawPath == null || rawPath.isEmpty() || "/".equals(rawPath);
+  }
 
   private static final Pattern[] TELEGRAM_UNSAFE_PATTERNS = {
     compile("\\b(18\\+|21\\+|nsfw|onlyfans|of\\s+leaks?|fansly|mega\\s+pack|mega\\s+link|full\\s+video|uncensored)\\b"),
@@ -659,6 +782,12 @@ public final class ContextBrain {
       signals.add("unsafe_patterns:" + unsafeHits);
     }
 
+    String funnelSignal = !isSafeHost(host) ? detectOutboundLinkFunnel(fullWithUrl) : null;
+    if (funnelSignal != null) {
+      score += 8.0;
+      signals.add(funnelSignal);
+    }
+
     if (!strictHits.isEmpty()) {
       score += Math.min(8.0, strictHits.size() * 4.0);
       for (int i = 0; i < strictHits.size() && i < 4; i++) {
@@ -666,7 +795,7 @@ public final class ContextBrain {
       }
     }
 
-    if (unsafeHits == 0 && !hasUnsafePath && strictHits.isEmpty()) {
+    if (unsafeHits == 0 && funnelSignal == null && !hasUnsafePath && strictHits.isEmpty()) {
       List<String> noteHits = matchContextNotes(combined, allowedContextNotes);
       if (!noteHits.isEmpty()) {
         score -= 2.0;
@@ -679,6 +808,37 @@ public final class ContextBrain {
     if (keywords.size() >= 3 && safeHits == 0) {
       score += 2.0;
       signals.add("dense_ambiguous:" + keywords.size());
+    }
+
+    String mlText = safeText.length() > 1500 ? safeText.substring(0, 1500) : safeText;
+    ContextBrainML.Result ml =
+        ContextBrainML.score(effectiveUrl != null ? effectiveUrl : "", safeTitle, mlText);
+    if (ml.featureCount >= 6) {
+      String pStr = String.format(Locale.US, "%.2f", ml.probability);
+      if (ml.probability >= ContextBrainML.THRESHOLD_BLOCK && !isSafeHost(host)) {
+        score += 3.0;
+        signals.add("ml_high:" + pStr);
+      } else if (ml.probability >= ContextBrainML.THRESHOLD_BORDERLINE && !isSafeHost(host)) {
+        score += 1.5;
+        signals.add("ml_mid:" + pStr);
+      } else if (ml.probability <= 0.12
+          && ml.featureCount >= 12
+          && unsafeHits == 0
+          && funnelSignal == null
+          && !hasUnsafePath
+          && strictHits.isEmpty()) {
+        score -= 1.0;
+        signals.add("ml_safe:" + pStr);
+      }
+    }
+
+    if (funnelSignal != null) {
+      return new Evaluation(
+          Verdict.BLOCK,
+          Math.max(score, 8.0),
+          0.94,
+          "smart_shield_outbound_funnel",
+          signals);
     }
 
     if (score <= -2.0) {
@@ -765,6 +925,29 @@ public final class ContextBrain {
         for (int i = 0; i < noteHits.size() && i < 2; i++) {
           signals.add("tg_user_context:" + noteHits.get(i));
         }
+      }
+    }
+
+    String mlBody = capSb.toString() + "\n" + safeRecent;
+    if (mlBody.length() > 1500) {
+      mlBody = mlBody.substring(0, 1500);
+    }
+    ContextBrainML.Result ml =
+        ContextBrainML.score("", safeTitle + " " + safeBio, mlBody);
+    if (ml.featureCount >= 6) {
+      String pStr = String.format(Locale.US, "%.2f", ml.probability);
+      if (ml.probability >= ContextBrainML.THRESHOLD_BLOCK) {
+        score += 3.0;
+        signals.add("ml_high:" + pStr);
+      } else if (ml.probability >= ContextBrainML.THRESHOLD_BORDERLINE) {
+        score += 1.5;
+        signals.add("ml_mid:" + pStr);
+      } else if (ml.probability <= 0.12
+          && ml.featureCount >= 12
+          && unsafeHits == 0
+          && strictHits.isEmpty()) {
+        score -= 1.5;
+        signals.add("ml_safe:" + pStr);
       }
     }
 
@@ -874,8 +1057,334 @@ public final class ContextBrain {
           Verdict.BORDERLINE, (tg.score + page.score) / 2.0, 0.45, "telegram_borderline", merged);
     }
 
-    return evaluatePageContext(
-        url, windowTitle, text, matchedKeywords, false, false, strictTopics, allowedContextNotes);
+    Evaluation baseEval =
+        evaluatePageContext(
+            url,
+            windowTitle,
+            text,
+            matchedKeywords,
+            false,
+            false,
+            strictTopics,
+            allowedContextNotes);
+    if ("unambiguous_keyword".equals(baseEval.reason)
+        || "user_strict_topic".equals(baseEval.reason)
+        || "search_query_strict".equals(baseEval.reason)) {
+      return baseEval;
+    }
+
+    String unwrapped = unwrapProxyUrl(url);
+    String effectiveUrl = unwrapped != null ? unwrapped : (url != null ? url : "");
+    boolean hasUnsafeUrl =
+        !effectiveUrl.isEmpty() && UNSAFE_URL_PATH_PATTERN.matcher(effectiveUrl).find();
+    boolean hasUnsafeSignals = hasUnsafeUrl;
+    if (!hasUnsafeSignals) {
+      for (String sig : baseEval.signals) {
+        if (sig.startsWith("unsafe_patterns:")) {
+          hasUnsafeSignals = true;
+          break;
+        }
+      }
+    }
+    boolean isDevApp = isDeveloperOrWorkPackage(packageName);
+
+    double adjustedScore = baseEval.score;
+    List<String> adjustedSignals = new ArrayList<>(baseEval.signals);
+
+    if (isDevApp && !hasUnsafeSignals) {
+      adjustedScore -= 3.0;
+      adjustedSignals.add("safe_dev_app:" + lowerPkg);
+    }
+
+    if (!hasUnsafeSignals && allowedContextNotes != null && !allowedContextNotes.isEmpty()) {
+      String nativeHeader =
+          (packageName != null ? packageName : "")
+              + " "
+              + (windowTitle != null ? windowTitle : "")
+              + "\n"
+              + (text != null ? text : "");
+      List<String> noteHits = matchContextNotes(nativeHeader, allowedContextNotes);
+      boolean hasUserContext = false;
+      for (String sig : adjustedSignals) {
+        if (sig.startsWith("user_context:")) {
+          hasUserContext = true;
+          break;
+        }
+      }
+      if (!noteHits.isEmpty() && !hasUserContext) {
+        adjustedScore -= 2.5;
+        for (int i = 0; i < noteHits.size() && i < 2; i++) {
+          adjustedSignals.add("user_context:" + noteHits.get(i));
+        }
+      }
+    }
+
+    if (Math.abs(adjustedScore - baseEval.score) < 0.0001) {
+      return baseEval;
+    }
+    if (adjustedScore <= -2.0) {
+      return new Evaluation(
+          Verdict.ALLOW,
+          adjustedScore,
+          Math.min(0.95, 0.65 + Math.abs(adjustedScore) * 0.05),
+          isDevApp ? "safe_dev_app" : "user_context_note",
+          adjustedSignals);
+    }
+    if (adjustedScore >= 3.0) {
+      return new Evaluation(
+          Verdict.BLOCK,
+          adjustedScore,
+          Math.min(0.96, 0.65 + adjustedScore * 0.05),
+          "unsafe_context",
+          adjustedSignals);
+    }
+    return new Evaluation(
+        Verdict.BORDERLINE, adjustedScore, 0.45, "ambiguous_context", adjustedSignals);
+  }
+
+  /**
+   * Out-of-the-box proactive Context Brain evaluation that checks built-in suspicious terms and
+   * user strictTopics even when manual blockedKeywords is empty (pure Java, API 21+).
+   */
+  public static Evaluation evaluateProactiveContext(
+      String packageName,
+      String url,
+      String windowTitle,
+      String text,
+      boolean isSearchPage,
+      Collection<String> strictTopics,
+      Collection<String> allowedContextNotes) {
+    return evaluateProactiveContext(
+        packageName,
+        url,
+        windowTitle,
+        text,
+        isSearchPage,
+        strictTopics,
+        allowedContextNotes,
+        System.currentTimeMillis());
+  }
+
+  public static Evaluation evaluateProactiveContext(
+      String packageName,
+      String url,
+      String windowTitle,
+      String text,
+      boolean isSearchPage,
+      Collection<String> strictTopics,
+      Collection<String> allowedContextNotes,
+      long nowMillis) {
+    Evaluation raw =
+        evaluateProactiveContextCore(
+            packageName,
+            url,
+            windowTitle,
+            text,
+            isSearchPage,
+            strictTopics,
+            allowedContextNotes);
+    if (raw.verdict == Verdict.BLOCK) {
+      recordSessionBlock(nowMillis);
+      return raw;
+    }
+    if (raw.verdict == Verdict.BORDERLINE
+        && !"bare_homepage_skip".equals(raw.reason)
+        && !"safe_domain".equals(raw.reason)
+        && !"safe_dev_app".equals(raw.reason)
+        && isSessionRiskEscalated(nowMillis)) {
+      List<String> sigs = new ArrayList<>(raw.signals);
+      sigs.add("session_risk_escalated");
+      return new Evaluation(
+          Verdict.BLOCK,
+          Math.max(raw.score, 5.0),
+          Math.max(raw.confidence, 0.82),
+          "smart_shield_session_risk_escalated",
+          sigs);
+    }
+    return raw;
+  }
+
+  private static Evaluation evaluateProactiveContextCore(
+      String packageName,
+      String url,
+      String windowTitle,
+      String text,
+      boolean isSearchPage,
+      Collection<String> strictTopics,
+      Collection<String> allowedContextNotes) {
+    String effectiveUrl = unwrapProxyUrl(url);
+    if (effectiveUrl == null) {
+      effectiveUrl = url != null ? url : "";
+    }
+    String safeTitle = windowTitle != null ? windowTitle : "";
+    String safeText = text != null ? (text.length() > 4000 ? text.substring(0, 4000) : text) : "";
+    String fullText = effectiveUrl + "\n" + safeTitle + "\n" + safeText;
+
+    List<String> strictHits = matchStrictTopics(fullText, strictTopics);
+    if (!strictHits.isEmpty()) {
+      List<String> sigs = new ArrayList<>();
+      for (int i = 0; i < strictHits.size() && i < 5; i++) {
+        sigs.add("user_strict:" + strictHits.get(i));
+      }
+      return new Evaluation(
+          Verdict.BLOCK, Math.min(8.0, strictHits.size() * 4.0), 0.92, "user_strict_topic", sigs);
+    }
+
+    boolean isDevApp = isDeveloperOrWorkPackage(packageName);
+    URI uri = safeParseUri(effectiveUrl);
+    String host = uri != null ? uri.getHost() : null;
+    boolean safeHost = isSafeHost(host);
+    boolean hasUnsafePath =
+        !effectiveUrl.isEmpty() && UNSAFE_URL_PATH_PATTERN.matcher(effectiveUrl).find();
+
+    if (safeHost && !hasUnsafePath && strictHits.isEmpty()) {
+      return new Evaluation(
+          Verdict.ALLOW,
+          -3.0,
+          0.92,
+          "safe_domain",
+          Collections.singletonList("safe_domain:" + host));
+    }
+
+    if (isDevApp && !hasUnsafePath) {
+      return new Evaluation(
+          Verdict.ALLOW,
+          -3.0,
+          0.92,
+          "safe_dev_app",
+          Collections.singletonList("safe_dev_app:" + packageName));
+    }
+
+    String funnelSignal = detectOutboundLinkFunnel(fullText);
+    if (funnelSignal != null) {
+      return new Evaluation(
+          Verdict.BLOCK,
+          8.5,
+          0.94,
+          "smart_shield_outbound_funnel",
+          Collections.singletonList(funnelSignal));
+    }
+
+    List<String> matchedTerms = new ArrayList<>();
+    for (String term : PROACTIVE_SUSPICIOUS_TERMS) {
+      if (matchesWordBounded(term, fullText)) {
+        matchedTerms.add(term);
+      }
+    }
+
+    if (safeText.trim().isEmpty()
+        && !isSearchPage
+        && !hasUnsafePath
+        && matchedTerms.isEmpty()
+        && isBareHomepageUrl(effectiveUrl)) {
+      return new Evaluation(
+          Verdict.ALLOW,
+          -2.5,
+          0.92,
+          "bare_homepage_skip",
+          Collections.singletonList("bare_homepage:" + host));
+    }
+
+    String mlText = safeText.length() > 1500 ? safeText.substring(0, 1500) : safeText;
+    ContextBrainML.Result ml = ContextBrainML.score(effectiveUrl, safeTitle, mlText);
+    String mlSignal = "ml_p=" + String.format(Locale.US, "%.3f", ml.probability);
+
+    if (matchedTerms.isEmpty()) {
+      if (ml.featureCount >= 6 && ml.probability >= ContextBrainML.THRESHOLD_BLOCK) {
+        return new Evaluation(
+            Verdict.BLOCK,
+            8.5,
+            Math.min(0.97, ml.probability),
+            "ml_proactive_high_risk",
+            Collections.singletonList(mlSignal));
+      }
+      if (ml.featureCount >= 8 && ml.probability >= ContextBrainML.THRESHOLD_BORDERLINE) {
+        return new Evaluation(
+            Verdict.BORDERLINE,
+            1.5,
+            ml.probability,
+            "ml_proactive_borderline",
+            Collections.singletonList(mlSignal));
+      }
+      return new Evaluation(
+          Verdict.ALLOW, -2.0, 0.9, "proactive_clean", Collections.<String>emptyList());
+    }
+
+    List<String> highRisk = new ArrayList<>();
+    for (String term : matchedTerms) {
+      if (PROACTIVE_HIGH_RISK_TERMS.contains(term)) {
+        highRisk.add(term);
+      }
+    }
+    if (!highRisk.isEmpty() && !isDevApp && !safeHost) {
+      List<String> sigs = new ArrayList<>();
+      for (int i = 0; i < highRisk.size() && i < 5; i++) {
+        sigs.add("proactive_hr:" + highRisk.get(i));
+      }
+      sigs.add(mlSignal);
+      return new Evaluation(Verdict.BLOCK, 9.0, 0.95, "proactive_high_risk", sigs);
+    }
+
+    if (isSearchPage || isSearchQueryUrl(effectiveUrl)) {
+      List<String> sigs = new ArrayList<>();
+      for (int i = 0; i < matchedTerms.size() && i < 5; i++) {
+        sigs.add("proactive_kw:" + matchedTerms.get(i));
+      }
+      sigs.add(mlSignal);
+      return new Evaluation(Verdict.BLOCK, 8.0, 0.9, "proactive_search_intent", sigs);
+    }
+
+    Evaluation eval =
+        evaluateNativeAppContext(
+            packageName,
+            safeTitle,
+            effectiveUrl,
+            safeText,
+            matchedTerms,
+            false,
+            strictTopics,
+            allowedContextNotes);
+    if (eval.verdict == Verdict.BLOCK) {
+      return eval;
+    }
+    if (ml.featureCount >= 6 && ml.probability >= ContextBrainML.THRESHOLD_BLOCK) {
+      List<String> sigs = new ArrayList<>(eval.signals);
+      sigs.add(mlSignal);
+      return new Evaluation(
+          Verdict.BLOCK,
+          Math.max(eval.score, 8.5),
+          Math.min(0.97, ml.probability),
+          "ml_proactive_high_risk",
+          sigs);
+    }
+    if (ml.featureCount >= 8 && ml.probability >= ContextBrainML.THRESHOLD_BORDERLINE) {
+      List<String> sigs = new ArrayList<>(eval.signals);
+      sigs.add(mlSignal);
+      return new Evaluation(
+          Verdict.BORDERLINE,
+          Math.max(eval.score, 1.5),
+          ml.probability,
+          "ml_proactive_borderline",
+          sigs);
+    }
+    if (ml.featureCount >= 12 && ml.probability <= 0.12 && !hasUnsafePath && highRisk.isEmpty()) {
+      List<String> sigs = new ArrayList<>(eval.signals);
+      sigs.add(mlSignal);
+      return new Evaluation(
+          Verdict.ALLOW,
+          Math.min(eval.score, -2.5),
+          Math.max(eval.confidence, 0.85),
+          "ml_safe_context",
+          sigs);
+    }
+    List<String> sigs = new ArrayList<>(eval.signals);
+    sigs.add(mlSignal);
+    return new Evaluation(
+        eval.verdict == Verdict.BORDERLINE ? Verdict.BORDERLINE : Verdict.ALLOW,
+        eval.score,
+        eval.confidence,
+        eval.verdict == Verdict.BORDERLINE ? "proactive_borderline" : eval.reason,
+        sigs);
   }
 
   public static AiVerdict parseAiVerdictJson(String rawText) {

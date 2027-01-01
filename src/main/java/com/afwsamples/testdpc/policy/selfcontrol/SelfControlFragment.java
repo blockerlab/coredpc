@@ -133,7 +133,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
   private ComponentName mAdminComponent;
 
   private PreferenceCategory mDelayCategory;
-  private PreferenceCategory mPendingCategory;
   private PreferenceCategory mHardeningCategory;
   private InfoPreference mInstallModePreference;
   private InfoPreference mAppInboxPreference;
@@ -187,7 +186,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         @Override
         public void run() {
           if (isHostAlive(getActivity())) {
-            refreshPendingChangesUi();
             mUiHandler.postDelayed(this, 1000L);
           }
         }
@@ -425,13 +423,6 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
           return true;
         });
     mDelayCategory.addPreference(mProtectionPresetPreference);
-
-    // Active Pending Changes Category (Dynamically populated)
-    mPendingCategory = new PreferenceCategory(prefContext);
-    mPendingCategory.setKey("pending_category");
-    mPendingCategory.setTitle(R.string.self_control_pending_category);
-    mPendingCategory.setVisible(false);
-    screen.addPreference(mPendingCategory);
 
     // =========================================================================
     // PILLAR 2: 🛡️ APP SHIELD & CONTENT FILTERING
@@ -1473,92 +1464,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     SelfControlManager.triggerAutoBackupSync(context);
 
-    refreshPendingChangesUi();
+    // Pending changes are surfaced solely on the Home Dashboard (Single Home Rule).
   }
 
   private void refreshPendingChangesUi() {
-    Context context = getActivity();
-    if (context == null || mPendingCategory == null) {
-      return;
-    }
-
-    List<PendingChange> pendingList = SelfControlManager.getPendingChanges(context);
-    long now = System.currentTimeMillis();
-    Context prefContext = getPreferenceManager().getContext();
-
-    if (pendingList.isEmpty()) {
-      mPendingCategory.removeAll();
-      mPendingCategory.setVisible(false);
-      return;
-    }
-
-    mPendingCategory.setVisible(true);
-    mPendingCategory.setTitle("⏳ Pending Changes (" + pendingList.size() + ")");
-
-    // Match existing preferences in-place to completely prevent view destroying / flickering
-    java.util.Map<String, Preference> existingMap = new java.util.HashMap<>();
-    for (int i = 0; i < mPendingCategory.getPreferenceCount(); i++) {
-      Preference p = mPendingCategory.getPreference(i);
-      if (p.getKey() != null) {
-        existingMap.put(p.getKey(), p);
-      }
-    }
-
-    Set<String> newKeys = new HashSet<>();
-    for (PendingChange change : pendingList) {
-      String key = "pending:" + change.id;
-      newKeys.add(key);
-
-      String detail = SelfControlManager.formatPendingChangeInlineSummary(context, change);
-      String timerSummary;
-      if (change.isReady(now)) {
-        timerSummary = getString(R.string.self_control_pending_ready_expiring_summary);
-      } else {
-        String remaining = SelfControlManager.formatDuration(change.getRemainingMillis(now));
-        timerSummary = getString(R.string.self_control_pending_waiting_summary, remaining);
-      }
-      String summary = !TextUtils.isEmpty(detail) ? (detail + "\n" + timerSummary) : timerSummary;
-
-      Preference itemPref = existingMap.get(key);
-      if (itemPref != null) {
-        // In-place summary update — no flickering!
-        if (!TextUtils.equals(itemPref.getTitle(), change.displayTitle)) {
-          itemPref.setTitle(change.displayTitle);
-        }
-        if (!TextUtils.equals(itemPref.getSummary(), summary)) {
-          itemPref.setSummary(summary);
-        }
-        itemPref.setOnPreferenceClickListener(
-            p -> {
-              showPendingChangeDialog(change);
-              return true;
-            });
-      } else {
-        // New item added
-        Preference newPref = new Preference(prefContext);
-        newPref.setKey(key);
-        newPref.setTitle(change.displayTitle);
-        newPref.setSummary(summary);
-        newPref.setOnPreferenceClickListener(
-            p -> {
-              showPendingChangeDialog(change);
-              return true;
-            });
-        mPendingCategory.addPreference(newPref);
-      }
-    }
-
-    // Remove expired, cancelled, or placeholder items
-    List<Preference> toRemove = new ArrayList<>();
-    for (int i = 0; i < mPendingCategory.getPreferenceCount(); i++) {
-      Preference p = mPendingCategory.getPreference(i);
-      if (p.getKey() == null || !newKeys.contains(p.getKey())) {
-        toRemove.add(p);
-      }
-    }
-    for (Preference p : toRemove) {
-      mPendingCategory.removePreference(p);
-    }
+    // Removed duplicate Shields pending category; Home Dashboard is the Single Home.
   }
 
   static void updatePendingBannerPreference(Context context, Preference bannerPref) {
@@ -3277,7 +3187,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 + "2. Scroll to the very bottom to find 'Turn on system optimization' (or 'MIUI optimization').\n"
                 + "3. Switch it OFF.\n\n"
                 + "💡 Tip: If the toggle is hidden on MIUI 14 or HyperOS, scroll to the 'Autofill' section in Developer Options and tap 'Reset to default values' 5 times repeatedly to reveal the optimization toggle.\n\n"
-                + "🛡️ Note: TestDPC's Smart Settings Accessibility Shield already actively blocks Xiaomi's Private DNS menu to prevent manual bypass.")
+                + "🛡️ Note: CoreDPC's Smart Settings Accessibility Shield already actively blocks Xiaomi's Private DNS menu to prevent manual bypass.")
         .setPositiveButton(
             "Open Developer Options",
             (dialog, which) -> SelfControlManager.openDeveloperOptions(activity))
@@ -6866,8 +6776,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
-            "🧠 Local Context Brain (" + (brainOn ? "On" : "Off") + " · " + strictCount + " strict)",
-            "Reduces medical/work false positives locally (<2ms) and blocks custom extra topics.",
+            "Smart Content Shield (" + (brainOn ? "On" : "Off") + " · " + strictCount + " blocked topics)",
+            "Blocks explicit/obfuscated content contextually and reduces medical/work false positives on-device.",
             false,
             () -> {
               if (dlgRef[0] != null) dlgRef[0].dismiss();
@@ -6897,14 +6807,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "On-Device Context Brain (<2ms, All Android Versions)",
-            "Works offline on every Android device (Android 5.0+ through Android 16, including F-Droid & GrapheneOS). Hard-blocked keywords, searches, and typed input can never be overridden."));
+            "Smart Content Shield (On-Device, All Android Versions)",
+            "Runs locally on every Android phone (Android 5.0+ through Android 16, including F-Droid & GrapheneOS). Hard-blocked keywords, searches, and typed input can never be overridden."));
 
     final AlertDialog[] dlgRef = new AlertDialog[1];
     sc.body.addView(
         SelfControlDialogUi.createSwitchCard(
             activity,
-            "Enable Local Context Brain",
+            "Enable Smart Content Shield",
             "Disabling waits out your cooldown delay.",
             brainEnabled,
             (sw, newVal) -> {
@@ -6916,7 +6826,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 SelfControlManager.setContextBrainEnabledDirect(activity, newVal);
                 Toast.makeText(
                         activity,
-                        newVal ? "Context Brain enabled" : "Context Brain disabled",
+                        newVal ? "Smart Content Shield enabled" : "Smart Content Shield disabled",
                         Toast.LENGTH_SHORT)
                     .show();
               } else {
@@ -6924,14 +6834,14 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     SelfControlManager.ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED,
                     "",
                     String.valueOf(newVal),
-                    newVal ? "Enable Local Context Brain" : "Disable Local Context Brain");
+                    newVal ? "Enable Smart Content Shield" : "Disable Smart Content Shield");
               }
               if (dlgRef[0] != null) dlgRef[0].dismiss();
               refreshAllUi();
             }));
 
     TextView strictLabel = new TextView(activity);
-    strictLabel.setText("Extra Strict Topics (instant to add, cooldown to remove)");
+    strictLabel.setText("Extra Blocked Topics (instant to add, cooldown to remove)");
     strictLabel.setTextSize(13f);
     strictLabel.setTypeface(null, android.graphics.Typeface.BOLD);
     strictLabel.setPadding(0, 12, 0, 4);
@@ -6944,7 +6854,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(strictInput);
 
     TextView notesLabel = new TextView(activity);
-    notesLabel.setText("Allowed Study/Work Context Notes (cooldown to add)");
+    notesLabel.setText("Safe Context Exceptions (cooldown to add)");
     notesLabel.setTextSize(13f);
     notesLabel.setTypeface(null, android.graphics.Typeface.BOLD);
     notesLabel.setPadding(0, 12, 0, 4);
@@ -6958,7 +6868,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
 
     AlertDialog dlg =
         new AlertDialog.Builder(activity)
-            .setTitle("Local Context Brain")
+            .setTitle("Smart Content Shield")
             .setView(sc.scrollView)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(
@@ -6983,7 +6893,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                           SelfControlManager.ACTION_TYPE_SET_BRAIN_STRICT_TOPICS,
                           "",
                           newStrictJoined,
-                          "Update Context Brain Strict Topics");
+                          "Update Smart Shield Blocked Topics");
                     }
                   }
 
@@ -7006,7 +6916,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                           SelfControlManager.ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES,
                           "",
                           newNotesJoined,
-                          "Add Context Brain Allowed Notes");
+                          "Add Safe Context Exceptions");
                     }
                   }
                   refreshAllUi();

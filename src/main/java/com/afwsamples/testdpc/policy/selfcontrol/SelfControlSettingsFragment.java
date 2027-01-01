@@ -86,7 +86,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
   public static final String FRAGMENT_TAG = "SelfControlSettingsFragment";
 
   private static final int REQUEST_CODE_LINK_GDRIVE_BACKUP = 9101;
-  private Preference mPendingBannerPreference;
 
   private static final int REQUEST_CODE_RESTORE_GDRIVE_BACKUP = 9102;
   private static final int REQUEST_CODE_EXPORT_STANDALONE_BACKUP = 9103;
@@ -274,17 +273,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     Context prefContext = getPreferenceManager().getContext();
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
-
-    mPendingBannerPreference = new Preference(prefContext);
-    mPendingBannerPreference.setKey("pending_banner");
-    mPendingBannerPreference.setIcon(android.R.drawable.ic_popup_reminder);
-    mPendingBannerPreference.setVisible(false);
-    mPendingBannerPreference.setOnPreferenceClickListener(
-        p -> {
-          SelfControlFragment.showPendingChangesListDialog(getActivity(), this::refreshUi);
-          return true;
-        });
-    screen.addPreference(mPendingBannerPreference);
 
     // 1. Authority, Backups & Updates
     PreferenceCategory setupBackupCategory = new PreferenceCategory(prefContext);
@@ -665,8 +653,6 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
     if (context == null) {
       return;
     }
-
-    SelfControlFragment.updatePendingBannerPreference(context, mPendingBannerPreference);
 
     if (mManagementStatusPreference != null) {
       String authShort;
@@ -3278,6 +3264,7 @@ public class SelfControlSettingsFragment extends BaseSearchablePolicyPreferenceF
           public void onSuccess(java.io.File downloadedApk) {
             if (!isFragmentUiAlive(activity)) return;
             downloadProgress.setMessage("Applying silent update via Device Owner…");
+            SelfControlManager.markPendingRelaunchAfterUpdate(activity);
             GitHubUpdateManager.installUpdateSilently(
                 activity,
                 downloadedApk,

@@ -90,7 +90,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
   private SelfControlFragment.InfoPreference mKioskSessionPref;
   private SelfControlFragment.InfoPreference mConfigKioskAppsPref;
 
-  private Preference mPendingBannerPreference;
   private SelfControlFragment.InfoPreference mNamedSchedulesPreference;
   private SelfControlFragment.InfoPreference mDailyQuotasPreference;
 
@@ -104,17 +103,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
     Context prefContext = getPreferenceManager().getContext();
     PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(prefContext);
     setPreferenceScreen(screen);
-
-    mPendingBannerPreference = new Preference(prefContext);
-    mPendingBannerPreference.setKey("pending_banner");
-    mPendingBannerPreference.setIcon(android.R.drawable.ic_popup_reminder);
-    mPendingBannerPreference.setVisible(false);
-    mPendingBannerPreference.setOnPreferenceClickListener(
-        p -> {
-          SelfControlFragment.showPendingChangesListDialog(getActivity(), this::refreshAllUi);
-          return true;
-        });
-    screen.addPreference(mPendingBannerPreference);
 
     // 1. Timed App Blocklist Session (Block Selected Distractions)
     mPanicCategory = new PreferenceCategory(prefContext);
@@ -348,7 +336,6 @@ public class SelfControlFocusFragment extends BaseSearchablePolicyPreferenceFrag
       return;
     }
     long now = System.currentTimeMillis();
-    SelfControlFragment.updatePendingBannerPreference(context, mPendingBannerPreference);
 
     // 1. Panic Lock Status
     long panicEnd = SelfControlManager.getPanicLockEndMillis(context);

@@ -1492,10 +1492,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       return false;
     }
     String screenText = collectBoundedScreenText(scanRoot, 40, 2000);
+    String windowTitle = extractActiveWindowTitle(scanRoot);
     ContextBrain.Evaluation eval =
         ContextBrain.evaluateNativeAppContext(
             pkg,
-            "",
+            windowTitle,
             activePageUrl,
             screenText,
             Collections.singletonList(norm),
@@ -1503,6 +1504,142 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             SelfControlManager.getBrainStrictTopics(this),
             SelfControlManager.getBrainAllowedContextNotes(this));
     return eval.verdict == ContextBrain.Verdict.ALLOW;
+  }
+
+  private String extractActiveWindowTitle(AccessibilityNodeInfo scanRoot) {
+    try {
+      if (scanRoot != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+        AccessibilityWindowInfo win = scanRoot.getWindow();
+        if (win != null && win.getTitle() != null) {
+          String t = win.getTitle().toString().trim();
+          if (!t.isEmpty()) {
+            return t;
+          }
+        }
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (windows != null) {
+          for (AccessibilityWindowInfo w : windows) {
+            if (w != null && w.isActive() && w.getTitle() != null) {
+              String t = w.getTitle().toString().trim();
+              if (!t.isEmpty()) {
+                return t;
+              }
+            }
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    return "";
+  }
+
+  private static final java.util.Set<String> PROACTIVE_SKIP_PACKAGES =
+      new java.util.HashSet<>(
+          java.util.Arrays.asList(
+              "com.android.systemui",
+              "com.android.settings",
+              "com.sec.android.app.launcher",
+              "com.google.android.apps.nexuslauncher",
+              "com.android.launcher",
+              "com.android.launcher3",
+              "com.samsung.android.honeyboard",
+              "com.google.android.inputmethod.latin",
+              "com.android.phone",
+              "com.android.incallui"));
+
+  private final java.util.LinkedHashMap<String, Long> mProactiveScanCache =
+      new java.util.LinkedHashMap<String, Long>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> eldest) {
+          return size() > 64;
+        }
+      };
+
+  private boolean evaluateProactiveBrainIfNeeded(
+      String pkg,
+      String activePageUrl,
+      AccessibilityNodeInfo scanRoot,
+      SearchScanContext searchCtx,
+      boolean forceHomeOnBlock) {
+    if (!SelfControlManager.isContextBrainEnabled(this) || pkg == null) {
+      return false;
+    }
+    if (pkg.equals(getPackageName()) || PROACTIVE_SKIP_PACKAGES.contains(pkg)) {
+      return false;
+    }
+    String screenText = collectBoundedScreenText(scanRoot, 40, 1500);
+    String windowTitle = extractActiveWindowTitle(scanRoot);
+    String urlSafe = activePageUrl != null ? activePageUrl : "";
+    String key = pkg + "|" + urlSafe + "|" + windowTitle.hashCode() + "|" + screenText.hashCode();
+    long nowMs = android.os.SystemClock.elapsedRealtime();
+    synchronized (mProactiveScanCache) {
+      Long prev = mProactiveScanCache.get(key);
+      if (prev != null && (nowMs - prev) < 15000L) {
+        return false;
+      }
+      mProactiveScanCache.put(key, nowMs);
+    }
+    boolean isSearch =
+        (searchCtx != null && (searchCtx.isSearchResults || searchCtx.isSearchEntry))
+            || ContextBrain.isSearchQueryUrl(activePageUrl);
+    final Set<String> strictTopics = new HashSet<>(SelfControlManager.getBrainStrictTopics(this));
+    final Set<String> allowedNotes = new HashSet<>(SelfControlManager.getBrainAllowedContextNotes(this));
+    final String finalPkg = pkg;
+    final String finalUrl = urlSafe;
+    final String finalTitle = windowTitle;
+    final String finalText = screenText;
+    final boolean finalIsSearch = isSearch;
+    final boolean finalForceHome = forceHomeOnBlock;
+    BG_EXECUTOR.execute(
+        () -> {
+          try {
+            ContextBrain.Evaluation eval =
+                ContextBrain.evaluateProactiveContext(
+                    finalPkg,
+                    finalUrl,
+                    finalTitle,
+                    finalText,
+                    finalIsSearch,
+                    strictTopics,
+                    allowedNotes);
+            // Never hard-kick on unconfirmed BORDERLINE hits; only enforce high-confidence BLOCK.
+            if (eval.verdict == ContextBrain.Verdict.BLOCK) {
+              final String detail = humanSmartShieldDetail(eval.reason);
+              getLockoutHandler()
+                  .post(
+                      () -> {
+                        if (isServiceConnected()
+                            && TextUtils.equals(finalPkg, mCurrentPackage)) {
+                          triggerSmartExit(
+                              finalPkg,
+                              "Smart Shield blocked unsafe content",
+                              detail,
+                              finalForceHome);
+                        }
+                      });
+            }
+          } catch (Throwable t) {
+            Log.w(TAG, "Proactive Smart Shield background scan failed", t);
+          }
+        });
+    return false;
+  }
+
+  private static String humanSmartShieldDetail(String reason) {
+    if ("user_strict_topic".equals(reason) || "telegram_user_strict_topic".equals(reason)) {
+      return "Blocked topic matched";
+    }
+    if ("proactive_search_intent".equals(reason)
+        || "search_query_strict".equals(reason)
+        || "typed_input_strict".equals(reason)) {
+      return "Sensitive search blocked";
+    }
+    if ("ml_proactive_high_risk".equals(reason) || "proactive_high_risk".equals(reason)) {
+      return "Explicit content detected";
+    }
+    return "Unsafe page content";
   }
 
   private CompiledKeywordIndex getUrlBlocklistIndex() {
@@ -3773,6 +3910,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       // Extract active loaded URL (host/path) for search-entry vs search-results detection,
       // subpage allowlist & Allowlist-Only ('*') checks
       String activePageUrl = "";
+      boolean usedStaleUrlFallback = false;
       if (isBrowser) {
         boolean[] seenUrlNode = new boolean[] {false};
         activePageUrl = extractUnfocusedBrowserUrlFromTree(scanRoot, seenUrlNode);
@@ -3786,6 +3924,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             && !TextUtils.isEmpty(mLastKnownBrowserUrl)
             && (nowUrlMs - mLastKnownBrowserUrlUpdatedMs) < 15_000L) {
           activePageUrl = mLastKnownBrowserUrl;
+          usedStaleUrlFallback = true;
         }
       } else if (scanRoot != root) {
         activePageUrl = extractWebViewUrlFromTree(scanRoot, 0, new int[] {320});
@@ -3850,11 +3989,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
               SelfControlManager.buildAllowlistSuppressionTokens(
                   matchedAllowRule, SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this));
           skipKeywordsOnThisPage =
-              SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
-                  SelfControlManager.isAllowlistExemptsKeywordsEnabled(this),
-                  matchedAllowRule,
-                  allowScore,
-                  blockScore);
+              !usedStaleUrlFallback
+                  && SelfControlManager.shouldSkipKeywordsOnMatchedUrl(
+                      SelfControlManager.isAllowlistExemptsKeywordsEnabled(this),
+                      matchedAllowRule,
+                      allowScore,
+                      blockScore);
         }
         suppressedBuiltinHostTokens =
             SelfControlManager.buildAllowlistSuppressionTokens(matchedAllowRule, false);
@@ -3948,9 +4088,13 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                   suppressedUrlTokens);
           if (strictHit != null) {
             triggerSmartExit(
-                pkg, "Context Brain strict topic triggered", strictHit, forceHomeOnBlock);
+                pkg, "Smart Shield blocked topic", strictHit, forceHomeOnBlock);
             return true;
           }
+        }
+        if (evaluateProactiveBrainIfNeeded(
+            pkg, activePageUrl, scanRoot, searchCtx, forceHomeOnBlock)) {
+          return true;
         }
       }
 
@@ -5164,8 +5308,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             || sbLower.contains("clear cache")
             || sbLower.contains("clear storage")
             || sbLower.contains("clear data");
+    boolean hasProtectedSettingsTarget =
+        containsProtectedSettingsTarget(titleLower, sbLower);
     boolean trueSearch =
         !hasAppInfoActionMarkers
+            && !hasProtectedSettingsTarget
             && isTrueSettingsSearchScreen(
                 isEnvSearch,
                 hasSearchWidget[0],
@@ -5193,6 +5340,38 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     mLastCachedSettingsInfoRootIdentity = rootIdentity;
     mLastCachedSettingsInfoMutated = canMutateActivityState;
     return info;
+  }
+
+  private static boolean containsProtectedSettingsTarget(
+      String toolbarTitleLower, String visibleScreenLower) {
+    String[] titleTargets = {
+      "app info",
+      "accessibility",
+      "private dns",
+      "factory data reset",
+      "reset options",
+      "developer options",
+      "device admin",
+      "special app access"
+    };
+    for (String target : titleTargets) {
+      if (toolbarTitleLower.contains(target)) {
+        return true;
+      }
+    }
+    String[] actionMarkers = {
+      "private dns provider hostname",
+      "revoke usb debugging",
+      "erase all data",
+      "deactivate this device admin",
+      "use coredpc"
+    };
+    for (String marker : actionMarkers) {
+      if (visibleScreenLower.contains(marker)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private void collectSettingsTree(
@@ -7539,6 +7718,15 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         return new String[] {hit, "keyword"};
       }
     }
+    if (SelfControlManager.isContextBrainEnabled(this)) {
+      CompiledKeywordIndex strictIdx = getBrainStrictTopicsIndex();
+      if (!strictIdx.isEmpty) {
+        String strictHit = strictIdx.match(text);
+        if (strictHit != null) {
+          return new String[] {strictHit, "smart_shield"};
+        }
+      }
+    }
     if (SearchEngineCatalog.getSearchEngineMode(this) != SearchEngineCatalog.MODE_UNRESTRICTED
         || SelfControlManager.isBrowserSafeSearchForced(this)) {
       String seHit = SearchEngineCatalog.findBlockedSearchEngineDomainInText(this, text);
@@ -7566,7 +7754,22 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     if (sb.length() < 3) {
       return;
     }
-    String[] hit = matchBlockedText(sb.toString());
+    String typed = sb.toString();
+    String[] hit = matchBlockedText(typed);
+    if (hit == null && SelfControlManager.isContextBrainEnabled(this) && !PROACTIVE_SKIP_PACKAGES.contains(pkg)) {
+      ContextBrain.Evaluation eval =
+          ContextBrain.evaluateProactiveContext(
+              pkg,
+              "",
+              "",
+              typed,
+              true,
+              SelfControlManager.getBrainStrictTopics(this),
+              SelfControlManager.getBrainAllowedContextNotes(this));
+      if (eval.verdict == ContextBrain.Verdict.BLOCK) {
+        hit = new String[] {humanSmartShieldDetail(eval.reason), "smart_shield"};
+      }
+    }
     if (hit == null) {
       return;
     }
@@ -8185,6 +8388,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         mLastKnownBrowserPkg = previewRule.targetPackage;
         mLastKnownBrowserHost = previewRule.screenText;
         mLastKnownBrowserHostUpdatedMs = System.currentTimeMillis();
+        mLastKnownBrowserUrl = "";
+        mLastKnownBrowserUrlUpdatedMs = 0L;
       }
     }
     Toast.makeText(
@@ -10177,6 +10382,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       if (!host.isEmpty()) {
         if (!TextUtils.equals(mLastKnownBrowserHost, host)) {
           mLastMatchedBrowserShieldMs = 0L;
+          mLastKnownBrowserUrl = "";
+          mLastKnownBrowserUrlUpdatedMs = 0L;
         }
         mLastKnownBrowserPkg = pkg;
         mLastKnownBrowserHost = host;

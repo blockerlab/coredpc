@@ -349,7 +349,7 @@ public class SelfControlDashboardFragment extends Fragment {
       mHealthDetails.setText(
           "Mode: "
               + authShort
-              + "\nNo filters active yet. Tap 📖 App Tour & Setup below to understand every tool and pick a starter setup.\n• VPN Slot: Left Free for Your Apps");
+              + "\nNo filters active yet. Open the Shields tab to pick a starter profile or enable protections.\n• VPN Slot: Left Free for Your Apps");
       mHealthFixBtn.setVisibility(View.GONE);
     } else if (!a11yRunning) {
       applyCardStyle(
@@ -1101,43 +1101,5 @@ public class SelfControlDashboardFragment extends Fragment {
     btn.setAllCaps(false);
     btn.setText(label);
     return btn;
-  }
-
-  private LinearLayout createHorizontalRow(Activity activity) {
-    LinearLayout row = new LinearLayout(activity);
-    row.setOrientation(LinearLayout.HORIZONTAL);
-    return row;
-  }
-
-  private void addQuickActionTile(
-      Activity activity,
-      LinearLayout row,
-      String title,
-      String subtitle,
-      View.OnClickListener clickListener) {
-    LinearLayout tile = new LinearLayout(activity);
-    tile.setOrientation(LinearLayout.VERTICAL);
-    GradientDrawable bg = new GradientDrawable();
-    bg.setColor(mIsDarkTheme ? 0xFF0F172A : 0xFFF8FAFC);
-    bg.setCornerRadius(dp(10));
-    bg.setStroke(Math.max(1, dp(1)), mIsDarkTheme ? 0xFF334155 : 0xFFE2E8F0);
-    tile.setBackground(bg);
-    tile.setPadding(dp(12), dp(10), dp(12), dp(10));
-    tile.setOnClickListener(clickListener);
-
-    TextView t = createTitleTv(activity, 13.5f, mIsDarkTheme ? 0xFFF8FAFC : 0xFF0F172A);
-    t.setText(title);
-    TextView s = createBodyTv(activity, 11.5f, mIsDarkTheme ? 0xFF94A3B8 : 0xFF64748B);
-    s.setText(subtitle);
-    s.setPadding(0, dp(2), 0, 0);
-    tile.addView(t);
-    tile.addView(s);
-
-    LinearLayout.LayoutParams lp =
-        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-    if (row.getChildCount() == 0) {
-      lp.setMarginEnd(dp(8));
-    }
-    row.addView(tile, lp);
   }
 }

@@ -72,6 +72,18 @@ public class BootReceiver extends BroadcastReceiver {
                             || SelfControlManager.isAccessibilityGuardServiceEnabled(safeContext);
                     SelfControlManager.healStuckAccessibilityServices(
                         safeContext, shouldBounceSelf, "ACTION_MY_PACKAGE_REPLACED");
+                    if (isUserUnlockedCompat(safeContext)
+                        && SelfControlManager.consumePendingRelaunchAfterUpdate(
+                            safeContext, System.currentTimeMillis())) {
+                      try {
+                        Intent relaunch = new Intent(safeContext, PolicyManagementActivity.class);
+                        relaunch.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        safeContext.startActivity(relaunch);
+                      } catch (Exception e) {
+                        Log.w("BootReceiver", "Could not relaunch UI after update", e);
+                      }
+                    }
                   } else {
                     SelfControlManager.reconcileAccessibilityTamperGuard(safeContext);
                     if (!SelfControlAccessibilityService.isServiceConnected()

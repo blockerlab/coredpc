@@ -9947,6 +9947,7 @@ public class SelfControlManager {
         }
         if (res != DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
           Log.w(TAG, "setGlobalPrivateDnsModeSpecifiedHost returned: " + res);
+          return false;
         }
         dpm.addUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS);
         getPrefs(context).edit().putString(KEY_LOCKED_PRIVATE_DNS_HOST, host.trim()).apply();
@@ -9957,6 +9958,36 @@ public class SelfControlManager {
       Log.e(TAG, "Failed to set Private DNS host", e);
       return false;
     }
+  }
+
+  public static final String KEY_RELAUNCH_AFTER_UPDATE_AT = "relaunch_after_update_at";
+  private static final long RELAUNCH_AFTER_UPDATE_TTL_MS = 5L * 60L * 1000L;
+
+  public static boolean isRelaunchWindowValid(long markedAtMillis, long nowMillis) {
+    return markedAtMillis > 0L
+        && nowMillis >= markedAtMillis
+        && (nowMillis - markedAtMillis) <= RELAUNCH_AFTER_UPDATE_TTL_MS;
+  }
+
+  public static void markPendingRelaunchAfterUpdate(Context context) {
+    if (context == null) {
+      return;
+    }
+    getPrefs(context)
+        .edit()
+        .putLong(KEY_RELAUNCH_AFTER_UPDATE_AT, System.currentTimeMillis())
+        .apply();
+  }
+
+  public static boolean consumePendingRelaunchAfterUpdate(Context context, long nowMillis) {
+    if (context == null) {
+      return false;
+    }
+    long markedAt = getPrefs(context).getLong(KEY_RELAUNCH_AFTER_UPDATE_AT, 0L);
+    if (markedAt > 0L) {
+      getPrefs(context).edit().remove(KEY_RELAUNCH_AFTER_UPDATE_AT).apply();
+    }
+    return isRelaunchWindowValid(markedAt, nowMillis);
   }
 
   // --- Event-Driven Captive Portal Sign-in Assist ---
@@ -12614,11 +12645,11 @@ public class SelfControlManager {
       case ACTION_TYPE_SET_BLOCKED_KEYWORDS:
         return "Custom Blocked Keywords & Names";
       case ACTION_TYPE_SET_CONTEXT_BRAIN_ENABLED:
-        return "Local Context Brain";
+        return "Smart Content Shield";
       case ACTION_TYPE_SET_BRAIN_STRICT_TOPICS:
-        return "Context Brain Extra Strict Topics";
+        return "Smart Shield Blocked Topics";
       case ACTION_TYPE_SET_BRAIN_CONTEXT_NOTES:
-        return "Context Brain Allowed Context Notes";
+        return "Safe Context Exceptions";
       case ACTION_TYPE_SET_URL_BLOCKLIST:
         return "Website URL Blocklist";
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:

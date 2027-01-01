@@ -4487,4 +4487,15 @@ public class PendingChangeTest {
     assertThat(idx.match("visit casino")).isNull();
     assertThat(idx.match("gambling research")).isNull();
   }
+
+  @Test
+  public void relaunchAfterUpdateWindow_enforcesFiveMinuteTtl() {
+    long start = 1_000_000L;
+    assertThat(SelfControlManager.isRelaunchWindowValid(0L, start)).isFalse();
+    assertThat(SelfControlManager.isRelaunchWindowValid(start, start)).isTrue();
+    assertThat(SelfControlManager.isRelaunchWindowValid(start, start + 5L * 60L * 1000L)).isTrue();
+    assertThat(SelfControlManager.isRelaunchWindowValid(start, start + 5L * 60L * 1000L + 1L))
+        .isFalse();
+    assertThat(SelfControlManager.isRelaunchWindowValid(start + 1000L, start)).isFalse();
+  }
 }

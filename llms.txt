@@ -28,7 +28,7 @@ CoreDPC (`com.blockerlab.coredpc`) runs completely locally on-device with no roo
 ## Verification & Local Commands
 - Bazel unit tests: `bazel test //:ContextBrainTest //:PendingChangeTest //:AppQuotaManagerTest //:PanicLockManagerTest //:NfcTagLockManagerTest //:AccountabilityAlertManagerTest //:BooleanParserTest //:StringParserTest --test_output=errors`
 - Python installer tests: `python3 -m unittest -v scripts/test_install_coredpc.py`
-- Verify APK signature: `apksigner verify --verbose --print-certs CoreDPC-v9.5.0-direct.apk`
+- Verify APK signature: `apksigner verify --verbose --print-certs CoreDPC-v9.6.0-direct.apk`
 
 ## Ecosystem (Blocker Lab)
 - CoreVeto for macOS: https://github.com/blockerlab/coreveto-mac

@@ -1,0 +1,6 @@
+CoreDPC v9.6.0
+
+- Upgraded on-device Smart Shield with CVML v1 quantized ML classifier, Outbound Link-Funnel detection, bare-homepage false-positive skip, 5-minute RAM-only Session Risk Memory, real window-title capture, and off-main-thread scoring.
+- Hardened Private DNS lock error handling, interactive-only auto-relaunch after in-app updates, and browser allowlist scoping (closed 15-second stale URL fallback window).
+- Tightened Settings Search protection so searching system settings no longer over-triggers false blocks while keeping protected sections locked.
+- Unified Pending Changes into the Home Dashboard (Single Home) and cleaned up legacy TestDPC text.
