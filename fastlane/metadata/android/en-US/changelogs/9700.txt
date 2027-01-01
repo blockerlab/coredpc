@@ -1,0 +1,6 @@
+CoreDPC v9.7.0
+
+- Added Cascade Block (Recommended) for custom blocked websites: blocks both the domain itself and any host page that embeds, loads, or links to it (ideal for adult embeds, CDNs, and proxy mirrors), defaulting ON when adding new sites or importing .txt lists.
+- Separated Direct-Only blocked websites from Cascade Block so direct-only sites block direct navigation and link taps without falsely ejecting unrelated pages that merely link to them, while Built-in Adult & Proxy packs remain full host-page cascade.
+- Guarded removing or downgrading Cascade Block sites behind Pending Changes cooldown delays while keeping upgrades (Direct -> Cascade) instant when instant tightening is enabled.
+- Extended cross-platform Portable Web-Rules JSON v1 (coreveto-web-rules) with optional cascadeBlockedSites (exporting the direct+cascade union in blockedSites and importing fleeHosts/fleeDomains aliases) for seamless backwards-compatible sharing with CoreVeto macOS and Windows.

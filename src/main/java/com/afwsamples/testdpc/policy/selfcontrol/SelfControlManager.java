@@ -182,6 +182,7 @@ public class SelfControlManager {
   private static final String KEY_YOUTUBE_RESTRICTED_MODE = "youtube_restricted_mode";
   private static final String KEY_BROWSER_LOCK_HISTORY = "browser_lock_history";
   private static final String KEY_BROWSER_URL_BLOCKLIST = "browser_url_blocklist";
+  private static final String KEY_CASCADE_BLOCKED_SITES = "cascade_blocked_sites";
   private static final String KEY_SMART_WEBVIEW_ENFORCEMENT = "smart_webview_enforcement";
   private static final String KEY_BLOCK_IN_APP_BROWSERS = "block_in_app_browsers";
   private static final String KEY_LOCK_DEFAULT_BROWSER = "lock_default_browser";
@@ -441,6 +442,7 @@ public class SelfControlManager {
   public static final String ACTION_TYPE_SET_BROWSER_DOH = "set_browser_doh";
   public static final String ACTION_TYPE_SET_BROWSER_EXTENSIONS = "set_browser_extensions";
   public static final String ACTION_TYPE_SET_URL_BLOCKLIST = "set_url_blocklist";
+  public static final String ACTION_TYPE_SET_CASCADE_BLOCKED_SITES = "set_cascade_blocked_sites";
   public static final String ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS =
       "set_url_blocklist_as_keywords";
   public static final String ACTION_TYPE_SET_PRIVATE_DNS = "set_private_dns";
@@ -558,12 +560,14 @@ public class SelfControlManager {
   private static volatile String sCachedBuiltinKeywordsCsv;
   private static volatile String sLastBuiltinPackConfigSignature;
   private static volatile List<String> sCachedBrowserUrlBlocklist;
+  private static volatile List<String> sCachedCascadeBlockedSites;
   private static volatile Set<String> sCachedKeywordExemptPackages;
   private static volatile Set<String> sCachedBankingA11yPausePackages;
   private static volatile Set<String> sCachedBlockedInAppWebViewPackages;
 
   private static void invalidateHotPrefCaches() {
     sCachedBrowserUrlBlocklist = null;
+    sCachedCascadeBlockedSites = null;
     sCachedKeywordExemptPackages = null;
     sCachedBankingA11yPausePackages = null;
     sCachedBlockedInAppWebViewPackages = null;
@@ -1206,6 +1210,7 @@ public class SelfControlManager {
         return null;
 
       case ACTION_TYPE_SET_URL_BLOCKLIST:
+      case ACTION_TYPE_SET_CASCADE_BLOCKED_SITES:
       case ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS:
         return BASELINE_POLICY_URL_BLOCKLIST;
 
@@ -2473,6 +2478,95 @@ public class SelfControlManager {
     return immutable;
   }
 
+  public static String getCascadeBlockedSitesRaw(Context context) {
+    return getPrefs(context).getString(KEY_CASCADE_BLOCKED_SITES, "");
+  }
+
+  public static List<String> getCascadeBlockedSites(Context context) {
+    List<String> cached = sCachedCascadeBlockedSites;
+    if (cached != null) {
+      return cached;
+    }
+    String raw = getCascadeBlockedSitesRaw(context);
+    List<String> list = new ArrayList<>();
+    if (!TextUtils.isEmpty(raw)) {
+      for (String part : raw.split("[,\\n\\r]+")) {
+        String trimmed = part.trim();
+        // Standalone '*' is Allowlist-Only Web Mode and must stay in direct browser_url_blocklist.
+        if (!trimmed.isEmpty() && !"*".equals(trimmed)) {
+          list.add(trimmed);
+        }
+      }
+    }
+    List<String> immutable = Collections.unmodifiableList(list);
+    sCachedCascadeBlockedSites = immutable;
+    return immutable;
+  }
+
+  static List<String> mergeCustomBlockedUrlLists(
+      List<String> directUrls, List<String> cascadeUrls) {
+    List<String> merged = new ArrayList<>();
+    Set<String> seenLower = new HashSet<>();
+    if (cascadeUrls != null) {
+      for (String entry : cascadeUrls) {
+        if (entry == null) {
+          continue;
+        }
+        String trimmed = entry.trim();
+        if (!trimmed.isEmpty() && !"*".equals(trimmed)) {
+          if (seenLower.add(trimmed.toLowerCase(Locale.ROOT))) {
+            merged.add(trimmed);
+          }
+        }
+      }
+    }
+    if (directUrls != null) {
+      for (String entry : directUrls) {
+        if (entry == null) {
+          continue;
+        }
+        String trimmed = entry.trim();
+        if (!trimmed.isEmpty()) {
+          if (seenLower.add(trimmed.toLowerCase(Locale.ROOT))) {
+            merged.add(trimmed);
+          }
+        }
+      }
+    }
+    return merged;
+  }
+
+  public static List<String> getEffectiveCustomBlockedUrls(Context context) {
+    return mergeCustomBlockedUrlLists(
+        getBrowserUrlBlocklist(context), getCascadeBlockedSites(context));
+  }
+
+  static boolean isCascadeBlockedSitesTightening(
+      Set<String> currentCascadeLower, Set<String> newCascadeLower) {
+    if (currentCascadeLower == null || currentCascadeLower.isEmpty()) {
+      return true;
+    }
+    if (newCascadeLower == null) {
+      return false;
+    }
+    return newCascadeLower.containsAll(currentCascadeLower);
+  }
+
+  static boolean isDirectUrlBlocklistTightening(
+      Set<String> currentDirectLower, Set<String> newDirectLower, Set<String> newCascadeLower) {
+    if (currentDirectLower == null || currentDirectLower.isEmpty()) {
+      return true;
+    }
+    Set<String> union = new HashSet<>();
+    if (newDirectLower != null) {
+      union.addAll(newDirectLower);
+    }
+    if (newCascadeLower != null) {
+      union.addAll(newCascadeLower);
+    }
+    return union.containsAll(currentDirectLower);
+  }
+
   public static boolean isSmartWebViewEnforcementEnabled(Context context) {
     return getPrefs(context).getBoolean(KEY_SMART_WEBVIEW_ENFORCEMENT, false);
   }
@@ -2514,6 +2608,25 @@ public class SelfControlManager {
     getPrefs(context).edit().putString(KEY_BROWSER_URL_BLOCKLIST, clean).apply();
     sCachedBrowserUrlBlocklist = null;
     removePendingChange(context, ACTION_TYPE_SET_URL_BLOCKLIST);
+    applyBrowserAndWebViewPolicies(context);
+  }
+
+  public static void setCascadeBlockedSitesDirect(Context context, String rawList) {
+    StringBuilder cleanSb = new StringBuilder();
+    if (rawList != null) {
+      for (String part : rawList.split("[,\\n\\r]+")) {
+        String trimmed = part.trim();
+        if (!trimmed.isEmpty() && !"*".equals(trimmed)) {
+          if (cleanSb.length() > 0) {
+            cleanSb.append('\n');
+          }
+          cleanSb.append(trimmed);
+        }
+      }
+    }
+    getPrefs(context).edit().putString(KEY_CASCADE_BLOCKED_SITES, cleanSb.toString()).apply();
+    sCachedCascadeBlockedSites = null;
+    removePendingChange(context, ACTION_TYPE_SET_CASCADE_BLOCKED_SITES);
     applyBrowserAndWebViewPolicies(context);
   }
 
@@ -6568,7 +6681,9 @@ public class SelfControlManager {
     }
     boolean builtinPack = isBuiltinAdultPackEnabled(context);
     boolean customContentOrUrls =
-        !getBlockedKeywords(context).isEmpty() || !getBrowserUrlBlocklist(context).isEmpty();
+        !getBlockedKeywords(context).isEmpty()
+            || !getBrowserUrlBlocklist(context).isEmpty()
+            || !getCascadeBlockedSites(context).isEmpty();
     boolean dnsOrDoh =
         !TextUtils.isEmpty(getLockedPrivateDnsHost(context))
             || !"off".equals(getBrowserDohMode(context));
@@ -9190,7 +9305,7 @@ public class SelfControlManager {
       Context context, UrlBlocklistQuotaInfo[] quotaOut) {
     List<String> customList =
         filterBlockedUrlsByExceptions(
-            getBrowserUrlBlocklist(context), getBuiltinPackExceptionsSet(context));
+            getEffectiveCustomBlockedUrls(context), getBuiltinPackExceptionsSet(context));
     Set<String> systemFixed = new java.util.LinkedHashSet<>();
     if (isBrowserSafeSearchForced(context)) {
       // Multi-engine SafeSearch enforcement: block SafeSearch-Off URL flags & preference pages
@@ -11716,6 +11831,11 @@ public class SelfControlManager {
         success = true;
         break;
 
+      case ACTION_TYPE_SET_CASCADE_BLOCKED_SITES:
+        setCascadeBlockedSitesDirect(context, change.targetValue);
+        success = true;
+        break;
+
       case ACTION_TYPE_SET_URL_BLOCKLIST_AS_KEYWORDS:
         setUrlBlocklistAsKeywordsDirect(context, Boolean.parseBoolean(change.targetValue));
         success = true;
@@ -12652,6 +12772,8 @@ public class SelfControlManager {
         return "Safe Context Exceptions";
       case ACTION_TYPE_SET_URL_BLOCKLIST:
         return "Website URL Blocklist";
+      case ACTION_TYPE_SET_CASCADE_BLOCKED_SITES:
+        return "Cascade-Blocked Websites";
       case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
         return "Allowed Websites & Pack Exceptions";
       case ACTION_TYPE_SET_BLOCKED_SETTINGS_SECTIONS:
@@ -12802,6 +12924,18 @@ public class SelfControlManager {
           }
           return formatSetDiffInline(
               curUrls,
+              parseLineOrCommaTokenSet(change.targetValue, true),
+              null,
+              "Adding",
+              "Removing");
+        }
+        case ACTION_TYPE_SET_CASCADE_BLOCKED_SITES: {
+          Set<String> curCascade = new HashSet<>();
+          for (String u : getCascadeBlockedSites(context)) {
+            curCascade.add(u.toLowerCase(Locale.ROOT));
+          }
+          return formatSetDiffInline(
+              curCascade,
               parseLineOrCommaTokenSet(change.targetValue, true),
               null,
               "Adding",
@@ -13326,6 +13460,16 @@ public class SelfControlManager {
                   curUrls, parseLineOrCommaTokenSet(change.targetValue, true), null, 15);
           break;
         }
+        case ACTION_TYPE_SET_CASCADE_BLOCKED_SITES: {
+          Set<String> curCascade = new HashSet<>();
+          for (String u : getCascadeBlockedSites(context)) {
+            curCascade.add(u.toLowerCase(Locale.ROOT));
+          }
+          body =
+              formatSetDiffDetailBlock(
+                  curCascade, parseLineOrCommaTokenSet(change.targetValue, true), null, 15);
+          break;
+        }
         case ACTION_TYPE_SET_BUILTIN_PACK_EXCEPTIONS:
           body =
               formatSetDiffDetailBlock(
@@ -13686,6 +13830,7 @@ public class SelfControlManager {
       }
       root.put(KEY_BROWSER_LOCK_HISTORY, isBrowserHistoryLocked(context));
       root.put(KEY_BROWSER_URL_BLOCKLIST, getBrowserUrlBlocklistRaw(context));
+      root.put(KEY_CASCADE_BLOCKED_SITES, getCascadeBlockedSitesRaw(context));
       root.put(KEY_SMART_WEBVIEW_ENFORCEMENT, isSmartWebViewEnforcementEnabled(context));
       root.put(KEY_BLOCK_IN_APP_BROWSERS, isBlockInAppBrowsersEnabled(context));
       root.put(
@@ -13928,7 +14073,8 @@ public class SelfControlManager {
           iso,
           isContextBrainEnabled(context),
           getBrainStrictTopicsRaw(context),
-          getBrainAllowedContextNotesRaw(context));
+          getBrainAllowedContextNotesRaw(context),
+          getCascadeBlockedSitesRaw(context));
     } catch (Exception e) {
       Log.e(TAG, "Failed exporting portable web rules JSON", e);
       return "{}";
@@ -14040,6 +14186,10 @@ public class SelfControlManager {
       if (root.has(KEY_BROWSER_URL_BLOCKLIST)) {
         editor.putString(
             KEY_BROWSER_URL_BLOCKLIST, root.optString(KEY_BROWSER_URL_BLOCKLIST, ""));
+      }
+      if (root.has(KEY_CASCADE_BLOCKED_SITES)) {
+        editor.putString(
+            KEY_CASCADE_BLOCKED_SITES, root.optString(KEY_CASCADE_BLOCKED_SITES, ""));
       }
       if (root.has(KEY_SMART_WEBVIEW_ENFORCEMENT)) {
         editor.putBoolean(

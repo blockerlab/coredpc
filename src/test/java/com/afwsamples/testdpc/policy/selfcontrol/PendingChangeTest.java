@@ -4498,4 +4498,154 @@ public class PendingChangeTest {
         .isFalse();
     assertThat(SelfControlManager.isRelaunchWindowValid(start + 1000L, start)).isFalse();
   }
+
+  @Test
+  public void cascadeBlock_separatesDirectOnlyFromCascadeHostPageMatching() {
+    List<String> direct = java.util.Arrays.asList("reddit.com", "news.example/video", "*");
+    List<String> cascade = java.util.Arrays.asList("adultcdn.example", "proxy.example/go");
+    Set<String> exceptions = new HashSet<>(java.util.Collections.singletonList("allowed.example"));
+
+    SelfControlAccessibilityService.CompiledKeywordIndex directIdx =
+        SelfControlAccessibilityService.buildDirectUrlBlocklistIndex(direct, exceptions);
+    assertThat(directIdx.match("https://www.reddit.com/r/all")).isNotNull();
+    assertThat(directIdx.match("news.example/video/123")).isNotNull();
+    assertThat(directIdx.match("https://safe.example/page")).isNull();
+    assertThat(directIdx.match("https://allowed.example")).isNull();
+    assertThat(directIdx.match("err_blocked_by_administrator")).isNull();
+
+    SelfControlAccessibilityService.CompiledKeywordIndex cascadeNoStems =
+        SelfControlAccessibilityService.buildCascadeAndScreenUrlIndex(
+            direct, cascade, false, exceptions);
+    assertThat(cascadeNoStems.match("adultcdn.example")).isNotNull();
+    assertThat(cascadeNoStems.match("https://sub.adultcdn.example/embed")).isNotNull();
+    assertThat(cascadeNoStems.match("proxy.example/go/1")).isNotNull();
+    assertThat(cascadeNoStems.match("https://reddit.com/r/android")).isNull();
+    assertThat(cascadeNoStems.match("reddit")).isNull();
+    assertThat(cascadeNoStems.match("err_blocked_by_administrator")).isNotNull();
+
+    SelfControlAccessibilityService.CompiledKeywordIndex cascadeWithStems =
+        SelfControlAccessibilityService.buildCascadeAndScreenUrlIndex(
+            direct, cascade, true, exceptions);
+    assertThat(cascadeWithStems.match("reddit")).isNotNull();
+    assertThat(cascadeWithStems.match("https://reddit.com/r/android")).isNotNull();
+
+    SelfControlAccessibilityService.CompiledKeywordIndex allIdx =
+        SelfControlAccessibilityService.buildAllCustomUrlIndex(
+            direct, cascade, false, exceptions);
+    assertThat(allIdx.match("https://www.reddit.com/r/all")).isNotNull();
+    assertThat(allIdx.match("https://sub.adultcdn.example/embed")).isNotNull();
+    assertThat(allIdx.match("proxy.example/go/1")).isNotNull();
+  }
+
+  @Test
+  public void cascadeBlock_tighteningLooseningAndMergingRules() {
+    List<String> merged =
+        SelfControlManager.mergeCustomBlockedUrlLists(
+            java.util.Arrays.asList("reddit.com", "AdultCdn.example", "*"),
+            java.util.Arrays.asList("adultcdn.example", "proxy.example", "*"));
+    assertThat(merged)
+        .containsExactly("adultcdn.example", "proxy.example", "reddit.com", "*")
+        .inOrder();
+
+    Set<String> curDirect = new HashSet<>(java.util.Arrays.asList("reddit.com", "news.example"));
+    Set<String> curCascade = new HashSet<>(java.util.Collections.singletonList("adultcdn.example"));
+
+    // Upgrading news.example from Direct -> Cascade is tightening for both lists
+    Set<String> movedDirect = new HashSet<>(java.util.Collections.singletonList("reddit.com"));
+    Set<String> movedCascade =
+        new HashSet<>(java.util.Arrays.asList("adultcdn.example", "news.example"));
+    assertThat(SelfControlManager.isCascadeBlockedSitesTightening(curCascade, movedCascade))
+        .isTrue();
+    assertThat(
+            SelfControlManager.isDirectUrlBlocklistTightening(
+                curDirect, movedDirect, movedCascade))
+        .isTrue();
+
+    // Downgrading adultcdn.example from Cascade -> Direct is loosening
+    Set<String> downgradedCascade = new HashSet<>();
+    assertThat(SelfControlManager.isCascadeBlockedSitesTightening(curCascade, downgradedCascade))
+        .isFalse();
+
+    // Removing news.example from Direct without moving to Cascade is loosening
+    assertThat(
+            SelfControlManager.isDirectUrlBlocklistTightening(
+                curDirect, movedDirect, curCascade))
+        .isFalse();
+
+    assertThat(
+            SelfControlManager.getBaselinePolicyKeyForAction(
+                SelfControlManager.ACTION_TYPE_SET_CASCADE_BLOCKED_SITES, ""))
+        .isEqualTo(SelfControlManager.BASELINE_POLICY_URL_BLOCKLIST);
+    assertThat(
+            SelfControlManager.isActionCriticalForUnlockPause(
+                SelfControlManager.ACTION_TYPE_SET_CASCADE_BLOCKED_SITES, ""))
+        .isEqualTo(
+            SelfControlManager.isActionCriticalForUnlockPause(
+                SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, ""));
+  }
+
+  @Test
+  public void portableWebRules_exportsUnionAndImportsCascadeAndFleeAliases() throws Exception {
+    String exported =
+        PortableWebRulesHelper.exportToJson(
+            "reddit.com\n*",
+            "wikipedia.org",
+            "badword",
+            true,
+            true,
+            SelfControlManager.YOUTUBE_RESTRICT_OFF,
+            "",
+            "off",
+            "",
+            false,
+            false,
+            false,
+            false,
+            false,
+            "2027-01-01T00:00:00Z",
+            true,
+            "",
+            "",
+            "adultcdn.example\nproxy.example\n*");
+    org.json.JSONObject expObj = new org.json.JSONObject(exported);
+    assertThat(expObj.getInt("schemaVersion")).isEqualTo(1);
+    assertThat(expObj.getJSONArray("blockedSites").toString())
+        .isEqualTo("[\"*\",\"adultcdn.example\",\"proxy.example\",\"reddit.com\"]");
+    assertThat(expObj.getJSONArray("cascadeBlockedSites").toString())
+        .isEqualTo("[\"adultcdn.example\",\"proxy.example\"]");
+
+    org.json.JSONObject roundTripped =
+        new org.json.JSONObject(
+            PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(exported));
+    assertThat(roundTripped.getString("browser_url_blocklist")).isEqualTo("*\nreddit.com");
+    assertThat(roundTripped.getString("cascade_blocked_sites"))
+        .isEqualTo("adultcdn.example\nproxy.example");
+
+    // Alias 'fleeHosts' imports cleanly and strips duplicates from direct blocklist
+    String aliasJson =
+        "{"
+            + "\"format\":\"coreveto-web-rules\","
+            + "\"schemaVersion\":1,"
+            + "\"blockedSites\":[\"evil.example\",\"reddit.com\"],"
+            + "\"fleeHosts\":[\"evil.example\"]"
+            + "}";
+    org.json.JSONObject aliasOut =
+        new org.json.JSONObject(
+            PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(aliasJson));
+    assertThat(aliasOut.getString("browser_url_blocklist")).isEqualTo("reddit.com");
+    assertThat(aliasOut.getString("cascade_blocked_sites")).isEqualTo("evil.example");
+
+    // Legacy v1 JSON without cascade/flee keys omits cascade_blocked_sites to preserve local rules
+    String legacyJson =
+        "{"
+            + "\"format\":\"coreveto-web-rules\","
+            + "\"schemaVersion\":1,"
+            + "\"blockedSites\":[\"reddit.com\"]"
+            + "}";
+    org.json.JSONObject legacyOut =
+        new org.json.JSONObject(
+            PortableWebRulesHelper.convertPortableWebRulesToCoreDpcImportJson(legacyJson));
+    assertThat(legacyOut.getString("browser_url_blocklist")).isEqualTo("reddit.com");
+    assertThat(legacyOut.has("cascade_blocked_sites")).isFalse();
+  }
 }

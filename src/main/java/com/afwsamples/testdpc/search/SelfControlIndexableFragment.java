@@ -17,7 +17,7 @@ public class SelfControlIndexableFragment extends BaseIndexableFragment {
     indices.add(new PreferenceIndex("protection_preset", context.getString(R.string.self_control_preset_title), fragmentName));
     indices.add(new PreferenceIndex("private_dns", "Unified DNS Filtering (DoT & Browser DoH)", fragmentName));
     indices.add(new PreferenceIndex("builtin_content_filter", context.getString(R.string.self_control_builtin_pack_title), fragmentName));
-    indices.add(new PreferenceIndex("browser_blocklist", context.getString(R.string.self_control_browser_blocklist_title), fragmentName));
+    indices.add(new PreferenceIndex("browser_blocklist", context.getString(R.string.self_control_browser_blocklist_title) + " & Cascade Block", fragmentName));
     indices.add(new PreferenceIndex("search_engine_policy", context.getString(R.string.self_control_search_engine_title), fragmentName));
     indices.add(new PreferenceIndex("browser_safe_search", context.getString(R.string.self_control_browser_safesearch_title), fragmentName));
     indices.add(new PreferenceIndex("browser_youtube_restrict", context.getString(R.string.self_control_browser_youtube_restrict_title), fragmentName));

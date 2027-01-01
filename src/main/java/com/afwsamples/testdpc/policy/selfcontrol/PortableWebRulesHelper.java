@@ -107,7 +107,58 @@ public final class PortableWebRulesHelper {
       String brainStrictTopicsRaw,
       String brainAllowedContextNotesRaw)
       throws JSONException {
-    List<String> blockedSites = canonicalSplit(blockedUrlsRaw);
+    return exportToJson(
+        blockedUrlsRaw,
+        exceptionsRaw,
+        blockedKeywordsRaw,
+        allowlistExemptsKeywords,
+        safeSearch,
+        youtubeMode,
+        lockedPrivateDnsHost,
+        browserDohMode,
+        browserDohTemplate,
+        adultPackEnabled,
+        subAdult,
+        subProxies,
+        subAiNsfw,
+        subAnonViewers,
+        exportedAtIso,
+        contextBrainEnabled,
+        brainStrictTopicsRaw,
+        brainAllowedContextNotesRaw,
+        "");
+  }
+
+  public static String exportToJson(
+      String blockedUrlsRaw,
+      String exceptionsRaw,
+      String blockedKeywordsRaw,
+      boolean allowlistExemptsKeywords,
+      boolean safeSearch,
+      int youtubeMode,
+      String lockedPrivateDnsHost,
+      String browserDohMode,
+      String browserDohTemplate,
+      boolean adultPackEnabled,
+      boolean subAdult,
+      boolean subProxies,
+      boolean subAiNsfw,
+      boolean subAnonViewers,
+      String exportedAtIso,
+      boolean contextBrainEnabled,
+      String brainStrictTopicsRaw,
+      String brainAllowedContextNotesRaw,
+      String cascadeBlockedSitesRaw)
+      throws JSONException {
+    List<String> cascadeBlockedSites = new ArrayList<>();
+    for (String entry : canonicalSplit(cascadeBlockedSitesRaw)) {
+      if (!"*".equals(entry)) {
+        cascadeBlockedSites.add(entry);
+      }
+    }
+    List<String> unionBlockedSites = new ArrayList<>(canonicalSplit(blockedUrlsRaw));
+    unionBlockedSites.addAll(cascadeBlockedSites);
+    List<String> blockedSites = canonicalList(unionBlockedSites);
     List<String> allowedSites = new ArrayList<>();
     List<String> ignoredKeywords = new ArrayList<>();
     for (String entry : canonicalSplit(exceptionsRaw)) {
@@ -147,6 +198,7 @@ public final class PortableWebRulesHelper {
     root.put("exportedAt", exportedAtIso != null ? exportedAtIso : "");
     root.put("sourcePlatform", "android");
     root.put("blockedSites", new JSONArray(blockedSites));
+    root.put("cascadeBlockedSites", new JSONArray(cascadeBlockedSites));
     root.put("allowedSites", new JSONArray(allowedSites));
     root.put("blockedKeywords", new JSONArray(blockedKeywords));
     root.put("ignoredKeywords", new JSONArray(ignoredKeywords));
@@ -198,7 +250,31 @@ public final class PortableWebRulesHelper {
     }
 
     JSONObject out = new JSONObject();
-    out.put("browser_url_blocklist", joinLines(readCanonicalArray(src.optJSONArray("blockedSites"))));
+    boolean hasCascadeKey =
+        src.has("cascadeBlockedSites") || src.has("fleeHosts") || src.has("fleeDomains");
+    List<String> cascadeMerged = new ArrayList<>();
+    cascadeMerged.addAll(readCanonicalArray(src.optJSONArray("cascadeBlockedSites")));
+    cascadeMerged.addAll(readCanonicalArray(src.optJSONArray("fleeHosts")));
+    cascadeMerged.addAll(readCanonicalArray(src.optJSONArray("fleeDomains")));
+    List<String> cascadeSites = new ArrayList<>();
+    Set<String> cascadeLower = new HashSet<>();
+    for (String entry : canonicalList(cascadeMerged)) {
+      if (!"*".equals(entry)) {
+        cascadeSites.add(entry);
+        cascadeLower.add(entry.toLowerCase(Locale.ROOT));
+      }
+    }
+
+    List<String> directSites = new ArrayList<>();
+    for (String entry : readCanonicalArray(src.optJSONArray("blockedSites"))) {
+      if (!cascadeLower.contains(entry.toLowerCase(Locale.ROOT))) {
+        directSites.add(entry);
+      }
+    }
+    out.put("browser_url_blocklist", joinLines(directSites));
+    if (hasCascadeKey) {
+      out.put("cascade_blocked_sites", joinLines(cascadeSites));
+    }
 
     List<String> mergedExceptions = new ArrayList<>();
     mergedExceptions.addAll(readCanonicalArray(src.optJSONArray("allowedSites")));

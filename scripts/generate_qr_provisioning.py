@@ -171,7 +171,7 @@ def find_default_apk(flavor="direct"):
                 return os.path.join(folder, matches[0])
         except OSError:
             pass
-    return f"CoreDPC-v9.6.0-{flavor}.apk"
+    return f"CoreDPC-v9.7.0-{flavor}.apk"
 
 
 def main():

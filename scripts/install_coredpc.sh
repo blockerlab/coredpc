@@ -394,7 +394,7 @@ for rel in rels:
     fi
   fi
   if [ -z "$APK_URL" ] || [[ ! "$APK_URL" =~ ^https:// ]]; then
-    APK_NAME="CoreDPC-v9.6.0-${FLAVOR}.apk"
+    APK_NAME="CoreDPC-v9.7.0-${FLAVOR}.apk"
     APK_URL="https://gitlab.com/$GITLAB_REPO/-/releases/permalink/latest/downloads/$APK_NAME"
   fi
   if [ -n "$APK_NAME" ] && is_zip_or_apk "$COREDPC_HOME/downloads/$APK_NAME" 500000; then

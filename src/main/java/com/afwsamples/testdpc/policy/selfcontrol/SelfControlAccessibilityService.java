@@ -302,6 +302,12 @@ public class SelfControlAccessibilityService extends AccessibilityService {
   private static String sCachedUrlBlocklistSig = null;
   private static CompiledKeywordIndex sCachedUrlBlocklistIndex = null;
 
+  private static String sCachedDirectUrlBlocklistSig = null;
+  private static CompiledKeywordIndex sCachedDirectUrlBlocklistIndex = null;
+
+  private static String sCachedCascadeUrlBlocklistSig = null;
+  private static CompiledKeywordIndex sCachedCascadeUrlBlocklistIndex = null;
+
   private static String sCachedSettingsSectionsRaw = null;
   private static CompiledKeywordIndex sCachedSettingsSectionsIndex = null;
 
@@ -1642,63 +1648,239 @@ public class SelfControlAccessibilityService extends AccessibilityService {
     return "Unsafe page content";
   }
 
-  private CompiledKeywordIndex getUrlBlocklistIndex() {
-    String rawUrls = SelfControlManager.getBrowserUrlBlocklistRaw(this);
-    boolean asKeywords = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this);
-    String excRaw = SelfControlManager.getBuiltinPackExceptionsRaw(this);
-    String sig = rawUrls + "||" + asKeywords + "||" + excRaw;
-    if (!TextUtils.equals(sig, sCachedUrlBlocklistSig) || sCachedUrlBlocklistIndex == null) {
-      sCachedUrlBlocklistSig = sig;
-      CompiledKeywordIndex idx = new CompiledKeywordIndex();
-      List<String> urls = SelfControlManager.getBrowserUrlBlocklist(this);
-      if (!urls.isEmpty()) {
-        Set<String> exceptions = SelfControlManager.getBuiltinPackExceptionsSet(this);
-        Set<String> roots = new HashSet<>();
-        Set<String> subs = new HashSet<>();
-        for (String u : urls) {
-          String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
-          if ("*".equals(rawLower)) {
-            // Standalone '*' is Allowlist-Only Web Mode, enforced directly against active URLs.
-            continue;
-          }
-          String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
-          String normPatLower = normPat.toLowerCase(Locale.ROOT);
-          String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
-          if (clean.isEmpty()
-              || exceptions.contains(rawLower)
-              || exceptions.contains(clean)
-              || (!normPatLower.isEmpty() && exceptions.contains(normPatLower))) {
-            continue;
-          }
-          if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
-            // Preserve subpage path rules (e.g. reddit.com/r/shorts) rather than blocking whole host.
-            idx.addPathRule(normPatLower);
-            continue;
-          }
-          if (clean.contains(".")) {
-            roots.add(clean);
-            subs.add(clean);
-            if (asKeywords) {
-              String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
-              int dot = hostNoWww.indexOf('.');
-              if (dot > 0) {
-                String stem = hostNoWww.substring(0, dot);
-                if (SelfControlManager.shouldIndexUrlStemAsKeyword(stem)
-                    && !exceptions.contains(stem)) {
-                  idx.addRule(stem);
-                }
+  static CompiledKeywordIndex buildDirectUrlBlocklistIndex(
+      List<String> directUrls, Set<String> exceptions) {
+    CompiledKeywordIndex idx = new CompiledKeywordIndex();
+    Set<String> exc = exceptions != null ? exceptions : Collections.emptySet();
+    if (directUrls != null && !directUrls.isEmpty()) {
+      Set<String> roots = new HashSet<>();
+      Set<String> subs = new HashSet<>();
+      for (String u : directUrls) {
+        String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+        if ("*".equals(rawLower)) {
+          continue;
+        }
+        String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
+        String normPatLower = normPat.toLowerCase(Locale.ROOT);
+        String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
+        if (clean.isEmpty()
+            || exc.contains(rawLower)
+            || exc.contains(clean)
+            || (!normPatLower.isEmpty() && exc.contains(normPatLower))) {
+          continue;
+        }
+        if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
+          idx.addPathRule(normPatLower);
+          continue;
+        }
+        if (clean.contains(".")) {
+          roots.add(clean);
+          subs.add(clean);
+        }
+      }
+      idx.addDomainPack(roots, subs, null);
+    }
+    idx.setIgnoredKeywords(exc);
+    return idx;
+  }
+
+  static CompiledKeywordIndex buildCascadeAndScreenUrlIndex(
+      List<String> directUrls,
+      List<String> cascadeUrls,
+      boolean asKeywords,
+      Set<String> exceptions) {
+    CompiledKeywordIndex idx = new CompiledKeywordIndex();
+    Set<String> exc = exceptions != null ? exceptions : Collections.emptySet();
+    boolean hasAny = false;
+    Set<String> roots = new HashSet<>();
+    Set<String> subs = new HashSet<>();
+
+    if (cascadeUrls != null && !cascadeUrls.isEmpty()) {
+      hasAny = true;
+      for (String u : cascadeUrls) {
+        String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+        if ("*".equals(rawLower)) {
+          continue;
+        }
+        String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
+        String normPatLower = normPat.toLowerCase(Locale.ROOT);
+        String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
+        if (clean.isEmpty()
+            || exc.contains(rawLower)
+            || exc.contains(clean)
+            || (!normPatLower.isEmpty() && exc.contains(normPatLower))) {
+          continue;
+        }
+        if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
+          idx.addPathRule(normPatLower);
+          continue;
+        }
+        if (clean.contains(".")) {
+          roots.add(clean);
+          subs.add(clean);
+          if (asKeywords) {
+            String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
+            int dot = hostNoWww.indexOf('.');
+            if (dot > 0) {
+              String stem = hostNoWww.substring(0, dot);
+              if (SelfControlManager.shouldIndexUrlStemAsKeyword(stem) && !exc.contains(stem)) {
+                idx.addRule(stem);
               }
             }
-          } else {
-            idx.addRule(clean);
           }
+        } else {
+          idx.addRule(clean);
         }
-        idx.addDomainPack(roots, subs, null);
-        // Also detect Chromium's ERR_BLOCKED_BY_ADMINISTRATOR page so browser URL blocks are logged
-        idx.addRule("err_blocked_by_administrator");
       }
-      idx.setIgnoredKeywords(SelfControlManager.getBuiltinPackExceptionsSet(this));
-      sCachedUrlBlocklistIndex = idx;
+    }
+
+    if (directUrls != null && !directUrls.isEmpty()) {
+      hasAny = true;
+      for (String u : directUrls) {
+        String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+        if ("*".equals(rawLower)) {
+          continue;
+        }
+        String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
+        String normPatLower = normPat.toLowerCase(Locale.ROOT);
+        String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
+        if (clean.isEmpty()
+            || exc.contains(rawLower)
+            || exc.contains(clean)
+            || (!normPatLower.isEmpty() && exc.contains(normPatLower))) {
+          continue;
+        }
+        if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
+          continue;
+        }
+        if (clean.contains(".")) {
+          if (asKeywords) {
+            String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
+            int dot = hostNoWww.indexOf('.');
+            if (dot > 0) {
+              String stem = hostNoWww.substring(0, dot);
+              if (SelfControlManager.shouldIndexUrlStemAsKeyword(stem) && !exc.contains(stem)) {
+                idx.addRule(stem);
+              }
+            }
+          }
+        } else {
+          idx.addRule(clean);
+        }
+      }
+    }
+
+    if (hasAny) {
+      idx.addDomainPack(roots, subs, null);
+      // Also detect Chromium's ERR_BLOCKED_BY_ADMINISTRATOR page so browser URL blocks are logged
+      idx.addRule("err_blocked_by_administrator");
+    }
+    idx.setIgnoredKeywords(exc);
+    return idx;
+  }
+
+  static CompiledKeywordIndex buildAllCustomUrlIndex(
+      List<String> directUrls,
+      List<String> cascadeUrls,
+      boolean asKeywords,
+      Set<String> exceptions) {
+    CompiledKeywordIndex idx = new CompiledKeywordIndex();
+    Set<String> exc = exceptions != null ? exceptions : Collections.emptySet();
+    List<String> combined = SelfControlManager.mergeCustomBlockedUrlLists(directUrls, cascadeUrls);
+    if (!combined.isEmpty()) {
+      Set<String> roots = new HashSet<>();
+      Set<String> subs = new HashSet<>();
+      for (String u : combined) {
+        String rawLower = u != null ? u.trim().toLowerCase(Locale.ROOT) : "";
+        if ("*".equals(rawLower)) {
+          continue;
+        }
+        String normPat = SelfControlManager.normalizeUrlPatternForPolicy(u);
+        String normPatLower = normPat.toLowerCase(Locale.ROOT);
+        String clean = SelfControlManager.normalizeBlockedUrlEntry(u);
+        if (clean.isEmpty()
+            || exc.contains(rawLower)
+            || exc.contains(clean)
+            || (!normPatLower.isEmpty() && exc.contains(normPatLower))) {
+          continue;
+        }
+        if (!normPatLower.isEmpty() && (normPatLower.contains("/") || normPatLower.contains("?"))) {
+          idx.addPathRule(normPatLower);
+          continue;
+        }
+        if (clean.contains(".")) {
+          roots.add(clean);
+          subs.add(clean);
+          if (asKeywords) {
+            String hostNoWww = clean.startsWith("www.") ? clean.substring(4) : clean;
+            int dot = hostNoWww.indexOf('.');
+            if (dot > 0) {
+              String stem = hostNoWww.substring(0, dot);
+              if (SelfControlManager.shouldIndexUrlStemAsKeyword(stem) && !exc.contains(stem)) {
+                idx.addRule(stem);
+              }
+            }
+          }
+        } else {
+          idx.addRule(clean);
+        }
+      }
+      idx.addDomainPack(roots, subs, null);
+      // Also detect Chromium's ERR_BLOCKED_BY_ADMINISTRATOR page so browser URL blocks are logged
+      idx.addRule("err_blocked_by_administrator");
+    }
+    idx.setIgnoredKeywords(exc);
+    return idx;
+  }
+
+  private CompiledKeywordIndex getDirectUrlBlocklistIndex() {
+    String rawUrls = SelfControlManager.getBrowserUrlBlocklistRaw(this);
+    String excRaw = SelfControlManager.getBuiltinPackExceptionsRaw(this);
+    String sig = rawUrls + "||" + excRaw;
+    if (!TextUtils.equals(sig, sCachedDirectUrlBlocklistSig)
+        || sCachedDirectUrlBlocklistIndex == null) {
+      sCachedDirectUrlBlocklistSig = sig;
+      sCachedDirectUrlBlocklistIndex =
+          buildDirectUrlBlocklistIndex(
+              SelfControlManager.getBrowserUrlBlocklist(this),
+              SelfControlManager.getBuiltinPackExceptionsSet(this));
+    }
+    return sCachedDirectUrlBlocklistIndex;
+  }
+
+  private CompiledKeywordIndex getCascadeAndScreenUrlIndex() {
+    String rawUrls = SelfControlManager.getBrowserUrlBlocklistRaw(this);
+    String rawCascade = SelfControlManager.getCascadeBlockedSitesRaw(this);
+    boolean asKeywords = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this);
+    String excRaw = SelfControlManager.getBuiltinPackExceptionsRaw(this);
+    String sig = rawUrls + "||" + rawCascade + "||" + asKeywords + "||" + excRaw;
+    if (!TextUtils.equals(sig, sCachedCascadeUrlBlocklistSig)
+        || sCachedCascadeUrlBlocklistIndex == null) {
+      sCachedCascadeUrlBlocklistSig = sig;
+      sCachedCascadeUrlBlocklistIndex =
+          buildCascadeAndScreenUrlIndex(
+              SelfControlManager.getBrowserUrlBlocklist(this),
+              SelfControlManager.getCascadeBlockedSites(this),
+              asKeywords,
+              SelfControlManager.getBuiltinPackExceptionsSet(this));
+    }
+    return sCachedCascadeUrlBlocklistIndex;
+  }
+
+  private CompiledKeywordIndex getUrlBlocklistIndex() {
+    String rawUrls = SelfControlManager.getBrowserUrlBlocklistRaw(this);
+    String rawCascade = SelfControlManager.getCascadeBlockedSitesRaw(this);
+    boolean asKeywords = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(this);
+    String excRaw = SelfControlManager.getBuiltinPackExceptionsRaw(this);
+    String sig = rawUrls + "||" + rawCascade + "||" + asKeywords + "||" + excRaw;
+    if (!TextUtils.equals(sig, sCachedUrlBlocklistSig) || sCachedUrlBlocklistIndex == null) {
+      sCachedUrlBlocklistSig = sig;
+      sCachedUrlBlocklistIndex =
+          buildAllCustomUrlIndex(
+              SelfControlManager.getBrowserUrlBlocklist(this),
+              SelfControlManager.getCascadeBlockedSites(this),
+              asKeywords,
+              SelfControlManager.getBuiltinPackExceptionsSet(this));
     }
     return sCachedUrlBlocklistIndex;
   }
@@ -3911,9 +4093,11 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       // subpage allowlist & Allowlist-Only ('*') checks
       String activePageUrl = "";
       boolean usedStaleUrlFallback = false;
+      boolean seenBrowserUrlNode = false;
       if (isBrowser) {
         boolean[] seenUrlNode = new boolean[] {false};
         activePageUrl = extractUnfocusedBrowserUrlFromTree(scanRoot, seenUrlNode);
+        seenBrowserUrlNode = seenUrlNode[0];
         long nowUrlMs = System.currentTimeMillis();
         if (!activePageUrl.isEmpty()) {
           mLastKnownBrowserPkg = pkg;
@@ -3983,7 +4167,7 @@ public class SelfControlAccessibilityService extends AccessibilityService {
         int allowScore = SelfControlManager.getUrlPatternSpecificity(matchedAllowRule);
         int blockScore =
             SelfControlManager.findLongestBlockedUrlMatchLength(
-                activePageUrl, SelfControlManager.getBrowserUrlBlocklist(this));
+                activePageUrl, SelfControlManager.getEffectiveCustomBlockedUrls(this));
         if (allowScore >= blockScore) {
           suppressedUrlTokens =
               SelfControlManager.buildAllowlistSuppressionTokens(
@@ -4000,15 +4184,42 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             SelfControlManager.buildAllowlistSuppressionTokens(matchedAllowRule, false);
       }
 
-      // 4b. Check Custom Website URL Blocklist (also checked before search-box focus exemption so
-      // blocked websites with focused search inputs are always blocked immediately)
-      CompiledKeywordIndex urlIdx = getUrlBlocklistIndex();
-      if (!urlIdx.isEmpty) {
-        String matchedUrl =
+      // 4b-1. Check Direct-Only Custom Website URL Blocklist against active URL / native chrome
+      // (never triggers on links/embeds inside unrelated WebView DOM pages).
+      CompiledKeywordIndex directIdx = getDirectUrlBlocklistIndex();
+      if (!directIdx.isEmpty) {
+        String matchedDirect = null;
+        if (!activePageUrl.isEmpty()) {
+          matchedDirect = directIdx.match(activePageUrl, suppressedUrlTokens);
+        } else if ((isBrowser && !seenBrowserUrlNode) || (!isBrowser && scanRoot != root)) {
+          // Unrecognized third-party browser URL bar or in-app WebView without extras("url"):
+          // scan only native chrome/toolbar outside the WebView DOM (never webpage body links).
+          matchedDirect =
+              findCompiledMatchInTree(
+                  root, directIdx, true, 0, pkg, searchCtx, suppressedUrlTokens, true);
+        }
+        if (matchedDirect != null) {
+          triggerSmartExit(
+              pkg, "Website URL Blocklist triggered", matchedDirect, forceHomeOnBlock);
+          return true;
+        }
+      }
+
+      // 4b-2. Check Cascade-Blocked Websites (host + any page loading/linking to them),
+      // optional 5+ letter brand stems, and Chromium ERR_BLOCKED_BY_ADMINISTRATOR pages.
+      CompiledKeywordIndex cascadeIdx = getCascadeAndScreenUrlIndex();
+      if (!cascadeIdx.isEmpty) {
+        String matchedCascade =
             findCompiledMatchInTree(
-                scanRoot, urlIdx, true, 0, pkg, searchCtx, suppressedUrlTokens);
-        if (matchedUrl != null) {
-          triggerSmartExit(pkg, "Website URL Blocklist triggered", matchedUrl, forceHomeOnBlock);
+                scanRoot, cascadeIdx, true, 0, pkg, searchCtx, suppressedUrlTokens);
+        if (matchedCascade != null) {
+          boolean isAdminErr = "err_blocked_by_administrator".equalsIgnoreCase(matchedCascade);
+          boolean isDomainOrPath = matchedCascade.contains(".") || matchedCascade.contains("/");
+          String reason =
+              (!isAdminErr && isDomainOrPath)
+                  ? "Cascade Block: page loads or links to blocked site"
+                  : "Website URL Blocklist triggered";
+          triggerSmartExit(pkg, reason, matchedCascade, forceHomeOnBlock);
           return true;
         }
       }
@@ -7124,6 +7335,19 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       String pkg,
       SearchScanContext searchCtx,
       Set<String> suppressedMatches) {
+    return findCompiledMatchInTree(
+        node, index, clearEditableOnMatch, depth, pkg, searchCtx, suppressedMatches, false);
+  }
+
+  private String findCompiledMatchInTree(
+      AccessibilityNodeInfo node,
+      CompiledKeywordIndex index,
+      boolean clearEditableOnMatch,
+      int depth,
+      String pkg,
+      SearchScanContext searchCtx,
+      Set<String> suppressedMatches,
+      boolean skipWebViewDom) {
     SearchScanContext effectiveCtx = searchCtx != null ? searchCtx : SearchScanContext.EMPTY;
     int[] budget = new int[] {3000};
     StringBuilder inlineFlowSb = new StringBuilder(512);
@@ -7138,7 +7362,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
             inlineFlowSb,
             pkg,
             effectiveCtx,
-            suppressedMatches);
+            suppressedMatches,
+            skipWebViewDom);
     if (directHit != null) {
       return directHit;
     }
@@ -7164,7 +7389,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
       StringBuilder inlineFlowSb,
       String windowPkg,
       SearchScanContext searchCtx,
-      Set<String> suppressedMatches) {
+      Set<String> suppressedMatches,
+      boolean skipWebViewDom) {
     if (node == null || depth > 64 || budget[0] <= 0) {
       return null;
     }
@@ -7221,6 +7447,9 @@ public class SelfControlAccessibilityService extends AccessibilityService {
           currentInWebView = true;
         }
       }
+    }
+    if (skipWebViewDom && currentInWebView) {
+      return null;
     }
 
     boolean isBlock = isWebBlockBoundaryNode(node);
@@ -7352,7 +7581,8 @@ public class SelfControlAccessibilityService extends AccessibilityService {
                 inlineFlowSb,
                 windowPkg,
                 searchCtx,
-                suppressedMatches);
+                suppressedMatches,
+                skipWebViewDom);
         child.recycle();
         if (found != null) {
           return found;

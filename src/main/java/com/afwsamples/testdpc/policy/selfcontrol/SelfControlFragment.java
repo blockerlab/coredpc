@@ -1288,12 +1288,15 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     }
     if (mBlockedKeywordsPreference != null) {
       List<String> kws = SelfControlManager.getBlockedKeywords(context);
+      int cascadeCount = SelfControlManager.getCascadeBlockedSites(context).size();
       SelfControlManager.UrlBlocklistQuotaInfo quota =
           SelfControlManager.getUrlBlocklistQuotaInfo(context);
       String urlStr =
           quota.customCount == 0
               ? "Websites: 0"
-              : ("Websites: " + quota.customCount);
+              : ("Websites: "
+                  + quota.customCount
+                  + (cascadeCount > 0 ? " (" + cascadeCount + " cascade)" : ""));
       String kwStr =
           kws.isEmpty() ? "Keywords: 0" : ("Keywords: " + kws.size());
       mBlockedKeywordsPreference.setSummary(
@@ -2224,11 +2227,10 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createInfoBanner(
             activity,
-            "🌐 What You Can Block Here",
-            "• Whole website:  reddit.com  (also blocks m.reddit.com, old.reddit.com, etc.)\n"
-                + "• One section of a site:  reddit.com/r/shorts  (blocks only that section and pages inside it)\n"
-                + "• Only that exact web address:  .example.com  (without blocking subdomains)\n"
-                + "• Block ALL websites except your whitelist:  Enter  *  here, then list only allowed sites under Allowed Websites, Pages & Ignored Words."));
+            "🌐 Cascade Block vs Direct-Only Sites",
+            "• Cascade Block (Recommended): Blocks the site itself AND any other page that embeds, loads, or links to it (best for adult & proxy hosts).\n"
+                + "• Direct-Only Sites: Blocks visiting that address directly without triggering on links inside other pages.\n"
+                + "• Subpage: reddit.com/r/shorts • Exact host: .example.com • Allowlist-Only Web: enter * in Direct-Only."));
 
     final boolean[] asKeywordsState = {
       SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity)
@@ -2244,12 +2246,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               asKeywordsState[0] = isChecked;
             }));
 
+    TextView cascadeLabel = new TextView(activity);
+    cascadeLabel.setText("Cascade Block Sites (Recommended)");
+    cascadeLabel.setTextSize(14f);
+    cascadeLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    cascadeLabel.setPadding(0, 12, 0, 4);
+    sc.body.addView(cascadeLabel);
+
+    final EditText cascadeInput =
+        SelfControlDialogUi.createStyledInput(
+            activity,
+            "e.g. adultcdn.example, proxy.example (blocks site + any page loading/linking to it)",
+            SelfControlManager.getCascadeBlockedSitesRaw(activity));
+    cascadeInput.setMinLines(3);
+    sc.body.addView(cascadeInput);
+
+    TextView directLabel = new TextView(activity);
+    directLabel.setText("Direct-Only Blocked Sites");
+    directLabel.setTextSize(14f);
+    directLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+    directLabel.setPadding(0, 12, 0, 4);
+    sc.body.addView(directLabel);
+
     final EditText input =
         SelfControlDialogUi.createStyledInput(
             activity,
             "e.g. reddit.com/r/shorts, twitter.com, or * (block all except whitelist)",
             SelfControlManager.getBrowserUrlBlocklistRaw(activity));
-    input.setMinLines(4);
+    input.setMinLines(3);
     sc.body.addView(input);
 
     new AlertDialog.Builder(activity)
@@ -2262,7 +2286,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
               if (asKeywordsState[0] != prevKw) {
                 requestUpdateUrlBlocklistAsKeywords(asKeywordsState[0]);
               }
-              requestUpdateUrlBlocklist(input.getText().toString());
+              requestUpdateCustomWebsiteLists(
+                  input.getText().toString(), cascadeInput.getText().toString());
             })
         .setNeutralButton(
             "Append .txt File…",
@@ -2276,71 +2301,186 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
         .show();
   }
 
-  private void requestUpdateUrlBlocklist(String newRaw) {
-    Activity activity = getActivity();
-    if (!isHostAlive(activity)) {
-      return;
-    }
-    List<String> currentList = SelfControlManager.getBrowserUrlBlocklist(activity);
-    Set<String> currentLower = new HashSet<>();
-    for (String item : currentList) {
-      if (item != null) {
-        String lower = item.trim().toLowerCase(Locale.ROOT);
-        if (!lower.isEmpty()) {
-          currentLower.add(lower);
-        }
-      }
-    }
-    Set<String> newSet = new HashSet<>();
+  private static String sanitizeWebsiteListRaw(
+      String raw, Set<String> lowerOut, boolean moveWildcardToDirect, List<String> wildcardOut) {
     StringBuilder sanitized = new StringBuilder();
-    for (String part : newRaw.split("[,\\n\\r]+")) {
+    if (raw == null) {
+      return "";
+    }
+    for (String part : raw.split("[,\\n\\r]+")) {
       String trimmed = part.trim();
       if (!trimmed.isEmpty() && !trimmed.startsWith("#") && !trimmed.startsWith("//")) {
         String lowerPart = trimmed.toLowerCase(Locale.ROOT);
-        // Strip http:// or https:// if entered
         if (lowerPart.startsWith("https://")) {
           trimmed = trimmed.substring(8);
         } else if (lowerPart.startsWith("http://")) {
           trimmed = trimmed.substring(7);
         }
-        // Strip trailing slash on simple hostnames
         if (trimmed.endsWith("/") && !trimmed.contains("/*")) {
           trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         if (!trimmed.isEmpty()) {
-          newSet.add(trimmed.toLowerCase(Locale.ROOT));
-          if (sanitized.length() > 0) {
-            sanitized.append("\n");
+          if (moveWildcardToDirect && "*".equals(trimmed)) {
+            if (wildcardOut != null) {
+              wildcardOut.add("*");
+            }
+            continue;
           }
-          sanitized.append(trimmed);
+          String normLower = trimmed.toLowerCase(Locale.ROOT);
+          if (lowerOut.add(normLower)) {
+            if (sanitized.length() > 0) {
+              sanitized.append("\n");
+            }
+            sanitized.append(trimmed);
+          }
         }
       }
     }
-    String cleanRaw = sanitized.toString();
-    boolean isTightening = newSet.containsAll(currentLower);
-    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
-    int delayMin =
-        SelfControlManager.getEffectiveDelayMinutesForAction(
-            activity, SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "");
+    return sanitized.toString();
+  }
 
-    if ((isTightening && instantAllowed) || delayMin == 0) {
-      SelfControlManager.setBrowserUrlBlocklistDirect(activity, cleanRaw);
-      Toast.makeText(activity, "Browser & WebView URL blocklist updated", Toast.LENGTH_SHORT)
-          .show();
-    } else {
-      String urlPrefix =
-          newSet.containsAll(currentLower)
-              ? "Block Websites"
-              : (currentLower.containsAll(newSet) ? "Unblock Websites" : "Update URL Blocklist");
-      String pendingTitle =
-          SelfControlManager.buildDescriptivePendingTitle(
-              getString(R.string.self_control_pending_url_blocklist),
-              urlPrefix,
-              currentLower,
-              newSet,
-              null);
-      confirmAndQueuePendingChange(
-          SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "", cleanRaw, pendingTitle);
+  private static Set<String> lowerSetFromList(List<String> list) {
+    Set<String> out = new HashSet<>();
+    if (list != null) {
+      for (String item : list) {
+        if (item != null) {
+          String lower = item.trim().toLowerCase(Locale.ROOT);
+          if (!lower.isEmpty()) {
+            out.add(lower);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  private void requestUpdateUrlBlocklist(String newRaw) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    requestUpdateCustomWebsiteLists(newRaw, SelfControlManager.getCascadeBlockedSitesRaw(activity));
+  }
+
+  private void requestUpdateCascadeBlockedSites(String newCascadeRaw) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    requestUpdateCustomWebsiteLists(
+        SelfControlManager.getBrowserUrlBlocklistRaw(activity), newCascadeRaw);
+  }
+
+  private void requestUpdateCustomWebsiteLists(String newDirectRaw, String newCascadeRaw) {
+    Activity activity = getActivity();
+    if (!isHostAlive(activity)) {
+      return;
+    }
+    Set<String> currentDirectLower =
+        lowerSetFromList(SelfControlManager.getBrowserUrlBlocklist(activity));
+    Set<String> currentCascadeLower =
+        lowerSetFromList(SelfControlManager.getCascadeBlockedSites(activity));
+
+    Set<String> newCascadeLower = new HashSet<>();
+    List<String> rescuedWildcards = new ArrayList<>();
+    String cleanCascadeRaw =
+        sanitizeWebsiteListRaw(newCascadeRaw, newCascadeLower, true, rescuedWildcards);
+
+    String directWithWildcards = newDirectRaw != null ? newDirectRaw : "";
+    if (!rescuedWildcards.isEmpty()) {
+      directWithWildcards =
+          TextUtils.isEmpty(directWithWildcards) ? "*" : (directWithWildcards + "\n*");
+    }
+    Set<String> parsedDirectLower = new HashSet<>();
+    String rawDirectClean =
+        sanitizeWebsiteListRaw(directWithWildcards, parsedDirectLower, false, null);
+
+    // Keep Direct-Only and Cascade cleanly partitioned without duplicates.
+    Set<String> newDirectLower = new HashSet<>();
+    StringBuilder directDedupSb = new StringBuilder();
+    if (!TextUtils.isEmpty(rawDirectClean)) {
+      for (String entry : rawDirectClean.split("\\n+")) {
+        String trimmed = entry.trim();
+        if (!trimmed.isEmpty()) {
+          String lower = trimmed.toLowerCase(Locale.ROOT);
+          if (!newCascadeLower.contains(lower) && newDirectLower.add(lower)) {
+            if (directDedupSb.length() > 0) {
+              directDedupSb.append("\n");
+            }
+            directDedupSb.append(trimmed);
+          }
+        }
+      }
+    }
+    String cleanDirectRaw = directDedupSb.toString();
+
+    boolean directChanged = !newDirectLower.equals(currentDirectLower);
+    boolean cascadeChanged = !newCascadeLower.equals(currentCascadeLower);
+    if (!directChanged && !cascadeChanged) {
+      return;
+    }
+
+    boolean instantAllowed = SelfControlManager.isInstantTighteningAllowed(activity);
+
+    if (cascadeChanged) {
+      boolean cascadeTightening =
+          SelfControlManager.isCascadeBlockedSitesTightening(currentCascadeLower, newCascadeLower);
+      int cascadeDelayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_CASCADE_BLOCKED_SITES, "");
+      if ((cascadeTightening && instantAllowed) || cascadeDelayMin == 0) {
+        SelfControlManager.setCascadeBlockedSitesDirect(activity, cleanCascadeRaw);
+        Toast.makeText(activity, "Cascade-blocked websites updated", Toast.LENGTH_SHORT).show();
+      } else {
+        String cascadePrefix =
+            cascadeTightening
+                ? "Cascade-Block Websites"
+                : (currentCascadeLower.containsAll(newCascadeLower)
+                    ? "Remove Cascade-Blocked Websites"
+                    : "Update Cascade-Blocked Websites");
+        String pendingTitle =
+            SelfControlManager.buildDescriptivePendingTitle(
+                getString(R.string.self_control_pending_cascade_blocklist),
+                cascadePrefix,
+                currentCascadeLower,
+                newCascadeLower,
+                null);
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_CASCADE_BLOCKED_SITES,
+            "",
+            cleanCascadeRaw,
+            pendingTitle);
+      }
+    }
+
+    if (directChanged) {
+      boolean directTightening =
+          SelfControlManager.isDirectUrlBlocklistTightening(
+              currentDirectLower, newDirectLower, newCascadeLower);
+      int directDelayMin =
+          SelfControlManager.getEffectiveDelayMinutesForAction(
+              activity, SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "");
+      if ((directTightening && instantAllowed) || directDelayMin == 0) {
+        SelfControlManager.setBrowserUrlBlocklistDirect(activity, cleanDirectRaw);
+        Toast.makeText(activity, "Browser & WebView URL blocklist updated", Toast.LENGTH_SHORT)
+            .show();
+      } else {
+        String urlPrefix =
+            newDirectLower.containsAll(currentDirectLower)
+                ? "Block Websites"
+                : (currentDirectLower.containsAll(newDirectLower)
+                    ? "Unblock Websites"
+                    : "Update URL Blocklist");
+        String pendingTitle =
+            SelfControlManager.buildDescriptivePendingTitle(
+                getString(R.string.self_control_pending_url_blocklist),
+                urlPrefix,
+                currentDirectLower,
+                newDirectLower,
+                null);
+        confirmAndQueuePendingChange(
+            SelfControlManager.ACTION_TYPE_SET_URL_BLOCKLIST, "", cleanDirectRaw, pendingTitle);
+      }
     }
     refreshAllUi();
   }
@@ -6636,6 +6776,7 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
       return;
     }
     List<String> kws = SelfControlManager.getBlockedKeywords(activity);
+    int cascadeCount = SelfControlManager.getCascadeBlockedSites(activity).size();
     boolean urlAsKw = SelfControlManager.isUrlBlocklistAsKeywordsEnabled(activity);
     SelfControlManager.UrlBlocklistQuotaInfo quota =
         SelfControlManager.getUrlBlocklistQuotaInfo(activity);
@@ -6680,13 +6821,25 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     easyInput.setMinLines(2);
     sc.body.addView(easyInput);
 
+    final boolean[] cascadeOnAdd = {true};
+    sc.body.addView(
+        SelfControlDialogUi.createSwitchCard(
+            activity,
+            "Cascade Block — Block Host Pages Too (Recommended)",
+            "Also blocks any website that embeds, loads, or links to added domains (best for adult & proxy hosts). Turn OFF to block direct visits only.",
+            cascadeOnAdd[0],
+            (btn, isChecked) -> {
+              btn.setChecked(isChecked);
+              cascadeOnAdd[0] = isChecked;
+            }));
+
     final AlertDialog[] dlgRef = new AlertDialog[1];
 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
             "➕ Add & Auto-Route Now",
-            "Entries with '.' (domains/URLs/subpages) or '*' (Allowlist-Only Web) go to Website URL Blocklist; plain words go to On-Screen Keywords.",
+            "Entries with '.' (domains/URLs/subpages) go to Website Blocklist (Cascade if ON); '*' goes to Direct-Only Allowlist-Only Web; plain words go to On-Screen Keywords.",
             true,
             () -> {
               String raw = easyInput.getText().toString().trim();
@@ -6696,7 +6849,8 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                     .show();
                 return;
               }
-              List<String> newUrls = new ArrayList<>();
+              List<String> newDirectUrls = new ArrayList<>();
+              List<String> newCascadeUrls = new ArrayList<>();
               List<String> newKws = new ArrayList<>();
               for (String part : raw.split("[,\\n\\r]+")) {
                 String trimmed = part.trim();
@@ -6711,19 +6865,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                 if (trimmed.endsWith("/") && !trimmed.contains("/*")) {
                   trimmed = trimmed.substring(0, trimmed.length() - 1);
                 }
-                if ("*".equals(trimmed) || (!trimmed.contains(" ") && trimmed.contains("."))) {
-                  newUrls.add(trimmed);
+                if ("*".equals(trimmed)) {
+                  newDirectUrls.add(trimmed);
+                } else if (!trimmed.contains(" ") && trimmed.contains(".")) {
+                  if (cascadeOnAdd[0]) {
+                    newCascadeUrls.add(trimmed);
+                  } else {
+                    newDirectUrls.add(trimmed);
+                  }
                 } else {
                   newKws.add(trimmed.toLowerCase(Locale.ROOT));
                 }
               }
-              if (!newUrls.isEmpty()) {
-                String existingUrls = SelfControlManager.getBrowserUrlBlocklistRaw(activity);
-                String combinedUrls =
-                    TextUtils.isEmpty(existingUrls)
-                        ? TextUtils.join("\n", newUrls)
-                        : (existingUrls + "\n" + TextUtils.join("\n", newUrls));
-                requestUpdateUrlBlocklist(combinedUrls);
+              if (!newDirectUrls.isEmpty() || !newCascadeUrls.isEmpty()) {
+                String existingDirect = SelfControlManager.getBrowserUrlBlocklistRaw(activity);
+                String combinedDirect =
+                    newDirectUrls.isEmpty()
+                        ? existingDirect
+                        : (TextUtils.isEmpty(existingDirect)
+                            ? TextUtils.join("\n", newDirectUrls)
+                            : (existingDirect + "\n" + TextUtils.join("\n", newDirectUrls)));
+                String existingCascade = SelfControlManager.getCascadeBlockedSitesRaw(activity);
+                String combinedCascade =
+                    newCascadeUrls.isEmpty()
+                        ? existingCascade
+                        : (TextUtils.isEmpty(existingCascade)
+                            ? TextUtils.join("\n", newCascadeUrls)
+                            : (existingCascade + "\n" + TextUtils.join("\n", newCascadeUrls)));
+                requestUpdateCustomWebsiteLists(combinedDirect, combinedCascade);
               }
               if (!newKws.isEmpty()) {
                 String existingKws = SelfControlManager.getBlockedKeywordsRaw(activity);
@@ -6752,7 +6921,11 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
     sc.body.addView(
         SelfControlDialogUi.createActionCard(
             activity,
-            "🌐 Edit / Import Website URL List (" + quota.customCount + " saved)",
+            "🌐 Edit / Import Website URL List ("
+                + quota.customCount
+                + " saved"
+                + (cascadeCount > 0 ? ", " + cascadeCount + " cascade" : "")
+                + ")",
             "View, edit, remove, or import .txt domains enforced in Chromium, WebViews & screen URL bars.",
             false,
             () -> {
@@ -9785,10 +9958,34 @@ public class SelfControlFragment extends BaseSearchablePolicyPreferenceFragment 
                       TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
                   requestUpdateBlockedKeywords(combined);
                 } else if (requestCode == REQUEST_CODE_IMPORT_URLS_FILE) {
-                  String existing = SelfControlManager.getBrowserUrlBlocklistRaw(host);
-                  String combined =
-                      TextUtils.isEmpty(existing) ? importedText : (existing + "\n" + importedText);
-                  requestUpdateUrlBlocklist(combined);
+                  new AlertDialog.Builder(host)
+                      .setTitle("Import Websites from .txt")
+                      .setMessage(
+                          "Choose how imported domains should be enforced:\n\n"
+                              + "• Cascade Block (Recommended): Blocks each domain directly AND any page that embeds, loads, or links to it.\n"
+                              + "• Direct-Only: Only blocks navigating to those addresses directly.")
+                      .setPositiveButton(
+                          "Cascade Block (Recommended)",
+                          (dialog, which) -> {
+                            String existing = SelfControlManager.getCascadeBlockedSitesRaw(host);
+                            String combined =
+                                TextUtils.isEmpty(existing)
+                                    ? importedText
+                                    : (existing + "\n" + importedText);
+                            requestUpdateCascadeBlockedSites(combined);
+                          })
+                      .setNeutralButton(
+                          "Direct-Only",
+                          (dialog, which) -> {
+                            String existing = SelfControlManager.getBrowserUrlBlocklistRaw(host);
+                            String combined =
+                                TextUtils.isEmpty(existing)
+                                    ? importedText
+                                    : (existing + "\n" + importedText);
+                            requestUpdateUrlBlocklist(combined);
+                          })
+                      .setNegativeButton(android.R.string.cancel, null)
+                      .show();
                 }
               });
         });

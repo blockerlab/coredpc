@@ -1077,7 +1077,7 @@ def locate_or_download_apk(custom_apk=None, no_download=False, flavor="direct"):
         default_name = (
             "TestDPC-Policy-Release.apk"
             if flavor == "legacy_bridge"
-            else f"CoreDPC-v9.6.0-{flavor}.apk"
+            else f"CoreDPC-v9.7.0-{flavor}.apk"
         )
         apk_name = default_name
         try:
@@ -1162,7 +1162,7 @@ def locate_or_download_apk(custom_apk=None, no_download=False, flavor="direct"):
                 )
             )
         else:
-            permalink_name = apk_name if (apk_name and apk_name.endswith(f"-{flavor}.apk")) else f"CoreDPC-v9.6.0-{flavor}.apk"
+            permalink_name = apk_name if (apk_name and apk_name.endswith(f"-{flavor}.apk")) else f"CoreDPC-v9.7.0-{flavor}.apk"
             urls_to_try.append(
                 (
                     f"https://gitlab.com/{GITLAB_REPO}/-/releases/permalink/latest/downloads/{permalink_name}",
